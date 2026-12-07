@@ -70,3 +70,46 @@ kernel32 /unwindinfo lines containing CHAININFO: 43 (the probe also counts 43).
 - Conflicted: 0xA641 as a final machine type (S1 vs S3); ML-DSA in CNG (docs vs SDK header).
 - Open: packer indicator citations (T7), CNG ECDSA signature encoding (T9),
   CPUID bits and CycloneDX version (M2).
+
+## T1 — Scaffolding (2026-12-07)
+
+Built: CMakeLists.txt, CMakePresets.json (debug/release/asan/fuzz), scripts\build.cmd,
+scripts\ci.cmd, tests/qs_test.h (header-only harness with self-tests), qs_core with a version
+string, and two unit tests.
+
+### scripts\ci.cmd (real output, filtered to the result lines)
+```
+================ msvc-debug ================
+1/2 Test #1: test_harness .....................   Passed    0.02 sec
+2/2 Test #2: test_version .....................   Passed    0.02 sec
+100% tests passed out of 2
+[build] OK
+================ msvc-release ================
+1/2 Test #1: test_harness .....................   Passed    0.02 sec
+2/2 Test #2: test_version .....................   Passed    0.02 sec
+100% tests passed out of 2
+[build] OK
+================ msvc-asan ================
+1/2 Test #1: test_harness .....................   Passed    0.06 sec
+2/2 Test #2: test_version .....................   Passed    0.06 sec
+100% tests passed out of 2
+[build] OK
+[ci] NOTE: fuzz smoke not yet implemented (T10)
+[ci] ALL PRESETS PASSED
+```
+
+### Harness and gate checks (real output, excerpts)
+- Failing test turns CI red: with `"-DQS_SELFTEST_FAIL=ON"`, ctest reported
+  `3 - test_must_fail (Failed)` / `check failed: one == 2 (0x1 vs 0x2)`, and build.cmd exited 8.
+- ASan is live: the canary in the msvc-asan build reported
+  `AddressSanitizer: heap-buffer-overflow ... WRITE of size 1 ... test_must_fail.c:15`, exit -1.
+- link.exe guard: with the BusyBox shim first on PATH, build.cmd printed
+  `first link.exe on PATH is "...\scoop\shims\link.exe", not MSVC` and exited 71.
+- Usage guard: an unquoted `-DQS_SELFTEST_FAIL=ON` was rejected with exit 64.
+- Hardening (dumpbin, release test_version.exe): High Entropy VA, Dynamic base, NX compatible,
+  Control Flow Guard (Guard CF function table present).
+
+### Not done / limitations
+- The msvc-fuzz preset is defined but has not been configured or built yet (T10).
+- No real CI service: ci.cmd is local only.
+- /Brepro is set, but reproducible output has not been tested yet (byte-compare two builds: do this in T6).

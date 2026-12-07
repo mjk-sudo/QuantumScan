@@ -1,0 +1,69 @@
+cmake_minimum_required(VERSION 3.28)
+project(QuantumScan VERSION 0.0.1 LANGUAGES C)
+
+if(NOT MSVC OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
+  message(FATAL_ERROR "QuantumScan M1 requires MSVC cl.exe (use scripts\\build.cmd)")
+endif()
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "QuantumScan builds only for x64")
+endif()
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+option(QS_ASAN "Build with AddressSanitizer" OFF)
+option(QS_FUZZ "Build libFuzzer harnesses (T10)" OFF)
+option(QS_SELFTEST_FAIL "Add a deliberately failing test (harness check only)" OFF)
+
+if(QS_ASAN OR QS_FUZZ)
+  # ASan is incompatible with /RTC runtime checks.
+  set(CMAKE_MSVC_RUNTIME_CHECKS "")
+  string(REPLACE "/RTC1" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
+endif()
+
+# ---- common flags for every QuantumScan target -------------------------------
+add_library(qs_flags INTERFACE)
+target_compile_options(qs_flags INTERFACE
+  /W4 /WX        # all warnings are errors
+  /sdl           # extra security checks
+  /utf-8
+  /Zc:preprocessor
+  /Brepro)       # reproducible object files
+target_compile_definitions(qs_flags INTERFACE
+  WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
+target_link_options(qs_flags INTERFACE
+  /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /INCREMENTAL:NO /Brepro)
+if(QS_ASAN OR QS_FUZZ)
+  target_compile_options(qs_flags INTERFACE /fsanitize=address /Zi)
+  target_link_options(qs_flags INTERFACE /DEBUG)
+else()
+  target_compile_options(qs_flags INTERFACE /guard:cf)
+  target_link_options(qs_flags INTERFACE /GUARD:CF)
+endif()
+if(QS_FUZZ)
+  target_compile_options(qs_flags INTERFACE /fsanitize=fuzzer)
+endif()
+
+# ---- core library -----------------------------------------------------------
+add_library(qs_core STATIC
+  src/core/version.c)
+target_include_directories(qs_core PUBLIC include)
+target_link_libraries(qs_core PUBLIC qs_flags)
+
+# ---- tests ------------------------------------------------------------------
+enable_testing()
+
+function(qs_add_unit_test name)
+  add_executable(${name} ${ARGN})
+  target_include_directories(${name} PRIVATE tests)
+  target_link_libraries(${name} PRIVATE qs_core)
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+qs_add_unit_test(test_harness tests/unit/test_harness.c)
+qs_add_unit_test(test_version tests/unit/test_version.c)
+
+if(QS_SELFTEST_FAIL)
+  qs_add_unit_test(test_must_fail tests/unit/test_must_fail.c)
+endif()
