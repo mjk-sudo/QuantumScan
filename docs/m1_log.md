@@ -113,3 +113,76 @@ string, and two unit tests.
 - The msvc-fuzz preset is defined but has not been configured or built yet (T10).
 - No real CI service: ci.cmd is local only.
 - /Brepro is set, but reproducible output has not been tested yet (byte-compare two builds: do this in T6).
+
+## T2 — Safe primitives (2026-12-07)
+
+Built:
+- `include/qs/status.h`: core return codes (`qs_rc`).
+- `include/qs/bytes.h`: `qs_buf` views, `qs_add_ovf`/`qs_mul_ovf`, an overflow-free `qs_range_ok`,
+  LE readers u8/u16/u32/u64 that assemble bytes one at a time (no unaligned loads), `qs_rd_bytes`, `qs_buf_sub`.
+- `include/qs/hash.h`: SHA-256/SHA-384 through CNG, hashed in 64 MiB chunks.
+- `include/qs/input.h`: the loader opens with FILE_SHARE_READ only, rejects non-disk files and directories,
+  enforces a 2 GiB maximum (which callers can lower, never raise), reads into a private VirtualAlloc buffer,
+  requires EOF after reading the expected size, then sets PAGE_READONLY. SHA-256 is computed from that buffer.
+  Never memory-mapped. `qs_input_from_memory` follows the same contract for tests and fuzzing.
+- `tests/guardpage.h`: [NOACCESS][data][NOACCESS] regions with trailing-flush, leading-flush and
+  alignment-gap placement, plus an SEH probe that proves the guards fault.
+
+### scripts\ci.cmd (real output, filtered)
+```
+================ msvc-debug ================
+1/6 Test #1: test_harness .....................   Passed    0.01 sec
+2/6 Test #2: test_version .....................   Passed    0.01 sec
+3/6 Test #3: test_bytes .......................   Passed    0.01 sec
+4/6 Test #4: test_hash ........................   Passed    0.27 sec
+5/6 Test #5: test_input .......................   Passed    0.07 sec
+6/6 Test #6: test_guardpage ...................   Passed    0.08 sec
+100% tests passed out of 6
+[build] OK
+================ msvc-release ================
+1/6 Test #1: test_harness .....................   Passed    0.18 sec
+2/6 Test #2: test_version .....................   Passed    0.20 sec
+3/6 Test #3: test_bytes .......................   Passed    0.18 sec
+4/6 Test #4: test_hash ........................   Passed    0.40 sec
+5/6 Test #5: test_input .......................   Passed    0.26 sec
+6/6 Test #6: test_guardpage ...................   Passed    0.20 sec
+100% tests passed out of 6
+[build] OK
+================ msvc-asan ================
+1/6 Test #1: test_harness .....................   Passed    0.24 sec
+2/6 Test #2: test_version .....................   Passed    0.31 sec
+3/6 Test #3: test_bytes .......................   Passed    0.29 sec
+4/6 Test #4: test_hash ........................   Passed    0.60 sec
+5/6 Test #5: test_input .......................   Passed    0.28 sec
+6/6 Test #6: test_guardpage ...................   Passed    0.40 sec
+100% tests passed out of 6
+[build] OK
+[ci] NOTE: fuzz smoke not yet implemented (T10)
+[ci] ALL PRESETS PASSED
+```
+
+### Verification beyond "tests pass"
+- Mutation test: making the reader's range check one byte too permissive (`qs_range_ok(b.len + 1, ...)`)
+  crashed test_guardpage with 0xC0000005 in both trailing and leading mode. test_bytes also crashed.
+  After restoring the file, everything was green again.
+- The guard-fault self-test (read one byte past the end and one byte before the start ⇒ access violation)
+  passes in debug, release and ASan.
+- test_input leaves no temp directories behind (checked: 0 `qs_test_input_*` dirs after the run).
+- Each test passes when run alone through its filter (test_guardpage: trailing / leading / alignment).
+
+### Problems found and fixed during T2
+- `far` is a macro in windows.h; a test variable named `far` broke compilation.
+- Test-order dependencies: test_input set up its temp dir in a "setup test", so a filtered run could
+  have pointed cleanup at the drive root. The dir is now created lazily with atexit cleanup.
+  test_guardpage had the same pattern and now allocates lazily.
+- Restoring a file with Copy-Item keeps the old mtime, so Ninja kept the mutant object. Touch after restoring.
+
+### Not done / limitations
+- Alignment: a buffer can't be both flush against a guard page and at any start alignment. Trailing-flush
+  over lengths 0..320 covers every start residue mod 64. The explicit 0..63 alignment sweep (17 lengths)
+  leaves a gap of up to 63 bytes before the guard (documented in tests/guardpage.h).
+- A real 2 GiB read is not tested; the boundary is tested with a lowered max (99 vs 100 bytes), and
+  over-2 GiB with a sparse file (refused from metadata).
+- Size change during read is simulated through the internal reader, not a real concurrent writer
+  (FILE_SHARE_READ prevents one), and a network-drive drop is not tested.
+- SHA-256("") has no primary-source vector in sources.md, so it is only checked for consistency (NULL vs non-NULL).

@@ -47,22 +47,30 @@ endif()
 
 # ---- core library -----------------------------------------------------------
 add_library(qs_core STATIC
-  src/core/version.c)
+  src/core/version.c
+  src/core/status.c
+  src/core/bytes.c
+  src/core/hash.c
+  src/core/input.c)
 target_include_directories(qs_core PUBLIC include)
-target_link_libraries(qs_core PUBLIC qs_flags)
+target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 
 # ---- tests ------------------------------------------------------------------
 enable_testing()
 
 function(qs_add_unit_test name)
   add_executable(${name} ${ARGN})
-  target_include_directories(${name} PRIVATE tests)
+  target_include_directories(${name} PRIVATE tests src)
   target_link_libraries(${name} PRIVATE qs_core)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
 qs_add_unit_test(test_harness tests/unit/test_harness.c)
 qs_add_unit_test(test_version tests/unit/test_version.c)
+qs_add_unit_test(test_bytes tests/unit/test_bytes.c)
+qs_add_unit_test(test_hash tests/unit/test_hash.c)
+qs_add_unit_test(test_input tests/unit/test_input.c)
+qs_add_unit_test(test_guardpage tests/unit/test_guardpage.c)
 
 if(QS_SELFTEST_FAIL)
   qs_add_unit_test(test_must_fail tests/unit/test_must_fail.c)
