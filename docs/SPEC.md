@@ -1,6 +1,7 @@
-# QuantumScan — Specification (DRAFT v0.1, not yet approved)
+# QuantumScan — Specification (v0.2, approved for M1 with required changes applied)
 
-Status: draft for review. Nothing in this document is implemented yet.
+Status: v0.1 reviewed and approved for M1 subject to the changes recorded in
+this version. Nothing in this document is implemented yet.
 Items marked **TODO-VERIFY** have not been checked against a primary source and
 must not be coded as fact until they are.
 
@@ -12,8 +13,9 @@ QuantumScan statically scans compiled Windows x64 PE files (no source code) and
 produces an evidence-backed inventory of quantum-vulnerable public-key
 cryptography: RSA, finite-field DH, ECDH/ECDSA, X25519/Ed25519.
 
-In scope (product): PE32+ / AMD64 images. Out of scope until M4+: ELF, ARM64,
-.NET IL analysis, Go-specific adapters, runtime scanning, PQC fingerprints.
+In scope (product): PE32+ / AMD64 images up to the maximum input size (§5.1).
+Out of scope until M4+: ELF, ARM64, .NET IL analysis, Go-specific adapters,
+runtime scanning, PQC fingerprints.
 
 Non-goals: proving absence of crypto; executing samples; probabilities or
 composite risk scores.
@@ -37,9 +39,13 @@ composite risk scores.
    coverage statement.
 6. Evidence strength is ordinal (`WEAK` < `MODERATE` < `STRONG`), uncalibrated.
    No probabilities, no composite scores.
-7. Samples are never executed. All input (PE, signature DB) is hostile.
+7. Samples are never executed. All input (PE, signature DB, worker output) is
+   hostile.
 8. Authenticode certificates are tagged `CODE_SIGNING_CONTEXT`, not app crypto.
 9. Public-key crypto is the priority; symmetric/hash evidence is context only.
+10. **Reports never contain key bytes.** Key-material findings carry location,
+    type, size and SHA-256 of the DER encoding only. Candidate secret content
+    is never logged, printed, or written to debug output.
 
 ## 3. Architecture
 
@@ -57,10 +63,35 @@ Languages: C17 (parser, model, validation, reporting, CLI) and MASM x64
 reference twin behind the same C ABI, selectable at runtime. **The product is
 complete with C only**; MASM is an accelerator.
 
-Process model: controller (CLI) spawns a low-privilege worker per file inside a
-Job Object (memory, CPU-time and wall-clock limits, kill-on-close, no child
-processes). Worker maps input read-only. Worker crash/timeout ⇒
-`ANALYSIS_FAILED` for that file — never an empty or clean result.
+### 3.1 Process model
+
+- Controller (CLI) spawns one low-privilege worker per file inside a Job Object
+  (memory, CPU-time and wall-clock limits, kill-on-close, no child processes).
+  The worker is created with an explicit inheritable-handle list
+  (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) containing only its I/O pipes.
+- **Input acquisition (worker):** open with `FILE_SHARE_READ` only (deny write
+  and delete), reject files larger than the max input size, then read the whole
+  file into a private, read-only-after-load buffer. The file is not memory-mapped,
+  so a shrinking file or dropped network drive cannot raise an in-page error
+  mid-scan. A short read or I/O error ⇒ `ANALYSIS_FAILED(IO_ERROR)`.
+  SHA-256 of the input is computed **from that same buffer**.
+- Worker crash/timeout/limit kill ⇒ `ANALYSIS_FAILED` for that file — never an
+  empty or clean result.
+- **Worker output is untrusted.** The controller parses it with the same
+  hostile-input rules as any input (bounded lengths, schema-checked, no trust
+  in counts); malformed worker output ⇒ `ANALYSIS_FAILED(WORKER_PROTOCOL)`.
+
+### 3.2 Exit codes (CLI contract)
+
+| Code | Meaning |
+|---|---|
+| 0 | Analysis complete for every input; **no SUPPORTED findings in scope**. Coverage statement still printed. Does **not** mean "no crypto exists". |
+| 1 | Analysis complete; at least one SUPPORTED finding. |
+| 2 | Partial or incomplete analysis for at least one input (any coverage record not `ANALYZED`, budget exhausted, packed/opaque regions), regardless of findings. |
+| 3 | Analysis failed or input unsupported for at least one input. |
+| 64+ | Usage / configuration errors (bad arguments, DB refused to load, …). |
+
+Precedence across multiple inputs: 64+ > 3 > 2 > 1 > 0.
 
 ## 4. Data model (C structs, sketch)
 
@@ -68,7 +99,7 @@ processes). Worker maps input read-only. Worker crash/timeout ⇒
   validity flags: `HAS_FILE_OFFSET`, `HAS_RVA`, `IN_OVERLAY`, `IN_HEADER`,
   `IN_SECTION_SLACK`.
 - `qs_evidence { u32 id; qs_location loc; u16 kind; u16 subtype; u16 arch;
-  u8 strength; u32 flags; u32 rule_id; u16 rule_version; u32 length; }`
+  u8 strength; u32 flags; u32 rule_id; u16 rule_version; u64 length; }`
   kinds: `IMPORT`, `DELAY_IMPORT`, `BOUND_IMPORT`, `EXPORT`, `FORWARDER`,
   `STRING_ANSI`, `STRING_UTF16`, `BYTE_PATTERN`, `DER_OBJECT`,
   `AUTHENTICODE`, `PDATA_FUNCTION`, …
@@ -83,14 +114,43 @@ processes). Worker maps input read-only. Worker crash/timeout ⇒
   status: `ANALYZED` | `PARTIAL` | `UNANALYZED` | `UNSUPPORTED`
   reason: `PACKED_CONFIRMED`, `PACKED_SUSPECTED`, `OPAQUE`, `UNKNOWN_INSTR`,
   `UNRESOLVED_INDIRECT`, `ARCH_UNSUPPORTED`, `MALFORMED`, `BUDGET_EXHAUSTED`,
-  `NOT_IMPLEMENTED`.
+  `TOO_LARGE`, `IO_ERROR`, `NOT_IMPLEMENTED`.
+- Lengths and offsets that can exceed 4 GiB in principle are `u64`.
 - Provenance on every finding: evidence ids, rule id+version, scanner
   implementation+version, DB version/hash/signer id, tool version, input SHA-256.
-- Canonical output order: file offset, then kind, then id. Output is
-  byte-deterministic for the same input+DB+tool version.
+
+### 4.1 Ordering and determinism
+
+- Two distinct orders, both total:
+  - **Scanner match order** (ABI output): `(start_offset, signature_id)`.
+  - **Evidence order** (report): `(file_offset, kind, subtype, rule_id,
+    length, content-derived tiebreak)`.
+- Evidence ids, hypothesis ids and region ids are **assigned after canonical
+  sorting**, never in discovery order, so they are identical across
+  implementations, resume patterns and thread schedules. Relations are stored
+  by those final ids.
+- The report has two parts:
+  - `canonical` — byte-deterministic for the same input bytes + DB + tool
+    version + options. Contains **no timestamps, absolute paths, hostnames,
+    usernames, durations, or implementation choice** (scalar/SSE/AVX2 must not
+    change it). Input is identified by SHA-256 and size only.
+  - `run_metadata` — non-canonical: start/end time, input path as given, host,
+    selected scanner implementation, wall-clock durations, and "DB expiry
+    checked against system clock at <time>". Never read by tests that compare
+    canonical output.
+- The clock-dependent DB expiry check can only cause refusal to load (exit 64+);
+  it never changes the canonical body.
 
 ## 5. PE parser
 
+### 5.1 Limits
+- Max input size: 2 GiB (2^31 bytes). Larger ⇒ `UNSUPPORTED(TOO_LARGE)`,
+  exit 3. Configurable downward only.
+- Max sections, imports, exports, strings, candidates, nesting depth and output
+  records are explicit compile-time defaults with runtime overrides; hitting
+  one ⇒ `PARTIAL(BUDGET_EXHAUSTED)` coverage for the affected region.
+
+### 5.2 Structures
 Validates and records (each with a coverage record):
 - DOS/NT headers, `Machine`, `Magic` (PE32 refused as `ARCH_UNSUPPORTED` in
   M1), section table: overlaps, raw/virtual overflow, alignment, RVA→offset
@@ -101,9 +161,15 @@ Validates and records (each with a coverage record):
   never resolved); data vs code export check (RVA in executable section).
 - API-set names (`api-ms-win-*`, `ext-ms-*`): contract name preserved; no
   host-mapping invented.
-- `.pdata` RUNTIME_FUNCTION table; chained unwind entries treated as
-  fragments of a parent function (UNW_FLAG_CHAININFO). **TODO-VERIFY** flag
-  values against Microsoft x64 exception-handling docs.
+- `.pdata`: RUNTIME_FUNCTION entries point to UNWIND_INFO. **Chaining is
+  signalled in the UNWIND_INFO flags, not in the RUNTIME_FUNCTION record.**
+  UNWIND_INFO is variable-length (fixed header + unwind-code array, padded,
+  then optional handler data or a chained RUNTIME_FUNCTION). The parser reads
+  and bounds-checks each UNWIND_INFO to detect chained fragments and links them
+  to the parent function; a cycle or out-of-bounds chain ⇒ `MALFORMED` for
+  that entry. **TODO-VERIFY**: header layout, flag values, padding rule and
+  location of the chained entry, against Microsoft's "x64 exception handling"
+  documentation.
 - Strings: ANSI and UTF-16LE. Short algorithm names (e.g. `L"RSA"`) only as
   NUL-terminated whole-string matches, `WEAK` alone.
 - Security directory: entry is a **file offset**, not an RVA, located in the
@@ -117,11 +183,12 @@ Validates and records (each with a coverage record):
 - Outcome taxonomy per file: `VALID`, `VALID_EMPTY`, `MALFORMED(reason)`,
   `UNSUPPORTED(reason)`.
 
-Packing assessment: `CONFIRMED` / `SUSPECTED` / `NOT_INDICATED` / `OPAQUE`
-from multiple documented indicators (executable-section entropy, import-table
-size, entry point outside first exec section or in writable section, TLS
-callbacks, W+X sections, known packer section names/signatures). Entropy alone
-never yields more than one indicator; `CONFIRMED` requires a signature match.
+### 5.3 Packing assessment
+`CONFIRMED` / `SUSPECTED` / `NOT_INDICATED` / `OPAQUE` from multiple
+documented indicators (executable-section entropy, import-table size, entry
+point outside first exec section or in writable section, TLS callbacks, W+X
+sections, known packer section names/signatures). Entropy alone never yields
+more than one indicator; `CONFIRMED` requires a signature match.
 Thresholds are **TODO-VERIFY** / tuned only on the dev set.
 
 ## 6. Scanner ABI (v0, unfrozen until the M2 vertical slice works)
@@ -131,39 +198,76 @@ qs_status qs_scan(const qs_scan_impl *impl, const uint8_t *input, uint64_t len,
                   const qs_db *db, qs_cursor *cur, qs_match *out,
                   uint32_t out_cap, uint32_t *out_count, uint64_t budget,
                   uint32_t *required_out_cap);
+
+qs_status qs_select_impl(qs_impl_request req, const qs_scan_impl **chosen);
 ```
 - Work unit: 4096-byte logical segments. A match belongs to the segment of its
   first byte; reading ahead into immutable input is allowed. All impls stop
   only on segment boundaries ⇒ identical cursors across scalar/SSE4.2/AVX2.
-- Statuses and precedence: errors (`QS_ERR_BAD_ARG`, `QS_ERR_STATE_MISMATCH`,
-  `QS_ERR_UNSUPPORTED`, `QS_ERR_OUT_CAP` with `out_count==0` and
-  `required_out_cap` set) > `QS_OUTPUT_FULL` (progress, `out_count>0`) >
-  `QS_BUDGET_EXHAUSTED` (progress) > `QS_DONE`.
-- Every non-error return advances ≥1 segment. `out_count` reset per call.
+- Output order within and across calls: `(start_offset, signature_id)`.
+- **Implementation selection.** `qs_select_impl(QS_IMPL_AUTO, …)` picks the best
+  runnable implementation using the gating in §6.1 and reports which one it
+  chose (recorded in `run_metadata` only). Requesting a specific impl that
+  cannot run on this host ⇒ `QS_ERR_UNSUPPORTED` (no silent fallback).
+  `qs_scan` re-checks that the passed impl is runnable and returns
+  `QS_ERR_UNSUPPORTED` otherwise.
+- **Statuses and precedence:**
+  1. Errors: `QS_ERR_BAD_ARG`, `QS_ERR_STATE_MISMATCH`, `QS_ERR_UNSUPPORTED`,
+     `QS_ERR_OUT_CAP` (no progress, `out_count==0`, `required_out_cap` set).
+  2. `QS_DONE` — returned **iff** after this call the cursor equals `len` and
+     every match has been emitted. It wins over `OUTPUT_FULL` and
+     `BUDGET_EXHAUSTED`: a call whose last segment exactly fills the output
+     buffer or exactly consumes the budget returns `QS_DONE`, so no extra empty
+     call is needed.
+  3. `QS_OUTPUT_FULL` (progress, `out_count>0`, more input remains).
+  4. `QS_BUDGET_EXHAUSTED` (progress, more input remains).
+- Every non-error return advances ≥1 segment (or the scan was already at `len`
+  with nothing pending ⇒ `QS_DONE`, `out_count==0`). `out_count` reset per call.
   Budget is in implementation-independent units (bytes examined), never time.
 - Cursor stores `len` and DB hash; mismatch ⇒ `QS_ERR_STATE_MISMATCH`.
   Implementation may change between calls.
 - Caller-allocated output; no allocation, no hidden global state.
-- AVX2 gating: CPUID.1:ECX.OSXSAVE, XGETBV(0) bits 1 and 2, CPUID.(7,0):EBX
-  AVX2 bit. **TODO-VERIFY** bit positions against Intel SDM Vol. 2A.
+
+### 6.1 AVX2 / SSE4.2 gating
+AVX2 is used only if all hold: max basic CPUID leaf (CPUID.0:EAX) ≥ 7;
+CPUID.1:ECX.OSXSAVE; CPUID.1:ECX.AVX; XGETBV(0) has XCR0 bits 1 (SSE) and 2
+(AVX) set; CPUID.(EAX=7,ECX=0):EBX.AVX2. SSE4.2 requires CPUID.1:ECX.SSE4_2.
+**TODO-VERIFY** every bit position against Intel SDM Vol. 2A (CPUID) and
+Vol. 1 ch. 13 (XCR0) before coding constants.
 
 ## 7. Signature DB
 
 - Binary container: header {magic, format_version, db_version (monotonic),
-  created, expiry, sig_alg id, signer_id, payload_len, payload_hash
-  (SHA-256)}, payload (TLV records), signature block(s). Format allows multiple
-  signatures (hybrid classical+PQC later).
-- Load = verify signature over header+payload ⇒ check expiry ⇒ check
-  `db_version >= last_seen` (rollback) ⇒ parse with bounds ⇒ reject duplicate
-  patterns. Any failure ⇒ refuse to load.
-- M1 signature algorithm: **decision needed** (see §12). Verification via
-  Windows CNG (BCrypt), no third-party crypto in the engine.
+  created, expiry, payload_len, payload_hash (SHA-256)}, payload (TLV
+  records), then one or more signature blocks {sig_alg id, signer_id,
+  signature}. Format allows multiple signatures (hybrid classical+PQC later).
+- Load = bounds-check container ⇒ verify signature(s) over header+payload with
+  a **trusted public key embedded in the controller** ⇒ check expiry ⇒ check
+  `db_version >= last_seen` (rollback) ⇒ parse payload with bounds ⇒ reject
+  duplicate patterns. Any failure ⇒ refuse to load (exit 64+).
+- **M1 signature algorithm: ECDSA P-384 with SHA-384, verified via Windows CNG
+  (BCrypt)**; no third-party crypto in the engine. This is an *authenticity*
+  control for a short-lived, expiring DB — not a long-term secrecy control —
+  so its own quantum vulnerability is an accepted, documented risk. `sig_alg`
+  and multi-signature support stay so ML-DSA can be added once Windows CNG
+  support is verified (**TODO-VERIFY**).
+- **Tooling:** `qsdb-tool` with `build` (from a source manifest with
+  citations), `sign`, `verify`, `inspect`. Private signing keys are never
+  committed; dev keys live outside the repo, are named `*-DEV-ONLY*`, and the
+  dev public key is the only one embedded in debug builds. Release key handling
+  is out of scope for M1.
 - Every pattern/OID/constant carries a `source` citation (standard + section,
   or reference implementation + version + file). Nothing populated from memory.
+- **M1 DB contents are minimal:** algorithm-name strings (ANSI and UTF-16, e.g.
+  CNG algorithm identifiers as documented by Microsoft) and a few OIDs (e.g.
+  rsaEncryption as defined in RFC 8017), each with a citation verified at
+  entry time.
 
 ## 8. Reporting
 
-- M1: canonical JSON report (schema in `schemas/report.schema.json`).
+- M1: canonical JSON report (schema in `schemas/report.schema.json`), split
+  into `canonical` and `run_metadata` (§4.1).
+- Key material: location, type, size, SHA-256 of DER only (principle 10).
 - M2: CycloneDX CBOM. Target version **TODO-VERIFY** (expected 1.6, which
   introduced `cryptoProperties`); validated against the official schema in CI.
   Only `SUPPORTED` findings become authoritative assets.
@@ -172,41 +276,58 @@ qs_status qs_scan(const qs_scan_impl *impl, const uint8_t *input, uint64_t len,
 
 Hostile-input rules: every length/offset checked with overflow-safe helpers;
 max nesting, max output, max candidates, deterministic work budgets;
-input mapped read-only; worker runs under a Job Object with restricted token;
-samples are never executed, loaded with `LoadLibrary`, or opened with any
-API that maps them as an image.
+input read into a private buffer (§3.1); worker runs under a Job Object with
+restricted token and explicit handle list; worker output parsed as hostile;
+samples are never executed, loaded with `LoadLibrary`, or opened with any API
+that maps them as an image.
 
 ## 10. Testing and metrics
 
 - Unit tests (C, own minimal harness — no external test framework needed).
 - Differential: every impl vs C scalar twin; every output capacity from
-  minimum upward; random resume sequences with implementation switches.
+  minimum upward; random resume sequences with implementation switches;
+  exact-fill tests where the last segment exactly fills the buffer and exactly
+  consumes the budget (must return `QS_DONE`).
+- Determinism: canonical report identical across impls, resume patterns and
+  two runs at different times/paths.
 - Guard-page tests: buffers flush against `PAGE_NOACCESS`, every length 0..N
   at every alignment 0..63.
-- Fuzzing: MSVC libFuzzer (`/fsanitize=fuzzer,address`) on PE parser and DB
-  loader; seed corpora checked in; minimum run time stated in each report.
-- Corpus: controlled builds of OpenSSL, mbedTLS, libsodium, wolfSSL at pinned
-  versions + crypto-free negative controls; split dev / tuning / final-test
-  (final-test is never used for tuning). Ground truth manifest per sample.
-- Metrics: precision and recall separately for "implementation present" and
-  "active", per class, with sample counts and Wilson intervals; no metric
-  quoted below minimum n (proposed n ≥ 20, **decision**). Abstention rate,
-  function-boundary coverage, decode coverage, unknown-byte rate (M3).
+- Fuzzing: MSVC libFuzzer (`/fsanitize=fuzzer,address`) on PE parser, DB
+  loader and the controller's worker-output parser; seed corpora checked in;
+  run time stated in each report.
+- Python test tooling (pytest, pefile, lief) runs in a venv with pinned,
+  hash-locked requirements; test-only, never a label source.
+- **Corpus:** controlled builds of mbedTLS, libsodium, wolfSSL (first), then
+  OpenSSL once Perl/NASM are approved, at pinned versions, each tarball
+  verified against the project's published hash or signature, with version and
+  hash recorded in the manifest. Several optimization levels per sample.
+  Crypto-free negative controls. Split dev / tuning / final-test (final-test is
+  never used for tuning).
+- **Ground truth:** every sample is linked with `/MAP` and `/DEBUG` (PDB);
+  MAP and PDB are stored outside the scan inputs and never visible to the
+  scanner. "Implementation present" labels come from which functions the linker
+  actually linked (MAP/PDB), not from the library name. pefile/lief are never
+  label sources.
+- **Metrics:** precision and recall separately for "implementation present" and
+  "active", per class. Always report n and the 95% Wilson interval. Any class
+  with n < 30 is labelled "insufficient for a headline metric". n counts
+  **independent** samples: builds of the same library/version at different
+  optimization levels are correlated and count as one. Abstention/unresolved
+  rate; function-boundary coverage, decode coverage, unknown-byte rate (M3).
 
 ## 11. Milestones
 
-M1 (P0) — foundation (detailed task list in `docs/M1_PLAN.md` after approval).
+M1 (P0) — foundation (task list in `docs/M1_PLAN.md`).
 M2 (P1) — RSA/P-256 vertical slice, CBOM, MASM scanner + DER walker.
 M3 (P2) — MASM decoder, Zydis oracle, recursive descent, RIP resolver.
 M4+ (P3) — not started.
 
-## 12. Open decisions (need owner input)
+## 12. Decisions log
 
-1. DB signing algorithm for M1 (ECDSA P-384 via CNG is verifiable with no
-   dependencies; ML-DSA via CNG depends on Windows build — **TODO-VERIFY**).
-2. Python test tooling packages (pytest, cryptography, pefile/lief as
-   test-only oracles).
-3. Corpus sources: downloading pinned library tarballs (needs approval);
-   OpenSSL needs Perl + NASM (not installed).
-4. Minimum sample size for metrics.
-5. Repo location: currently under OneDrive (sync can lock build outputs).
+| # | Decision | Date |
+|---|---|---|
+| D1 | DB signing: ECDSA P-384/SHA-384 via CNG; sig_alg + multi-sig retained; ML-DSA later | 2026-12-07 |
+| D2 | Python test tools (pytest, pefile, lief) in pinned hash-locked venv; check 3.14 wheels, fall back to older interpreter if needed | 2026-12-07 |
+| D3 | Corpus downloads approved with hash/signature verification; start with mbedTLS, libsodium, wolfSSL; ask before installing Perl/NASM for OpenSSL | 2026-12-07 |
+| D4 | Metrics: always n + Wilson interval; n < 30 ⇒ insufficient for headline; independent samples only | 2026-12-07 |
+| D5 | Repo at `E:\QuantumScan`, off OneDrive; `build/` and corpus binaries gitignored and unsynced | 2026-12-07 |
