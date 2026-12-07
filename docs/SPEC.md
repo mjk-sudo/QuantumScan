@@ -1,7 +1,8 @@
 # QuantumScan — Specification (v0.2, approved for M1 with required changes applied)
 
 Status: v0.1 reviewed and approved for M1 subject to the changes recorded in
-this version. Nothing in this document is implemented yet.
+this version. Nothing in this document is implemented yet. Verified facts and
+their citations live in `docs/sources.md` (T0, 2026-12-07).
 Items marked **TODO-VERIFY** have not been checked against a primary source and
 must not be coded as fact until they are.
 
@@ -167,19 +168,23 @@ Validates and records (each with a coverage record):
   then optional handler data or a chained RUNTIME_FUNCTION). The parser reads
   and bounds-checks each UNWIND_INFO to detect chained fragments and links them
   to the parent function; a cycle or out-of-bounds chain ⇒ `MALFORMED` for
-  that entry. **TODO-VERIFY**: header layout, flag values, padding rule and
-  location of the chained entry, against Microsoft's "x64 exception handling"
-  documentation.
+  that entry. **VERIFIED** (docs/sources.md §3): header layout, flag values,
+  even-count padding, chained RUNTIME_FUNCTION at
+  `UnwindCode[(CountOfCodes+1)&~1]`. An unknown UNWIND_INFO version ⇒ entry
+  `UNSUPPORTED` (Unwind V3 / APX exists), not `MALFORMED`.
 - Strings: ANSI and UTF-16LE. Short algorithm names (e.g. `L"RSA"`) only as
   NUL-terminated whole-string matches, `WEAK` alone.
 - Security directory: entry is a **file offset**, not an RVA, located in the
   overlay; WIN_CERTIFICATE parsed structurally; contents tagged
   `CODE_SIGNING_CONTEXT`.
 - Overlay detection and scanning.
-- Load config: detect ARM64EC/ARM64X hybrid images and refuse with
-  `ARCH_UNSUPPORTED/HYBRID`. **TODO-VERIFY**: exact field (CHPE metadata
-  pointer) and offset per load-config size version, against Microsoft PE docs
-  and real hybrid test images.
+- Load config: refuse hybrid images, conservatively (docs/sources.md §6):
+  Machine ≠ 0x8664 ⇒ `UNSUPPORTED(ARCH)`; Machine = 0x8664 with load-config
+  Size ≥ 208 and `CHPEMetadataPointer` (offset 200, SDK winnt.h) ≠ 0 ⇒
+  `UNSUPPORTED(HYBRID)`, reported as "hybrid metadata present", not as a claim
+  that the image is ARM64X. **PARTIAL**: offset verified; meaning of a nonzero
+  value and a real hybrid test image still **TODO-VERIFY** (ARM64EC build
+  tools not installed).
 - Outcome taxonomy per file: `VALID`, `VALID_EMPTY`, `MALFORMED(reason)`,
   `UNSUPPORTED(reason)`.
 
@@ -249,8 +254,10 @@ Vol. 1 ch. 13 (XCR0) before coding constants.
   (BCrypt)**; no third-party crypto in the engine. This is an *authenticity*
   control for a short-lived, expiring DB — not a long-term secrecy control —
   so its own quantum vulnerability is an accepted, documented risk. `sig_alg`
-  and multi-signature support stay so ML-DSA can be added once Windows CNG
-  support is verified (**TODO-VERIFY**).
+  and multi-signature support stay so ML-DSA can be added later. ML-DSA in CNG
+  is **CONFLICTED** (docs say Windows 11 24H2+, but SDK 10.0.26100 bcrypt.h
+  has no define; docs/sources.md §7). The ECDSA signature encoding in CNG
+  (raw r‖s vs DER) is **TODO-VERIFY**, settled by experiment in T9.
 - **Tooling:** `qsdb-tool` with `build` (from a source manifest with
   citations), `sign`, `verify`, `inspect`. Private signing keys are never
   committed; dev keys live outside the repo, are named `*-DEV-ONLY*`, and the

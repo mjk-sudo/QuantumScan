@@ -1,0 +1,154 @@
+# Primary sources and verified facts (T0)
+
+Verified 2026-12-07. Each fact lists **source** and **method**. Status values:
+- **VERIFIED**: stated in a primary source and, where marked, also confirmed by compiler or real binaries.
+- **PARTIAL**: part of the fact is verified; the rest is listed.
+- **TODO-VERIFY**: not yet verified; code must not rely on it.
+- **CONFLICTED**: two primary sources disagree.
+
+Methods:
+- **[doc]** Microsoft Learn / RFC / NIST text, read through the web-fetch tool. Page dates are given where the page showed them.
+- **[sdk]** Windows SDK 10.0.26100.0 headers (`um\winnt.h`, `shared\bcrypt.h`, `um\wintrust.h`).
+- **[cc]** Offsets computed by the MSVC 19.44 compiler from those headers (`tools/t0/offsets.c`).
+- **[bin]** Read as bytes from real binaries, never loaded (`tools/t0/pecheck.py`), and cross-checked with `dumpbin` 14.44.
+
+Sources:
+- **S1** Microsoft, "PE Format", learn.microsoft.com/en-us/windows/win32/debug/pe-format, updated 2026-09-10. The Archive, Import Library and Appendix A sections were not read.
+- **S2** Microsoft, "x64 exception handling", learn.microsoft.com/en-us/cpp/build/exception-handling-x64, updated 2026-05-21.
+- **S3** Microsoft, "Arm64X PE files", "Overview of ARM64EC ABI conventions", "Arm64EC", "Build Arm64X binaries" (learn.microsoft.com/en-us/windows/arm/…). "Arm64EC" updated 2026-03-25.
+- **S4** Windows SDK 10.0.26100.0 headers, installed locally.
+- **S5** RFC 8017 (PKCS #1 v2.2).
+- **S6** RFC 5480 (ECC SubjectPublicKeyInfo).
+- **S7** RFC 5758 (ECDSA with SHA-2 OIDs).
+- **S8** RFC 3279 (dhpublicnumber).
+- **S9** RFC 8410 (X25519/X448/Ed25519/Ed448).
+- **S10** NIST CSRC "Example Values": SHA256.pdf and SHA384.pdf. Text extracted with stdlib zlib (`tools/t0/pdftext.py`).
+- **S11** Microsoft Learn: BCRYPT_ECCKEY_BLOB (updated 2024-02-22), BCryptVerifySignature and BCryptSignHash (updated 2025-07-22), CNG Algorithm Identifiers (updated 2026-05-30).
+
+---
+
+## 1. PE headers and sections
+
+| Fact | Status | Source / method |
+|---|---|---|
+| PE signature offset is at file offset 0x3C; the signature is `PE\0\0` | VERIFIED | S1 [doc], S4 [cc] (`e_lfanew` off=60), [bin] |
+| COFF header is 20 bytes: Machine 0/2, NumberOfSections 2/2, TimeDateStamp 4/4, PointerToSymbolTable 8/4, NumberOfSymbols 12/4, SizeOfOptionalHeader 16/2, Characteristics 18/2 | VERIFIED | S1 [doc], [cc] sizeof=20 |
+| The Windows loader limits sections to 96 | VERIFIED (doc statement; parser limit is ours to choose) | S1 [doc] |
+| Machine AMD64=0x8664, I386=0x14C, ARM64=0xAA64, ARM64EC=0xA641, ARM64X=0xA64E | PARTIAL — see §6 | S1 [doc]; S4 lacks ARM64EC/ARM64X |
+| Optional header magic: PE32=0x10B, PE32+=0x20B (ROM 0x107) | VERIFIED | S1 [doc], [bin] 0x20B |
+| PE32+ optional header is 240 bytes; NumberOfRvaAndSizes at 108; DataDirectory at 112 (16 × 8 bytes) | VERIFIED | S1 [doc], [cc] |
+| NumberOfRvaAndSizes must bound every data-directory probe | VERIFIED | S1 [doc] |
+| Data directory index: 0 Export, 1 Import, 2 Resource, 3 Exception, 4 Certificate, 5 BaseReloc, 6 Debug, 7 Architecture, 8 GlobalPtr, 9 TLS, 10 LoadConfig, 11 BoundImport, 12 IAT, 13 DelayImport, 14 CLR, 15 Reserved | VERIFIED | S1 [doc] (PE32+ offsets 112…232), S4 `IMAGE_DIRECTORY_ENTRY_SECURITY`=4 |
+| A table's RVA need not point to a section start, and section names mean nothing | VERIFIED | S1 [doc] |
+| Section header is 40 bytes: Name 0/8, VirtualSize 8/4, VirtualAddress 12/4, SizeOfRawData 16/4, PointerToRawData 20/4, PointerToRelocations 24/4, PointerToLinenumbers 28/4, NumberOfRelocations 32/2, NumberOfLinenumbers 34/2, Characteristics 36/4 | VERIFIED | S1 [doc], [cc] |
+| VirtualSize > SizeOfRawData means the rest is zero-filled; SizeOfRawData > VirtualSize is legal | VERIFIED | S1 [doc] |
+| Section flags: CNT_CODE 0x20, CNT_INITIALIZED_DATA 0x40, CNT_UNINITIALIZED_DATA 0x80, LNK_NRELOC_OVFL 0x01000000, MEM_DISCARDABLE 0x02000000, MEM_EXECUTE 0x20000000, MEM_READ 0x40000000, MEM_WRITE 0x80000000 | VERIFIED | S1 [doc] |
+| Section raw data is aligned to FileAlignment | VERIFIED (doc rule; hostile files may break it, so this is a validation check, not an assumption) | S1 [doc] |
+
+## 2. Imports, delay imports, bound imports, exports
+
+| Fact | Status | Source / method |
+|---|---|---|
+| Import directory entry is 20 bytes: ILT RVA, TimeDateStamp, ForwarderChain, Name RVA, IAT RVA; the table ends with an all-zero entry | VERIFIED | S1 [doc], [cc] sizeof=20 |
+| PE32+ ILT entries are 64-bit. Bit 63 set means import by ordinal (bits 15–0; bits 62–15 must be 0). Otherwise bits 30–0 are the hint/name RVA (bits 62–31 must be 0) | VERIFIED | S1 [doc], S4 `IMAGE_ORDINAL_FLAG64`=0x8000000000000000 |
+| Hint/name entry: Hint u16, NUL-terminated case-sensitive ASCII name, padded to an even boundary | VERIFIED | S1 [doc] |
+| Delay-load descriptor is 32 bytes: Attributes, Name, ModuleHandle, DelayIAT, DelayINT, BoundDelayIT, UnloadDelayIT, TimeStamp. Attributes bit 0 = RvaBased; when clear the fields are VAs (old form) | VERIFIED | S1 [doc], [cc] sizeof=32 |
+| Bound import: IMAGE_BOUND_IMPORT_DESCRIPTOR is 8 bytes (TimeDateStamp u32, OffsetModuleName u16 at 4, NumberOfModuleForwarderRefs u16 at 6), followed by that many 8-byte IMAGE_BOUND_FORWARDER_REF. OffsetModuleName is relative to the start of the bound-import table | PARTIAL. Layout comes from S4 [cc]; S1 does not describe the format. The "relative to table start" meaning is TODO-VERIFY. M1 records bound imports only and never relies on them | S4 [cc] |
+| Export directory is 40 bytes: Flags, TimeDateStamp, Major/Minor version, Name RVA, OrdinalBase, AddressTableEntries, NumberOfNamePointers, EAT RVA, NamePointer RVA, OrdinalTable RVA | VERIFIED | S1 [doc], [cc] sizeof=40 |
+| An EAT entry whose RVA falls inside the export directory range is a forwarder RVA (e.g. `MYDLL.expfunc`, `MYDLL.#27`) | VERIFIED | S1 [doc] |
+| The ordinal table holds unbiased u16 EAT indices; biased ordinal = index + OrdinalBase; the name pointer table is sorted lexically | VERIFIED (sorting is a doc rule; hostile files may break it) | S1 [doc] |
+
+## 3. Exception data (.pdata / UNWIND_INFO)
+
+| Fact | Status | Source / method |
+|---|---|---|
+| RUNTIME_FUNCTION is 12 bytes {BeginAddress, EndAddress, UnwindData}, all image-relative, DWORD-aligned, sorted by function address | VERIFIED | S1, S2 [doc], [cc] sizeof=12 |
+| UNWIND_INFO byte 0 holds Version (3 bits) and Flags (5 bits), then SizeOfProlog u8, CountOfCodes u8, then FrameRegister (4) / FrameOffset (4), then the UNWIND_CODE array. DWORD-aligned | VERIFIED | S2 [doc]. [bin]: reading Flags as `byte0 >> 3` gave exactly dumpbin's CHAININFO count (kernel32: 43 = 43) |
+| Version is "currently 1" | VERIFIED (doc). S2 links an "Unwind V3" preview spec for Intel APX, so an unknown version means that entry is UNSUPPORTED, not MALFORMED | S2 [doc] |
+| UNW_FLAG_NHANDLER 0x0, EHANDLER 0x1, UHANDLER 0x2, CHAININFO 0x4 | VERIFIED | S2 [doc] (NHANDLER missing from the page), S4 [sdk] winnt.h has all four |
+| The code array is padded to an even count. The tail (handler RVA or chained RUNTIME_FUNCTION) starts at `UnwindCode[(CountOfCodes + 1) & ~1]` | VERIFIED | S2 [doc] (prose plus the page's own macro) |
+| With CHAININFO set, the tail is a full RUNTIME_FUNCTION (three 32-bit fields) of the parent, and EHANDLER/UHANDLER must be clear | VERIFIED. The S2 prose says "three UWORDs" while its table and struct say ULONG; we follow the struct (12 bytes) | S2 [doc] |
+| Chains may be multi-level; following them must end at an entry with CHAININFO clear (the primary) | VERIFIED. Our parser adds a depth limit and cycle detection | S2 [doc] |
+| Chained entries are common in real binaries | VERIFIED | [bin]: ntdll 1673 of 5668 entries, kernel32 43 of 1529 |
+| UWOP codes and slot counts: PUSH_NONVOL 0/1, ALLOC_LARGE 1/2 (OpInfo 0) or 3 (OpInfo 1), ALLOC_SMALL 2/1, SET_FPREG 3/1, SAVE_NONVOL 4/2, SAVE_NONVOL_FAR 5/3, SAVE_XMM128 8/2, SAVE_XMM128_FAR 9/3, PUSH_MACHFRAME 10/1. Values 6 and 7 are undefined | VERIFIED. Undefined ops make that entry's codes UNSUPPORTED (we never guess their length) | S2 [doc] |
+
+## 4. Security directory (Authenticode)
+
+| Fact | Status | Source / method |
+|---|---|---|
+| Certificate Table entry (directory 4) holds a **file offset**, not an RVA; certificates are not loaded into memory | VERIFIED | S1 [doc]. [bin]: signtool.exe at fileoff 0x82000 = last section's raw end, dumpbin reports the same 0x82000/0x2958 |
+| WIN_CERTIFICATE: dwLength u32, wRevision u16, wCertificateType u16, then bCertificate. Entries are 8-byte aligned, and the table Size includes the padding | VERIFIED | S1 [doc], S4 [cc] (wintrust.h, sizeof=12 counts the struct's 4-byte placeholder for bCertificate; header = 8 bytes) |
+| wRevision 0x0100 (legacy) / 0x0200 (current); wCertificateType 0x0002 = PKCS_SIGNED_DATA (0x0001 X509 and 0x0004 TS_STACK_SIGNED "not supported") | VERIFIED | S1 [doc], S4 [cc], [bin] 0x200/0x2 on three files |
+| Certificates and debug info come at the end of the file, after the sections | VERIFIED as a doc rule (S1). Overlay = bytes past the end of all section raw data. That is our definition, not a term S1 uses | S1 [doc] |
+
+## 5. TLS and load config
+
+| Fact | Status | Source / method |
+|---|---|---|
+| TLS directory (PE32+) is 40 bytes; AddressOfCallBacks at 24/8 is a **VA** to a NUL-terminated array | VERIFIED | S1 [doc], [cc] sizeof=40 |
+| Load config is versioned by its leading Size field ("really only a version check"). Read a field only if Size covers it | VERIFIED | S1 [doc] |
+| PE32+ load config offsets up to GuardLongJumpTargetCount (184/8) | VERIFIED | S1 [doc] = [cc] |
+| DynamicValueRelocTable (VA) at 192/8; **CHPEMetadataPointer (VA) at 200/8**; DynamicValueRelocTableOffset at 224/4; DynamicValueRelocTableSection at 228/2; full struct in SDK 26100 is 328 bytes | VERIFIED (layout). Comes from S4 only; S1's table stops at offset 184 | S4 [cc]. [bin]: kernel32, ntdll and signtool have Size=328 and CHPEMetadataPointer=0. dumpbin shows the DVRT VA as 0 while the offset/section fields are set |
+
+## 6. ARM64EC / ARM64X detection
+
+| Fact | Status |
+|---|---|
+| Final ARM64X images show up as `8664 machine (x64) (ARM64X)` or `AA64 (ARM64) (ARM64X)` in `link /dump /headers` | VERIFIED (S3 [doc]) |
+| 0xA641 is an MSVC object-file machine value, "not a valid final PE machine type" and not in winnt.h | **CONFLICTED** with S1, which lists IMAGE_FILE_MACHINE_ARM64EC = 0xA641 as a machine type. S4 winnt.h does not define it, which matches S3 |
+| The raw field behind the "(ARM64X)" annotation | **TODO-VERIFY**. S3 does not say. Most likely it is CHPEMetadataPointer, but that is not verified |
+| Static marker for a pure ARM64EC final image | **TODO-VERIFY**. Not documented in S1 or S3 |
+
+**M1 refusal rule (conservative, documented as such):** the image is refused as `UNSUPPORTED(ARCH)` / `UNSUPPORTED(HYBRID)` if any of these holds:
+1. Machine is not 0x8664 (this covers 0xAA64, 0xA641, 0xA64E and anything unknown).
+2. Machine is 0x8664, load config Size ≥ 208, and CHPEMetadataPointer ≠ 0.
+
+Rule 2 is stated as "hybrid metadata present". It does not claim the image is ARM64X. Plain x64 binaries on this machine have CHPEMetadataPointer = 0 ([bin]). No real hybrid image has been tested yet: the MSVC ARM64/ARM64EC build tools are **not installed** (`bin\Hostx64\arm64\cl.exe` and `lib\arm64ec` are absent). Getting a hybrid test image needs your approval either to install that VS component or to obtain a hybrid binary.
+
+## 7. Cryptographic identifiers (for the M1 DB)
+
+Dotted forms marked "derived" are computed from the arcs quoted in the RFC's own ASN.1. RFC 8410 writes its arcs numerically.
+
+| Name | Dotted OID | Status | Source |
+|---|---|---|---|
+| rsaEncryption | 1.2.840.113549.1.1.1 | VERIFIED (derived; the RFC's DER prefix `06 08 2A 86 48 86 F7 0D 01 01` for pkcs-1 matches) | S5 App. A.1, App. C |
+| id-RSAES-OAEP | 1.2.840.113549.1.1.7 | VERIFIED (derived) | S5 App. A.2.1, C |
+| id-RSASSA-PSS | 1.2.840.113549.1.1.10 | VERIFIED (derived) | S5 App. A.2.3, C |
+| sha256WithRSAEncryption | 1.2.840.113549.1.1.11 | VERIFIED (derived) | S5 App. C. Note: S5 App. A.2.4 has a typo in the sha224 row; App. C is correct |
+| RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER } | VERIFIED | S5 App. A.1.1 |
+| id-ecPublicKey | 1.2.840.10045.2.1 | VERIFIED (derived) | S6 §2.1.1 |
+| id-ecDH / id-ecMQV | 1.3.132.1.12 / 1.3.132.1.13 | VERIFIED (derived) | S6 §2.1.2 |
+| secp256r1 / secp384r1 / secp521r1 | 1.2.840.10045.3.1.7 / 1.3.132.0.34 / 1.3.132.0.35 | VERIFIED (derived) | S6 §2.1.1.1 |
+| ECParameters is a CHOICE; only namedCurve is allowed in PKIX. (RFC 3279's SEQUENCE form is superseded by RFC 5480) | VERIFIED | S6 §2.1.1 |
+| ecdsa-with-SHA256/384/512 | 1.2.840.10045.4.3.2 / .3 / .4 | VERIFIED (derived) | S7 §3.2 |
+| dhpublicnumber | 1.2.840.10046.2.1 | VERIFIED (derived) | S8 §2.3.3, §3 |
+| id-X25519 / id-X448 / id-Ed25519 / id-Ed448 | 1.3.101.110 / .111 / .112 / .113 | VERIFIED (written numerically); parameters MUST be absent | S9 §3 |
+| CNG algorithm id strings (UTF-16): "RSA", "DH", "DSA", "ECDSA", "ECDH", "ECDSA_P256", "ECDSA_P384", "ECDSA_P521", "ECDH_P256", "ECDH_P384", "ECDH_P521" | VERIFIED | S4 bcrypt.h [sdk] = S11 [doc] |
+| "ML-DSA", "ML-KEM" CNG identifiers (Windows 11 24H2+) | **CONFLICTED**: S11 lists them, but SDK 10.0.26100 bcrypt.h has no MLDSA/MLKEM define. Not used in M1 | S11 vs S4 |
+
+Note: in the DB, short strings such as `L"RSA"` and `L"DH"` are allowed only as NUL-terminated whole-string matches at WEAK strength (SPEC §5.2).
+
+## 8. CNG (DB signature) and hashing
+
+| Fact | Status | Source |
+|---|---|---|
+| BCRYPT_ECCKEY_BLOB {dwMagic u32, cbKey u32}, followed by X[cbKey] and Y[cbKey] big-endian (public), then d[cbKey] (private) | VERIFIED | S11 [doc], S4 [cc] sizeof=8 |
+| BCRYPT_ECDSA_PUBLIC_P384_MAGIC = 0x33534345 ("ECS3"), PRIVATE = 0x34534345 ("ECS4") | VERIFIED | S4 [sdk], S11 lists the names |
+| Algorithm ids `ECDSA_P384`, `SHA256`, `SHA384`; public-blob type `ECCPUBLICBLOB` | VERIFIED | S4, S11 |
+| BCryptVerifySignature returns STATUS_INVALID_SIGNATURE when the signature doesn't verify; with dwFlags 0, pPaddingInfo must be NULL | VERIFIED (doc wording). The numeric value of the status comes from ntstatus.h at build time, not from memory | S11 [doc] |
+| CNG's ECDSA signature encoding (raw r‖s vs DER) | **TODO-VERIFY**. Not stated in S11. To be settled in T9 by experiment (signature length against 2×cbKey, plus a sign/verify round-trip) and recorded here |
+| SHA-256("abc") = BA7816BF 8F01CFEA 414140DE 5DAE2223 B00361A3 96177A9C B410FF61 F20015AD | VERIFIED | S10 SHA256.pdf |
+| SHA-256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") = 248D6A61 D20638B8 E5C02693 0C3E6039 A33CE459 64FF2167 F6ECEDD4 19DB06C1 | VERIFIED | S10 |
+| SHA-384("abc") = CB00753F 45A35E8B B5A03D69 9AC65007 272C32AB 0EDED163 1A8B605A 43FF5BED 8086072B A1E7CC23 58BAECA1 34C825A7 | VERIFIED | S10 SHA384.pdf |
+| SHA-384("abcdefghbcdefghi…nopqrstu", 896-bit) = 09330C33 F71147E8 3D192FC7 82CD1B47 53111B17 3B3B05D2 2FA08086 E3B0F712 FCC7C71A 557E2DB9 66C3E9FA 91746039 | VERIFIED | S10 |
+
+## 9. Still open (not needed until later tasks)
+
+| Item | Needed by | Plan |
+|---|---|---|
+| Packer indicators: a documented source per indicator (e.g. UPX section names from UPX source) | T7 | Verify at T7 start; uncited indicators are not used |
+| CPUID / XGETBV bit positions (Intel SDM Vol. 2A, Vol. 1 ch. 13) | M2 | Verify at M2 start |
+| CycloneDX target version and schema | M2 | Verify at M2 start |
+| Hybrid-image field semantics plus a real ARM64X/ARM64EC test image | T3 | Needs your approval (VS ARM64EC build tools, or a sourced binary) |
+| CNG ECDSA signature encoding | T9 | Experiment, then record here |
+| Multi-signature policy (all vs any) | T9 | Owner decision pending |
