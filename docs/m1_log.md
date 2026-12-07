@@ -186,3 +186,54 @@ Built:
 - Size change during read is simulated through the internal reader, not a real concurrent writer
   (FILE_SHARE_READ prevents one), and a network-drive drop is not tested.
 - SHA-256("") has no primary-source vector in sources.md, so it is only checked for consistency (NULL vs non-NULL).
+## T3 — PE headers, sections, RVA mapping, file outcome (2026-12-08)
+
+Parser: src/pe/pe.c (API include/qs/pe.h, include/qs/location.h). Every layout constant in
+src/pe/pe_layout.h is checked against winnt.h at compile time (tests/unit/test_pe_constants.c).
+Corpus: tools/make_test_pe.py (stdlib, run with `python -I`) generates 43 hand-crafted files at
+build time; expected outcomes, reasons, anomalies and mappings are written by hand in that
+script, never derived from the parser.
+
+### Tests (scripts\ci.cmd: msvc-debug, msvc-release, msvc-asan, all 8 tests pass on each)
+```
+[ RUN  ] manifest_cases
+    manifest: 43 cases, 24 rva maps, 16 offset maps
+[ RUN  ] header_byte_mutations
+    2360 mutated files parsed, 2271 still mappable
+== 7 run, 7 passed, 0 failed
+```
+(first line counts are from the 43-file corpus; the pre-sections_96 run showed 42/23/15)
+- truncation_sweep: every prefix length of valid_min, valid_overlay and hybrid_chpe_set,
+  placed flush against a NOACCESS guard page; never VALID before the section table is complete.
+- mapping round trips (offset -> RVA -> offset and back) on every mappable case and every
+  mutated file the parser still accepts.
+
+### Mutation check (mutant applied to pe.c, debug build + ctest; pe.c restored byte-identical)
+```
+vext ignores raw_size        KILLED  (manifest outcome mismatch)
+backed not clamped to file   KILLED  (manifest flags mismatch; then 300 s ctest timeout)
+hybrid test inverted         KILLED  (manifest outcome mismatch)
+max sections off-by-one      SURVIVED -> added case sections_96 (exactly 96 = VALID) -> KILLED
+ambiguity not flagged        KILLED  (omap flags 0xB vs 0x8B)
+section table short by one   KILLED  (manifest outcome mismatch)
+```
+
+### Independent oracle: dumpbin /headers (MSVC 14.44) vs qs-pedump
+tools/xcheck_dumpbin.py compares raw header fields, all 16 data directories, and every
+section header field. Files are read as data only.
+```
+xcheck_dumpbin: 22/22 compared files agree; 2 not compared (dumpbin failed on them)
+```
+Compared: 8 generated cases (incl. sections_96, raw_overlap, empty_bss_only), 12 System32
+binaries (kernel32, ntdll [15 sections], bcrypt, ncrypt, crypt32, rsaenh, schannel, user32,
+notepad, cmd, shell32, combase) and 2 of our own executables.
+Not compared: valid_numrva0 and valid_numrva_huge. dumpbin itself crashes (0xC0000005) on
+NumberOfRvaAndSizes = 0 with SizeOfOptionalHeader = 112, and on NumberOfRvaAndSizes =
+0xFFFFFFFF. Those two cases are covered only by the hand-written manifest expectations.
+
+### Not done in T3 / known limits
+- pefile/lief cross-check deferred (needs the hash-locked venv, not yet approved for install).
+- Loader rounding (PointerToRawData, FileAlignment) is deliberately not emulated (SPEC; not in
+  docs/sources.md). The mapping therefore describes the file as written, not as the loader maps it.
+- UNSUPPORTED(HYBRID) is tested with synthetic load configs only; no real ARM64X/ARM64EC image
+  (needs the VS ARM64EC build tools, an open decision).

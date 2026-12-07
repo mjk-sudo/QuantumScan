@@ -51,8 +51,9 @@ add_library(qs_core STATIC
   src/core/status.c
   src/core/bytes.c
   src/core/hash.c
-  src/core/input.c)
-target_include_directories(qs_core PUBLIC include)
+  src/core/input.c
+  src/pe/pe.c)
+target_include_directories(qs_core PUBLIC include PRIVATE src)
 target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 
 # ---- tests ------------------------------------------------------------------
@@ -71,6 +72,24 @@ qs_add_unit_test(test_bytes tests/unit/test_bytes.c)
 qs_add_unit_test(test_hash tests/unit/test_hash.c)
 qs_add_unit_test(test_input tests/unit/test_input.c)
 qs_add_unit_test(test_guardpage tests/unit/test_guardpage.c)
+qs_add_unit_test(test_pe_constants tests/unit/test_pe_constants.c)
+
+# Hand-crafted PE corpus (tools/make_test_pe.py, stdlib only, run isolated with -I).
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(QS_PE_TESTDATA_DIR "${CMAKE_BINARY_DIR}/testdata/pe")
+add_custom_command(
+  OUTPUT "${QS_PE_TESTDATA_DIR}/manifest.txt"
+  COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/make_test_pe.py" "${QS_PE_TESTDATA_DIR}"
+  DEPENDS "${CMAKE_SOURCE_DIR}/tools/make_test_pe.py"
+  COMMENT "Generating PE test corpus")
+add_custom_target(qs_testdata_pe ALL DEPENDS "${QS_PE_TESTDATA_DIR}/manifest.txt")
+qs_add_unit_test(test_pe tests/unit/test_pe.c)
+add_dependencies(test_pe qs_testdata_pe)
+target_compile_definitions(test_pe PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
+
+# Developer tool: what the PE parser saw (cross-checked against dumpbin by tools/xcheck_dumpbin.py).
+add_executable(qs-pedump tools/pedump/qs_pedump.c)
+target_link_libraries(qs-pedump PRIVATE qs_core)
 
 if(QS_SELFTEST_FAIL)
   qs_add_unit_test(test_must_fail tests/unit/test_must_fail.c)

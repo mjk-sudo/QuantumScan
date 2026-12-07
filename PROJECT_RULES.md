@@ -1,7 +1,7 @@
 # QuantumScan — project rules
 
 Static scanner for quantum-vulnerable public-key crypto in Windows x64 PE files.
-Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 (T0-T2 done)**.
+Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 (T0-T3 done)**.
 
 ## Hard rules
 - Never claim more than the evidence proves; scope every claim to its evidence class.
@@ -47,4 +47,6 @@ scripts\ci.cmd                               :: debug + release + asan, build + 
 - build.cmd exit codes: 0 ok, 64 usage, 70 VS not found, 71 wrong link.exe, 72 wrong cl.exe, otherwise the failing step's code.
 - `-D` options are cached per preset. If you pass `"-DQS_SELFTEST_FAIL=ON"`, reset it with `"-DQS_SELFTEST_FAIL=OFF"`.
 - New unit test: add `tests/unit/test_<name>.c` ending in `QS_TEST_MAIN(QS_T(fn), ...)` and register it with `qs_add_unit_test` in CMakeLists.txt.
+- PE test corpus: `tools/make_test_pe.py` runs at build time into `build/<preset>/testdata/pe`. Expectations are hand-written there; never derive them from the parser's output.
+- PE parser oracle: `python -I tools\xcheck_dumpbin.py --pedump build\msvc-debug\qs-pedump.exe --dumpbin <MSVC bin>\dumpbin.exe FILE...` (dumpbin crashes on some NumberOfRvaAndSizes edge cases; those are reported as NO-ORACLE).
 - Flags: `/W4 /WX /sdl /guard:cf /Brepro`; link `/DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /GUARD:CF`. ASan builds drop `/guard:cf` and `/RTC1`.
