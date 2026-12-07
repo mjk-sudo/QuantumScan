@@ -300,6 +300,26 @@ qs_rc qs_pe_rva_span(const qs_pe *pe, uint32_t rva, uint32_t n, uint64_t *file_o
     return QS_RC_OK;
 }
 
+qs_rc qs_pe_rva_avail(const qs_pe *pe, uint32_t rva, uint64_t *file_off, uint32_t *avail, int *zero_follows) {
+    if (pe == NULL || file_off == NULL || avail == NULL || zero_follows == NULL) return QS_RC_BAD_ARG;
+    *file_off = 0;
+    *avail = 0;
+    *zero_follows = 0;
+    qs_location loc;
+    qs_rc rc = qs_pe_rva_to_loc(pe, rva, &loc);
+    if (rc != QS_RC_OK) return rc;
+    if (!(loc.validity & QS_LOC_HAS_FILE_OFFSET)) return QS_RC_RANGE;
+    if (loc.validity & QS_LOC_IN_SECTION) {
+        const qs_pe_section *s = &pe->sections[loc.section_id];
+        *avail = s->va + s->backed - rva; /* va + backed <= va + vext <= 2^32, checked at parse */
+        *zero_follows = s->vext > s->backed;
+    } else {
+        *avail = pe->header_backed - rva;
+    }
+    *file_off = loc.file_offset;
+    return QS_RC_OK;
+}
+
 const char *qs_pe_outcome_name(qs_pe_outcome o) {
     switch (o) {
     case QS_PE_VALID: return "VALID";

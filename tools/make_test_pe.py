@@ -10,6 +10,7 @@ Manifest lines (whitespace separated, '#' comments):
   case <name> <OUTCOME> <REASON> <ANOMALIES|-> <overlay_offset_hex|->
   map  <name> <rva_hex> <file_off_hex|-> <RC> <FLAGS|->
   omap <name> <file_off_hex> <rva_hex|-> <section|-> <RC> <FLAGS|->
+  tables <name>     (T4: <name>.tables holds the expected qs_pe_tables_dump output)
 FLAGS: FILE RVA HDR SEC ZERO OVL GAP AMB joined by '|'.
 """
 import os
@@ -101,6 +102,293 @@ def lc_pe(size, chpe, lc_at=0, dir_rva=None, dir_size=328, rdata_raw=0x200):
     return build([sec(".text", 0x1000, 0x180, 0x400, 0x200),
                   sec(".rdata", 0x2000, rdata_raw, 0x600, rdata_raw, RDATA, bytes(rd))],
                  dirs={10: (0x2000 + lc_at if dir_rva is None else dir_rva, dir_size)})
+
+
+# --- T4 tables (docs/sources.md section 2) ------------------------------------------------
+# Every table case has .text at 0x1000 (executable, raw 0x400) and .rdata at R = 0x2000
+# (raw 0x600, 0x1000 bytes). Offsets below are relative to R. Expected dump lines are
+# written by hand (format: src/pe/pe_dump.c).
+R = 0x2000
+ORD = 0x8000000000000000
+
+
+class RD:
+    def __init__(self, size=0x1000):
+        self.b = bytearray(size)
+
+    def u16(self, off, v): struct.pack_into("<H", self.b, off, v)
+    def u32(self, off, v): struct.pack_into("<I", self.b, off, v)
+    def u64(self, off, v): struct.pack_into("<Q", self.b, off, v)
+
+    def s(self, off, text):  # no NUL written: the buffer is zero unless the string ends at the end
+        d = text.encode("latin-1")
+        self.b[off:off + len(d)] = d
+
+    def hn(self, off, hint, name):
+        self.u16(off, hint)
+        self.s(off + 2, name)
+
+    def imp(self, off, ilt, name, iat, ts=0):
+        struct.pack_into("<IIIII", self.b, off, ilt, ts, 0, name, iat)
+
+    def thunks(self, off, vals):
+        for i, v in enumerate(vals):
+            self.u64(off + 8 * i, v)
+
+    def delay(self, off, attr, name, modh, iat, int_, ts=0):
+        struct.pack_into("<IIIIIIII", self.b, off, attr, name, modh, iat, int_, 0, 0, ts)
+
+
+def tpe(rd, dirs, vsize=None):
+    return build([sec(".text", 0x1000, 0x200, 0x400, 0x200),
+                  sec(".rdata", R, vsize or len(rd.b), 0x600, len(rd.b), RDATA, bytes(rd.b))], dirs=dirs)
+
+
+ABSENT = {
+    "imports": ["imports status=ABSENT reason=NONE flags=- modules=0"],
+    "delay": ["delay status=ABSENT reason=NONE flags=- modules=0"],
+    "bound": ["bound status=ABSENT reason=NONE flags=- entries=0"],
+    "exports": ["exports status=ABSENT reason=NONE flags=- name=- name_reason=NONE base=0 functions=0 names=0 entries=0"],
+}
+
+
+def expect(**parts):
+    out = []
+    for key in ("imports", "delay", "bound", "exports"):
+        out += parts.get(key, ABSENT[key])
+    return out
+
+
+def table_cases():
+    """Returns [(name, bytes, expected_lines)]."""
+    cs = []
+
+    # imp_basic: two modules (one an API-set contract name), name + ordinal imports
+    rd = RD()
+    rd.imp(0x00, R + 0x100, R + 0x300, R + 0x200)
+    rd.imp(0x14, R + 0x140, R + 0x320, R + 0x240)
+    rd.thunks(0x100, [R + 0x400, ORD | 7, R + 0x420, 0]); rd.thunks(0x200, [R + 0x400, ORD | 7, R + 0x420, 0])
+    rd.thunks(0x140, [R + 0x440, 0]); rd.thunks(0x240, [R + 0x440, 0])
+    rd.s(0x300, "KERNEL32.dll"); rd.s(0x320, "api-ms-win-core-synch-l1-2-0.dll")
+    rd.hn(0x400, 0x12, "CreateFileW"); rd.hn(0x420, 0, "ExitProcess"); rd.hn(0x440, 5, "Sleep")
+    cs.append(("tbl_imp_basic", tpe(rd, {1: (R, 0x3C)}), expect(imports=[
+        "imports status=ANALYZED reason=NONE flags=- modules=2",
+        'mod IMPORT 0 status=ANALYZED reason=NONE flags=- name="KERNEL32.dll" name_reason=NONE entries=3',
+        '  imp 0 name="CreateFileW" hint=0x12 slot=0x2200 reason=NONE flags=-',
+        "  imp 1 ord=7 slot=0x2208 reason=NONE flags=BY_ORDINAL",
+        '  imp 2 name="ExitProcess" hint=0x0 slot=0x2210 reason=NONE flags=-',
+        'mod IMPORT 1 status=ANALYZED reason=NONE flags=API_SET name="api-ms-win-core-synch-l1-2-0.dll" name_reason=NONE entries=1',
+        '  imp 0 name="Sleep" hint=0x5 slot=0x2240 reason=NONE flags=-',
+    ])))
+
+    # imp_variants: no ILT; bound IAT without ILT; no thunks; bad names and thunks; unmapped ILT.
+    # Directory Size covers only the first descriptor.
+    rd = RD()
+    rd.imp(0x00, 0, R + 0x300, R + 0x200)
+    rd.imp(0x14, 0, R + 0x310, R + 0x220, ts=0xFFFFFFFF)
+    rd.imp(0x28, 0, R + 0x320, 0)
+    rd.imp(0x3C, R + 0x100, 0x9000, R + 0x240)
+    rd.imp(0x50, 0x9000, R + 0x330, 0)
+    rd.thunks(0x200, [R + 0x400, 0])
+    rd.thunks(0x100, [0x9000, 0x0000000100000400, 0x8000000000010007, 0])
+    rd.s(0x300, "NOILT.dll"); rd.s(0x310, "BOUND.dll"); rd.s(0x320, "NONE.dll"); rd.s(0x330, "BADILT.dll")
+    rd.hn(0x400, 1, "FromIat")
+    cs.append(("tbl_imp_variants", tpe(rd, {1: (R, 0x14)}), expect(imports=[
+        "imports status=ANALYZED reason=NONE flags=PAST_DIR_SIZE modules=5",
+        'mod IMPORT 0 status=ANALYZED reason=NONE flags=ILT_ABSENT name="NOILT.dll" name_reason=NONE entries=1',
+        '  imp 0 name="FromIat" hint=0x1 slot=0x2200 reason=NONE flags=-',
+        'mod IMPORT 1 status=UNSUPPORTED reason=BOUND_IAT_NO_ILT flags=- name="BOUND.dll" name_reason=NONE entries=0',
+        'mod IMPORT 2 status=MALFORMED reason=NO_THUNKS flags=- name="NONE.dll" name_reason=NONE entries=0',
+        "mod IMPORT 3 status=ANALYZED reason=NONE flags=- name=- name_reason=NAME_UNMAPPED entries=3",
+        "  imp 0 name=- hint=0x0 slot=0x2240 reason=HINTNAME_UNMAPPED flags=-",
+        "  imp 1 name=- hint=0x0 slot=0x2248 reason=THUNK_RESERVED_BITS flags=-",
+        "  imp 2 ord=7 slot=0x2250 reason=NONE flags=BY_ORDINAL|ORDINAL_RESERVED",
+        'mod IMPORT 4 status=MALFORMED reason=THUNKS_UNMAPPED flags=- name="BADILT.dll" name_reason=NONE entries=0',
+    ])))
+
+    # descriptor table runs off the end of .rdata after two descriptors (no terminator)
+    rd = RD()
+    rd.imp(0xFD8, R + 0x100, R + 0x300, R + 0x200)
+    rd.imp(0xFEC, R + 0x140, R + 0x310, R + 0x240)
+    rd.thunks(0x100, [R + 0x400, 0]); rd.thunks(0x140, [ORD | 1, 0])
+    rd.s(0x300, "A.dll"); rd.s(0x310, "B.dll"); rd.hn(0x400, 0, "fa")
+    cs.append(("tbl_imp_desc_truncated", tpe(rd, {1: (R + 0xFD8, 0x28)}), expect(imports=[
+        "imports status=MALFORMED reason=DESC_TRUNCATED flags=- modules=2",
+        'mod IMPORT 0 status=ANALYZED reason=NONE flags=- name="A.dll" name_reason=NONE entries=1',
+        '  imp 0 name="fa" hint=0x0 slot=0x2200 reason=NONE flags=-',
+        'mod IMPORT 1 status=ANALYZED reason=NONE flags=- name="B.dll" name_reason=NONE entries=1',
+        "  imp 0 ord=1 slot=0x2240 reason=NONE flags=BY_ORDINAL",
+    ])))
+
+    # boundaries: bit 31 alone set in a name thunk; ordinal 0xFFFF; "ext-" upper case is an
+    # API-set name (case-insensitive); "apisetlike.dll" is not
+    rd = RD()
+    rd.imp(0x00, R + 0x100, R + 0x300, R + 0x200)
+    rd.imp(0x14, R + 0x140, R + 0x340, 0)
+    rd.thunks(0x100, [0x0000000080000400, ORD | 0xFFFF, 0])
+    rd.s(0x300, "EXT-MS-WIN-TEST-L1-1-0.dll"); rd.s(0x340, "apisetlike.dll")
+    cs.append(("tbl_imp_boundaries", tpe(rd, {1: (R, 0x3C)}), expect(imports=[
+        "imports status=ANALYZED reason=NONE flags=- modules=2",
+        'mod IMPORT 0 status=ANALYZED reason=NONE flags=API_SET name="EXT-MS-WIN-TEST-L1-1-0.dll" name_reason=NONE entries=2',
+        "  imp 0 name=- hint=0x0 slot=0x2200 reason=THUNK_RESERVED_BITS flags=-",
+        "  imp 1 ord=65535 slot=0x2208 reason=NONE flags=BY_ORDINAL",
+        'mod IMPORT 1 status=ANALYZED reason=NONE flags=- name="apisetlike.dll" name_reason=NONE entries=0',
+    ])))
+
+    cs.append(("tbl_imp_dir_unmapped", tpe(RD(), {1: (0x9000, 0x28)}), expect(imports=[
+        "imports status=MALFORMED reason=DIR_UNMAPPED flags=- modules=0"])))
+    cs.append(("tbl_imp_dir_size0", tpe(RD(), {1: (R, 0)}), expect(imports=[
+        "imports status=ANALYZED reason=NONE flags=DIR_SIZE_ZERO modules=0"])))
+
+    # thunk array ends exactly at the end of .rdata's file bytes, no 0 entry in the file:
+    # without zero fill it is unterminated; with VirtualSize 0x2000 the zero fill terminates it
+    rd = RD()
+    rd.imp(0x00, R + 0xFF0, R + 0x300, 0)
+    rd.thunks(0xFF0, [R + 0x400, ORD | 2])
+    rd.s(0x300, "END.dll"); rd.hn(0x400, 3, "x")
+    end_entries = ['  imp 0 name="x" hint=0x3 slot=- reason=NONE flags=-',
+                   "  imp 1 ord=2 slot=- reason=NONE flags=BY_ORDINAL"]
+    cs.append(("tbl_imp_thunks_at_end", tpe(rd, {1: (R, 0x28)}), expect(imports=[
+        "imports status=ANALYZED reason=NONE flags=- modules=1",
+        'mod IMPORT 0 status=MALFORMED reason=THUNKS_UNTERMINATED flags=- name="END.dll" name_reason=NONE entries=2',
+    ] + end_entries)))
+    cs.append(("tbl_imp_thunks_zero_fill", tpe(rd, {1: (R, 0x28)}, vsize=0x2000), expect(imports=[
+        "imports status=ANALYZED reason=NONE flags=- modules=1",
+        'mod IMPORT 0 status=ANALYZED reason=NONE flags=- name="END.dll" name_reason=NONE entries=2',
+    ] + end_entries)))
+
+    # module names at the end of .rdata's file bytes, and one starting past them
+    rd = RD()
+    rd.imp(0x00, R + 0x100, R + 0xFF0, 0)
+    rd.imp(0x14, R + 0x100, R + 0x1800, 0)
+    rd.s(0xFF0, "SIXTEENCHARSNAME")
+    cs.append(("tbl_imp_names_at_end", tpe(rd, {1: (R, 0x3C)}), expect(imports=[
+        "imports status=ANALYZED reason=NONE flags=- modules=2",
+        "mod IMPORT 0 status=ANALYZED reason=NONE flags=- name=- name_reason=NAME_UNTERMINATED entries=0",
+        "mod IMPORT 1 status=ANALYZED reason=NONE flags=- name=- name_reason=NAME_UNMAPPED entries=0",
+    ])))
+    cs.append(("tbl_imp_names_zero_fill", tpe(rd, {1: (R, 0x3C)}, vsize=0x2000), expect(imports=[
+        "imports status=ANALYZED reason=NONE flags=- modules=2",
+        'mod IMPORT 0 status=ANALYZED reason=NONE flags=NAME_IN_ZERO_FILL name="SIXTEENCHARSNAME" name_reason=NONE entries=0',
+        'mod IMPORT 1 status=ANALYZED reason=NONE flags=NAME_IN_ZERO_FILL name="" name_reason=NONE entries=0',
+    ])))
+
+    # delay imports: RVA form, old VA form, reserved attribute bits, missing INT
+    rd = RD()
+    rd.delay(0x00, 1, R + 0x300, R + 0x500, R + 0x200, R + 0x100)
+    rd.delay(0x20, 0, R + 0x320, R + 0x508, R + 0x220, R + 0x140)
+    rd.delay(0x40, 3, R + 0x330, R + 0x510, R + 0x240, R + 0x160)
+    rd.delay(0x60, 1, R + 0x340, R + 0x518, R + 0x260, 0)
+    rd.thunks(0x100, [R + 0x400, ORD | 5, 0]); rd.thunks(0x160, [ORD | 9, 0])
+    rd.s(0x300, "bcryptPrimitives.dll"); rd.s(0x320, "OLD.dll"); rd.s(0x330, "RES.dll"); rd.s(0x340, "NOINT.dll")
+    rd.hn(0x400, 2, "GetHashInterface")
+    cs.append(("tbl_delay_mixed", tpe(rd, {13: (R, 0xA0)}), expect(delay=[
+        "delay status=ANALYZED reason=NONE flags=- modules=4",
+        'mod DELAY 0 status=ANALYZED reason=NONE flags=- name="bcryptPrimitives.dll" name_reason=NONE entries=2',
+        '  imp 0 name="GetHashInterface" hint=0x2 slot=0x2200 reason=NONE flags=-',
+        "  imp 1 ord=5 slot=0x2208 reason=NONE flags=BY_ORDINAL",
+        "mod DELAY 1 status=UNSUPPORTED reason=DELAY_VA_FORM flags=- name=- name_reason=NONE entries=0",
+        'mod DELAY 2 status=ANALYZED reason=NONE flags=ATTR_RESERVED_BITS name="RES.dll" name_reason=NONE entries=1',
+        "  imp 0 ord=9 slot=0x2240 reason=NONE flags=BY_ORDINAL",
+        'mod DELAY 3 status=MALFORMED reason=NO_THUNKS flags=- name="NOINT.dll" name_reason=NONE entries=0',
+    ])))
+
+    # bound imports: recorded raw only
+    rd = RD()
+    struct.pack_into("<IHH", rd.b, 0x00, 0x11111111, 0x18, 1)
+    struct.pack_into("<IHH", rd.b, 0x08, 0x22222222, 0x24, 0)
+    struct.pack_into("<IHH", rd.b, 0x10, 0x33333333, 0x30, 0)
+    cs.append(("tbl_bound_basic", tpe(rd, {11: (R, 0x20)}), expect(bound=[
+        "bound status=ANALYZED reason=NONE flags=- entries=3",
+        "bnd desc ts=0x11111111 omn=0x18 n=0x1",
+        "bnd fwd ts=0x22222222 omn=0x24 n=0x0",
+        "bnd desc ts=0x33333333 omn=0x30 n=0x0",
+    ])))
+    rd = RD()
+    struct.pack_into("<IHH", rd.b, 0x00, 0x44444444, 0x10, 2)
+    cs.append(("tbl_bound_refs_past_size", tpe(rd, {11: (R, 8)}), expect(bound=[
+        "bound status=MALFORMED reason=DESC_TRUNCATED flags=- entries=1",
+        "bnd desc ts=0x44444444 omn=0x10 n=0x2",
+    ])))
+
+    # exports: code, forwarder, unused slot, data, unnamed
+    def expdir(rd, off, name, base, nfun, nnames, eat, names, ords):
+        struct.pack_into("<IIHHIIIIIII", rd.b, off, 0, 0, 0, 0, name, base, nfun, nnames, eat, names, ords)
+
+    rd = RD()
+    expdir(rd, 0, R + 0x300, 5, 5, 3, R + 0x40, R + 0x60, R + 0x80)
+    for i, v in enumerate([0x1010, R + 0x100, 0, R + 0x800, 0x1020]):
+        rd.u32(0x40 + 4 * i, v)
+    for i, v in enumerate([R + 0x320, R + 0x330, R + 0x340]):
+        rd.u32(0x60 + 4 * i, v)
+    for i, v in enumerate([0, 1, 3]):
+        rd.u16(0x80 + 2 * i, v)
+    rd.s(0x100, "NTDLL.RtlFoo"); rd.s(0x300, "test.dll")
+    rd.s(0x320, "Alpha"); rd.s(0x330, "Beta"); rd.s(0x340, "Gamma")
+    cs.append(("tbl_exp_basic", tpe(rd, {0: (R, 0x200)}), expect(exports=[
+        'exports status=ANALYZED reason=NONE flags=- name="test.dll" name_reason=NONE base=5 functions=5 names=3 entries=4',
+        'exp ord=5 idx=0 rva=0x1010 kind=CODE name="Alpha" fwd=- reason=NONE flags=NAMED',
+        'exp ord=6 idx=1 rva=0x2100 kind=FORWARDER name="Beta" fwd="NTDLL.RtlFoo" reason=NONE flags=NAMED|FORWARDER',
+        'exp ord=8 idx=3 rva=0x2800 kind=DATA name="Gamma" fwd=- reason=NONE flags=NAMED',
+        "exp ord=9 idx=4 rva=0x1020 kind=CODE name=- fwd=- reason=NONE flags=-",
+    ])))
+
+    # exports: unmapped target, ordinal index out of range, forwarder string running past the
+    # export directory, unsorted names, ordinal base near 2^32 (ordinals > 0xFFFF, no wrap)
+    rd = RD()
+    expdir(rd, 0, R + 0x300, 0xFFFFFFF0, 3, 3, R + 0x40, R + 0x60, R + 0x80)
+    for i, v in enumerate([0x9000, R + 0x110, 0x1000]):
+        rd.u32(0x40 + 4 * i, v)
+    for i, v in enumerate([R + 0x340, R + 0x350, R + 0x360]):
+        rd.u32(0x60 + 4 * i, v)
+    for i, v in enumerate([0, 9, 1]):
+        rd.u16(0x80 + 2 * i, v)
+    rd.s(0x110, "A" * 32); rd.s(0x300, "bad.dll")
+    rd.s(0x340, "Zeta"); rd.s(0x350, "Alpha"); rd.s(0x360, "Mid")
+    cs.append(("tbl_exp_malformed", tpe(rd, {0: (R, 0x120)}), expect(exports=[
+        'exports status=ANALYZED reason=NONE flags=NAMES_UNSORTED name="bad.dll" name_reason=NONE base=4294967280 functions=3 names=3 entries=4',
+        'exp ord=4294967280 idx=0 rva=0x9000 kind=UNMAPPED name="Zeta" fwd=- reason=NONE flags=NAMED|ORDINAL_GT_16BIT',
+        'exp ord=4294967289 idx=9 rva=0x0 kind=UNMAPPED name="Alpha" fwd=- reason=ORDINAL_INDEX_RANGE flags=NAMED|ORDINAL_GT_16BIT',
+        'exp ord=4294967281 idx=1 rva=0x2110 kind=FORWARDER name="Mid" fwd=- reason=NAME_UNTERMINATED flags=NAMED|FORWARDER|ORDINAL_GT_16BIT',
+        "exp ord=4294967282 idx=2 rva=0x1000 kind=CODE name=- fwd=- reason=NONE flags=ORDINAL_GT_16BIT",
+    ])))
+
+    # boundaries: forwarder at the last bytes of the export directory, EAT value exactly at its
+    # end (not a forwarder), ordinal-table index == NumberOfFunctions (out of range)
+    rd = RD()
+    expdir(rd, 0, R + 0x300, 1, 2, 1, R + 0x40, R + 0x60, R + 0x80)
+    rd.u32(0x40, R + 0xF8); rd.u32(0x44, R + 0x100)
+    rd.u32(0x60, R + 0x320); rd.u16(0x80, 2)
+    rd.s(0xF8, "AB.C"); rd.s(0x300, "edge.dll"); rd.s(0x320, "Edge")
+    cs.append(("tbl_exp_boundaries", tpe(rd, {0: (R, 0x100)}), expect(exports=[
+        'exports status=ANALYZED reason=NONE flags=- name="edge.dll" name_reason=NONE base=1 functions=2 names=1 entries=3',
+        'exp ord=3 idx=2 rva=0x0 kind=UNMAPPED name="Edge" fwd=- reason=ORDINAL_INDEX_RANGE flags=NAMED',
+        'exp ord=1 idx=0 rva=0x20F8 kind=FORWARDER name=- fwd="AB.C" reason=NONE flags=FORWARDER',
+        "exp ord=2 idx=1 rva=0x2100 kind=DATA name=- fwd=- reason=NONE flags=-",
+    ])))
+
+    rd = RD()
+    expdir(rd, 0, R + 0x300, 1, 4, 0, R + 0xFF8, 0, 0)
+    rd.u32(0xFF8, 0x1000); rd.u32(0xFFC, 0x1004); rd.s(0x300, "t.dll")
+    cs.append(("tbl_exp_eat_truncated", tpe(rd, {0: (R, 0x28)}), expect(exports=[
+        'exports status=MALFORMED reason=EAT_TRUNCATED flags=- name="t.dll" name_reason=NONE base=1 functions=4 names=0 entries=2',
+        "exp ord=1 idx=0 rva=0x1000 kind=CODE name=- fwd=- reason=NONE flags=-",
+        "exp ord=2 idx=1 rva=0x1004 kind=CODE name=- fwd=- reason=NONE flags=-",
+    ])))
+
+    rd = RD()
+    expdir(rd, 0, R + 0x300, 1, 1, 2, R + 0x40, R + 0xFFC, R + 0x80)
+    rd.u32(0x40, 0x1000); rd.u32(0xFFC, R + 0x320); rd.s(0x300, "n.dll"); rd.s(0x320, "Only")
+    cs.append(("tbl_exp_names_truncated", tpe(rd, {0: (R, 0x28)}), expect(exports=[
+        'exports status=MALFORMED reason=NAME_PTRS_TRUNCATED flags=- name="n.dll" name_reason=NONE base=1 functions=1 names=2 entries=1',
+        'exp ord=1 idx=0 rva=0x1000 kind=CODE name="Only" fwd=- reason=NONE flags=NAMED',
+    ])))
+
+    cs.append(("tbl_exp_dir_truncated", tpe(RD(), {0: (R + 0xFF0, 0x28)}), expect(exports=[
+        "exports status=MALFORMED reason=DESC_TRUNCATED flags=- name=- name_reason=NONE base=0 functions=0 names=0 entries=0"])))
+    cs.append(("tbl_exp_dir_unmapped", tpe(RD(), {0: (0x9000, 0x28)}), expect(exports=[
+        "exports status=MALFORMED reason=DIR_UNMAPPED flags=- name=- name_reason=NONE base=0 functions=0 names=0 entries=0"])))
+    return cs
 
 
 def main(out):
@@ -237,13 +525,21 @@ def main(out):
     case("hybrid_lc_cut", lc_pe(328, 0x140003000, lc_at=0x1F8), "VALID", "NONE",
          "HYBRID_CHECK_INCONCLUSIVE", "800")
 
+    ntables = 0
+    for name, data, exp in table_cases():
+        cases.append((name, bytes(data)))
+        lines.append(f"tables {name}")
+        with open(os.path.join(out, name + ".tables"), "w", newline="\n") as fh:
+            fh.write("\n".join(exp) + "\n")
+        ntables += 1
+
     for name, data in cases:
         with open(os.path.join(out, name + ".bin"), "wb") as fh:
             fh.write(data)
     with open(os.path.join(out, "manifest.txt"), "w", newline="\n") as fh:
         fh.write("# generated by tools/make_test_pe.py - do not edit\n")
         fh.write("\n".join(lines) + "\n")
-    print(f"make_test_pe: {len(cases)} files, {len(lines)} manifest lines -> {out}")
+    print(f"make_test_pe: {len(cases)} files ({ntables} with expected tables), {len(lines)} manifest lines -> {out}")
 
 
 if __name__ == "__main__":

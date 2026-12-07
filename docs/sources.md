@@ -23,6 +23,7 @@ Sources:
 - **S8** RFC 3279 (dhpublicnumber).
 - **S9** RFC 8410 (X25519/X448/Ed25519/Ed448).
 - **S10** NIST CSRC "Example Values": SHA256.pdf and SHA384.pdf. Text extracted with stdlib zlib (`tools/t0/pdftext.py`).
+- **S12** Microsoft, "Windows API sets", learn.microsoft.com/en-us/windows/win32/apiindex/windows-apisets (ms.date 2026-09-03, updated 2026-09-10).
 - **S11** Microsoft Learn: BCRYPT_ECCKEY_BLOB (updated 2024-02-22), BCryptVerifySignature and BCryptSignHash (updated 2025-07-22), CNG Algorithm Identifiers (updated 2026-05-30).
 
 ---
@@ -50,7 +51,14 @@ Sources:
 | Fact | Status | Source / method |
 |---|---|---|
 | Import directory entry is 20 bytes: ILT RVA, TimeDateStamp, ForwarderChain, Name RVA, IAT RVA; the table ends with an all-zero entry | VERIFIED | S1 [doc], [cc] sizeof=20 |
-| PE32+ ILT entries are 64-bit. Bit 63 set means import by ordinal (bits 15–0; bits 62–15 must be 0). Otherwise bits 30–0 are the hint/name RVA (bits 62–31 must be 0) | VERIFIED | S1 [doc], S4 `IMAGE_ORDINAL_FLAG64`=0x8000000000000000 |
+| PE32+ ILT entries are 64-bit. Bit 63 set means import by ordinal. Otherwise bits 30–0 are the hint/name RVA (bits 62–31 must be 0) | VERIFIED | S1 [doc], S4 `IMAGE_ORDINAL_FLAG64`=0x8000000000000000 |
+| Ordinal width: S1's table gives the ordinal as bits 15–0 but says "bits 62-15 must be 0", which overlaps bit 15. S4 `IMAGE_ORDINAL64(x) = x & 0xffff`. **We follow S4**: ordinal = bits 15–0; bits 62–16 set is recorded as an anomaly (`ORDINAL_RESERVED`), not an error | CONFLICTED in S1, resolved by S4 (T4, 2026-12-08). S1 text was read as a tool summary, not verbatim | S1 [doc], S4 [sdk] winnt.h:20662 |
+| The ILT ends with a zero entry | VERIFIED | S1 [doc, read as a tool summary 2026-12-08]; [bin] T4: our walk agrees with dumpbin on 20 System32 binaries (7,332 imports) |
+| Delay Import Name Table has the same structure as the standard INT. Attributes: "Bit 0 is RvaBased … All other bits are reserved and must be zero" | VERIFIED | S1 [doc, verbatim 2026-12-08] |
+| How the delay-load directory table ends | **NOT STATED** in S1. POLICY (ours): stop at an all-zero 32-byte descriptor. [bin]: agrees with dumpbin on 20 System32 binaries (3,063 delay imports) | S1 [doc] |
+| A bound IAT holds addresses, not thunks ("if bound this IAT has actual addresses"; TimeDateStamp 0 if not bound). So a descriptor with no ILT and TimeDateStamp ≠ 0 cannot be decoded from its IAT ⇒ module UNSUPPORTED(`BOUND_IAT_NO_ILT`) | VERIFIED (SDK comment) | S4 [sdk] winnt.h:20739–20746 |
+| EAT value 0 (unused slot) | NOT STATED. POLICY: an unnamed 0 slot is not emitted; a named one is emitted with kind `ZERO` | — |
+| API-set contract names: "The name begins either with the string api- or ext-"; "The name is case insensitive"; "The loader assigns no significance to the prefix". We only flag the prefix; we never resolve a contract to a host DLL | VERIFIED | S12 [doc, verbatim] |
 | Hint/name entry: Hint u16, NUL-terminated case-sensitive ASCII name, padded to an even boundary | VERIFIED | S1 [doc] |
 | Delay-load descriptor is 32 bytes: Attributes, Name, ModuleHandle, DelayIAT, DelayINT, BoundDelayIT, UnloadDelayIT, TimeStamp. Attributes bit 0 = RvaBased; when clear the fields are VAs (old form) | VERIFIED | S1 [doc], [cc] sizeof=32 |
 | Bound import: IMAGE_BOUND_IMPORT_DESCRIPTOR is 8 bytes (TimeDateStamp u32, OffsetModuleName u16 at 4, NumberOfModuleForwarderRefs u16 at 6), followed by that many 8-byte IMAGE_BOUND_FORWARDER_REF. OffsetModuleName is relative to the start of the bound-import table | PARTIAL. Layout comes from S4 [cc]; S1 does not describe the format. The "relative to table start" meaning is TODO-VERIFY. M1 records bound imports only and never relies on them | S4 [cc] |

@@ -7,6 +7,7 @@
 
 #include "qs/input.h"
 #include "qs/pe.h"
+#include "qs/pe_tables.h"
 
 /* Section names are hostile bytes: print printable ASCII, escape everything else. */
 static void print_name(const char *n) {
@@ -16,24 +17,47 @@ static void print_name(const char *n) {
     }
 }
 
+static int dump_tables(const qs_input *in, const qs_pe *pe) {
+    if (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) {
+        printf("tables=not-parsed (outcome %s)\n", qs_pe_outcome_name(pe->outcome));
+        return 0;
+    }
+    qs_pe_tables t;
+    qs_rc rc = qs_pe_tables_parse(qs_input_buf(in), pe, NULL, &t);
+    if (rc != QS_RC_OK) {
+        fprintf(stderr, "qs-pedump: tables error: %s\n", qs_rc_name(rc));
+        return 2;
+    }
+    qs_pe_tables_dump(stdout, &t);
+    qs_pe_tables_free(&t);
+    return 0;
+}
+
 int wmain(int argc, wchar_t **argv) {
-    if (argc != 2) {
-        fputs("usage: qs-pedump FILE\n", stderr);
+    int tables = argc == 3 && wcscmp(argv[1], L"--tables") == 0;
+    if (argc != 2 && !tables) {
+        fputs("usage: qs-pedump [--tables] FILE\n", stderr);
         return 64;
     }
     qs_input in;
-    qs_rc rc = qs_input_load_file(argv[1], 0, &in);
+    qs_rc rc = qs_input_load_file(argv[argc - 1], 0, &in);
     if (rc != QS_RC_OK) {
         fprintf(stderr, "qs-pedump: load failed: %s (win32 error %lu)\n", qs_rc_name(rc), (unsigned long)in.win32_error);
         return 2;
     }
-    qs_pe pe;
+    static qs_pe pe; /* large: keep it off the stack */
     rc = qs_pe_parse(qs_input_buf(&in), &pe);
-    qs_input_free(&in);
     if (rc != QS_RC_OK) {
+        qs_input_free(&in);
         fprintf(stderr, "qs-pedump: parse error: %s\n", qs_rc_name(rc));
         return 2;
     }
+    if (tables) {
+        int r = dump_tables(&in, &pe);
+        qs_input_free(&in);
+        return r;
+    }
+    qs_input_free(&in);
     printf("outcome=%s\nreason=%s\nanomalies=", qs_pe_outcome_name(pe.outcome), qs_pe_reason_name(pe.reason));
     if (!pe.anomalies) printf("-");
     for (uint32_t b = 0, first = 1; b < QS_PEA_COUNT_; b++)

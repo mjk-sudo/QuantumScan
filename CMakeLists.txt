@@ -52,7 +52,9 @@ add_library(qs_core STATIC
   src/core/bytes.c
   src/core/hash.c
   src/core/input.c
-  src/pe/pe.c)
+  src/pe/pe.c
+  src/pe/pe_tables.c
+  src/pe/pe_dump.c)
 target_include_directories(qs_core PUBLIC include PRIVATE src)
 target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 
@@ -86,6 +88,9 @@ add_custom_target(qs_testdata_pe ALL DEPENDS "${QS_PE_TESTDATA_DIR}/manifest.txt
 qs_add_unit_test(test_pe tests/unit/test_pe.c)
 add_dependencies(test_pe qs_testdata_pe)
 target_compile_definitions(test_pe PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
+qs_add_unit_test(test_pe_tables tests/unit/test_pe_tables.c)
+add_dependencies(test_pe_tables qs_testdata_pe)
+target_compile_definitions(test_pe_tables PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
 
 # Developer tool: what the PE parser saw (cross-checked against dumpbin by tools/xcheck_dumpbin.py).
 add_executable(qs-pedump tools/pedump/qs_pedump.c)

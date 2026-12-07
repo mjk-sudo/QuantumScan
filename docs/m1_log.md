@@ -237,3 +237,55 @@ NumberOfRvaAndSizes = 0 with SizeOfOptionalHeader = 112, and on NumberOfRvaAndSi
   docs/sources.md). The mapping therefore describes the file as written, not as the loader maps it.
 - UNSUPPORTED(HYBRID) is tested with synthetic load configs only; no real ARM64X/ARM64EC image
   (needs the VS ARM64EC build tools, an open decision).
+## T4 — Imports, delay imports, bound imports, exports, API sets (2026-12-08)
+
+Code: src/pe/pe_tables.c (API include/qs/pe_tables.h), text dump src/pe/pe_dump.c.
+New layout constants (descriptors, thunks, export directory) static-asserted against winnt.h.
+New facts, conflicts and walk policies: docs/sources.md §2 (S12 = Windows API sets page).
+- Reads use image semantics: bytes in a section's zero fill read as 0 (sources.md §1), so a
+  thunk array or name ending exactly at the end of a section's file bytes is terminated.
+- Every walk is bounded (modules, thunks per module, total imports, exports, bound records,
+  name length, string pool); hitting a limit gives PARTIAL(BUDGET_EXHAUSTED).
+- Forwarders recorded verbatim, never resolved. API-set names only flagged by prefix.
+  Bound-import module-name offsets recorded raw (meaning still TODO-VERIFY).
+
+### Tests (scripts\ci.cmd: debug, release, asan; 9/9 tests pass on each)
+```
+[ RUN  ] expected_dumps
+    20 table cases compared
+[ RUN  ] mutations
+    18240 mutated files, 18240 parsed as VALID, 18240 with entries, 0 invariant failures
+== 4 run, 4 passed, 0 failed
+```
+(output above from the msvc-asan run). Expected dumps are hand-written per case in
+tools/make_test_pe.py. Budget tests cover every limit. Mutations: each byte of the table
+area of 5 cases set to 0x00/0xFF/0x7F, buffer flush against a NOACCESS guard page.
+First run: 1 budget test failed. max_thunks_per_module fired before reading the terminator
+of a module with exactly that many imports. Fixed: the limit now counts entries only.
+
+### Mutation check (15 mutants of pe_tables.c)
+First pass: 10 killed, 5 survived (forwarder range end, bit-31-only name thunk, `ext-`
+prefix, case-insensitive API-set match, ordinal index == NumberOfFunctions). Added
+tbl_imp_boundaries and tbl_exp_boundaries; all 5 then KILLED. pe_tables.c restored
+byte-identical.
+
+### Independent oracle: dumpbin /imports /exports on copies of 20 System32 binaries
+Copies in build/msvc-debug/xcheck_copies (read as data only):
+```
+xcheck_tables_dumpbin: 20/20 compared files agree; 0 not compared; agreeing files hold 7332 imports, 3063 delay imports, 10315 exports
+xcheck_dumpbin: 20/20 compared files agree; 0 not compared (dumpbin failed on them)
+```
+Compared: module order and names, every import as (hint, name) or ordinal, the set of
+exports as (ordinal, name, RVA or forwarder). The first runs showed mismatches caused by my
+script: dumpbin's unnamed-export rows have no hint column. Fixed by parsing dumpbin's fixed
+columns. No parser change was needed.
+Across the 20 files the only non-default kinds are 14 DATA exports. Spot-checked in ntdll:
+NlsAnsiCodePage and NlsMbCodePageTag in .data, KiUserInvertedFunctionTable and
+LdrSystemDllInitBlock in .mrdata (no execute bit).
+
+### Not done in T4 / known limits
+- pefile cross-check still deferred (venv not approved).
+- VA-form delay descriptors (RvaBased clear) are UNSUPPORTED, not decoded.
+- Bound-import module names not resolved (TODO-VERIFY in sources.md §2).
+- Hints are recorded, not validated against the target DLL's exports (that would mean
+  resolving other files).

@@ -152,6 +152,11 @@ qs_rc qs_pe_off_to_loc(const qs_pe *pe, uint64_t off, qs_location *loc);
  * QS_RC_RANGE otherwise. This is what table parsers (T4/T5) use. */
 qs_rc qs_pe_rva_span(const qs_pe *pe, uint32_t rva, uint32_t n, uint64_t *file_off);
 
+/* rva must be file-backed. *avail = file-backed bytes from rva to the end of its region
+ * (header or one section), *zero_follows = 1 if that region continues as zero fill
+ * (a section whose virtual extent exceeds its backed bytes). QS_RC_RANGE otherwise. */
+qs_rc qs_pe_rva_avail(const qs_pe *pe, uint32_t rva, uint64_t *file_off, uint32_t *avail, int *zero_follows);
+
 const char *qs_pe_outcome_name(qs_pe_outcome o);
 const char *qs_pe_reason_name(qs_pe_reason r);
 const char *qs_pe_anomaly_name(uint32_t single_flag);
