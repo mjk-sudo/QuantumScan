@@ -1,0 +1,23 @@
+﻿# build outputs
+build/
+out/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.lib
+# corpus binaries and samples: commit manifests only
+corpus/build/
+corpus/src/
+corpus/samples/
+# keys: never commit private keys
+*.key
+*.pem
+keys/private/
+# python
+.venv/
+__pycache__/
+# fuzz artifacts
+fuzz/crashes/
+fuzz/corpus_work/
