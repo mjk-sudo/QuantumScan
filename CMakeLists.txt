@@ -53,6 +53,9 @@ add_library(qs_core STATIC
   src/core/hash.c
   src/core/input.c
   src/core/strings.c
+  src/core/model.c
+  src/core/json.c
+  src/core/report.c
   src/pe/pe.c
   src/pe/pe_tables.c
   src/pe/pe_pdata.c
@@ -98,6 +101,17 @@ qs_add_unit_test(test_pe_pdata tests/unit/test_pe_pdata.c)
 add_dependencies(test_pe_pdata qs_testdata_pe)
 target_compile_definitions(test_pe_pdata PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
 qs_add_unit_test(test_strings tests/unit/test_strings.c)
+
+# T6: model + report; sample reports are validated against the JSON schema by Python jsonschema.
+set(QS_TEST_OUT_DIR "${CMAKE_BINARY_DIR}/test_out")
+file(MAKE_DIRECTORY "${QS_TEST_OUT_DIR}")
+qs_add_unit_test(test_model tests/unit/test_model.c)
+target_compile_definitions(test_model PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
+set_tests_properties(test_model PROPERTIES FIXTURES_SETUP qs_reports)
+add_test(NAME test_report_schema
+  COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/validate_reports.py"
+          "${CMAKE_SOURCE_DIR}/schemas/report.schema.json" "${QS_TEST_OUT_DIR}")
+set_tests_properties(test_report_schema PROPERTIES FIXTURES_REQUIRED qs_reports)
 
 # Developer tool: what the PE parser saw (cross-checked against dumpbin by tools/xcheck_dumpbin.py).
 add_executable(qs-pedump tools/pedump/qs_pedump.c)

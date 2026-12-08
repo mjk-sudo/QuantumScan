@@ -366,3 +366,29 @@ For v2, agreement with dumpbin is consistency with the tool the layout came from
 independent proof. Mutants: 6 new (v3 accepted, v2 EPILOG slot count x2, v2 flag x2, v2
 count). Two first died on a compiler warning (unused parameter), so they were rewritten;
 all 6 then KILLED by test failures.
+## T6 — Evidence model, canonical JSON report, schema (2026-12-08)
+
+Code: include/qs/model.h + src/core/model.c (evidence, relations, hypotheses with their
+classification, coverage; canonical finalize), src/core/json.c (deterministic writer:
+integers only; '"', '\\', controls and bytes >= 0x7F escaped as \u00XX, so output is always
+ASCII), src/core/report.c, schemas/report.schema.json, tools/validate_reports.py.
+- Final ids are assigned only after the canonical sort (SPEC §4.1); exact duplicate evidence
+  is merged; relations and hypothesis evidence lists are remapped and sorted.
+- KEY_MATERIAL evidence cannot carry text (refused by the model, never written, and the
+  schema forbids it).
+- Every report's canonical body has a `scope` statement: analyses performed / not performed
+  (instruction decoding, reachability, DER walk, .NET IL, runtime, non-ASCII strings,
+  signature validity). Coverage records describe regions within performed analyses. This is
+  why M1 does not mark every file PARTIAL just because instruction decoding is an M3 item.
+
+### Tests (msvc-debug: 13/13)
+```
+    1000 shuffled discovery orders: 1000 identical canonical outputs (44919 bytes)
+validate_reports: 4/4 reports valid
+```
+Also: canonical output identical for two runs with different path, host and time (and free
+of those strings); no 8-byte window of a synthetic 256-byte key appears raw or as hex in any
+report; exit-class matrix; budget truncation => exit class 2.
+First run failed one test: the JSON writer accepted `]` closing an object. Fixed by
+tracking which bracket is open at each level. Negative check: the validator rejects a
+report with text on KEY_MATERIAL and one with an invented outcome value (0/2 valid).

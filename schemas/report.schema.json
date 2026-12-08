@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://quantumscan.invalid/schemas/report.schema.json",
+  "title": "QuantumScan report (quantumscan-report/1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "canonical"],
+  "properties": {
+    "schema": { "const": "quantumscan-report/1" },
+    "canonical": { "$ref": "#/$defs/canonical" },
+    "run_metadata": { "$ref": "#/$defs/run_metadata" }
+  },
+  "$defs": {
+    "u64": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "strength": { "enum": ["NONE", "WEAK", "MODERATE", "STRONG"] },
+    "rule": {
+      "type": "object", "additionalProperties": false, "required": ["id", "version"],
+      "properties": { "id": { "$ref": "#/$defs/u64" }, "version": { "$ref": "#/$defs/u64" } }
+    },
+    "canonical": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "options", "db", "input", "result", "result_reason", "scope", "pe", "coverage",
+                   "evidence", "relations", "findings", "summary"],
+      "properties": {
+        "tool": {
+          "type": "object", "additionalProperties": false, "required": ["name", "version"],
+          "properties": { "name": { "const": "QuantumScan" }, "version": { "type": "string" } }
+        },
+        "options": {
+          "type": "object", "additionalProperties": false, "required": ["min_string_chars", "max_input_size"],
+          "properties": { "min_string_chars": { "$ref": "#/$defs/u64" }, "max_input_size": { "$ref": "#/$defs/u64" } }
+        },
+        "db": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object", "additionalProperties": false, "required": ["version", "sha256", "signer_id", "expiry"],
+              "properties": {
+                "version": { "$ref": "#/$defs/u64" }, "sha256": { "$ref": "#/$defs/sha256" },
+                "signer_id": { "type": "string" }, "expiry": { "$ref": "#/$defs/u64" }
+              }
+            }
+          ]
+        },
+        "input": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object", "additionalProperties": false, "required": ["sha256", "size"],
+              "properties": { "sha256": { "$ref": "#/$defs/sha256" }, "size": { "$ref": "#/$defs/u64" } }
+            }
+          ]
+        },
+        "result": { "enum": ["COMPLETE", "PARTIAL", "UNSUPPORTED", "FAILED"] },
+        "result_reason": { "type": ["string", "null"] },
+        "scope": {
+          "type": "object", "additionalProperties": false, "required": ["performed", "not_performed", "statement"],
+          "properties": {
+            "performed": { "type": "array", "items": { "type": "string" } },
+            "not_performed": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "statement": { "type": "string" }
+          }
+        },
+        "pe": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/pe" }] },
+        "coverage": { "type": "array", "items": { "$ref": "#/$defs/coverage" } },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
+        "relations": { "type": "array", "items": { "$ref": "#/$defs/relation" } },
+        "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "summary": {
+          "type": "object", "additionalProperties": false,
+          "required": ["supported", "unresolved", "conflicted", "coverage_not_analyzed", "model_truncated", "exit_class"],
+          "properties": {
+            "supported": { "$ref": "#/$defs/u64" }, "unresolved": { "$ref": "#/$defs/u64" },
+            "conflicted": { "$ref": "#/$defs/u64" }, "coverage_not_analyzed": { "$ref": "#/$defs/u64" },
+            "model_truncated": { "type": "boolean" }, "exit_class": { "enum": [0, 1, 2, 3] }
+          }
+        }
+      }
+    },
+    "pe": {
+      "type": "object", "additionalProperties": false, "required": ["outcome", "reason", "anomalies"],
+      "properties": {
+        "outcome": { "enum": ["VALID", "VALID_EMPTY", "MALFORMED", "UNSUPPORTED"] },
+        "reason": { "type": "string" },
+        "anomalies": { "type": "array", "items": { "type": "string" } },
+        "machine": { "$ref": "#/$defs/u64" }, "magic": { "$ref": "#/$defs/u64" },
+        "entry_rva": { "$ref": "#/$defs/u64" }, "image_base": { "$ref": "#/$defs/u64" },
+        "subsystem": { "$ref": "#/$defs/u64" }, "dll_characteristics": { "$ref": "#/$defs/u64" },
+        "characteristics": { "$ref": "#/$defs/u64" },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["index", "name", "rva", "virtual_size", "raw_offset", "raw_size", "characteristics"],
+            "properties": {
+              "index": { "$ref": "#/$defs/u64" }, "name": { "type": "string" }, "rva": { "$ref": "#/$defs/u64" },
+              "virtual_size": { "$ref": "#/$defs/u64" }, "raw_offset": { "$ref": "#/$defs/u64" },
+              "raw_size": { "$ref": "#/$defs/u64" }, "characteristics": { "$ref": "#/$defs/u64" },
+              "entropy_milli": { "$ref": "#/$defs/u64" }
+            }
+          }
+        },
+        "overlay_offset": { "$ref": "#/$defs/u64" }, "overlay_size": { "$ref": "#/$defs/u64" }
+      }
+    },
+    "coverage": {
+      "type": "object", "additionalProperties": false, "required": ["id", "stage", "status", "reason", "file_offset", "length"],
+      "properties": {
+        "id": { "$ref": "#/$defs/u64" },
+        "stage": { "enum": ["HEADERS", "IMPORTS", "DELAY_IMPORTS", "BOUND_IMPORTS", "EXPORTS", "PDATA", "SECURITY",
+                            "OVERLAY", "STRINGS", "BYTE_SCAN", "PACKING", "SECTION", "INSTRUCTIONS"] },
+        "status": { "enum": ["ANALYZED", "PARTIAL", "UNANALYZED", "UNSUPPORTED"] },
+        "reason": { "enum": ["NONE", "PACKED_CONFIRMED", "PACKED_SUSPECTED", "OPAQUE", "UNKNOWN_INSTR",
+                             "UNRESOLVED_INDIRECT", "ARCH_UNSUPPORTED", "MALFORMED", "BUDGET_EXHAUSTED", "TOO_LARGE",
+                             "IO_ERROR", "NOT_IMPLEMENTED", "ABSENT", "WORKER_PROTOCOL", "WORKER_FAILED"] },
+        "file_offset": { "$ref": "#/$defs/u64" }, "length": { "$ref": "#/$defs/u64" }, "label": { "type": "string" }
+      }
+    },
+    "evidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "subtype", "strength", "flags", "rule", "location", "length"],
+      "properties": {
+        "id": { "$ref": "#/$defs/u64" },
+        "kind": { "enum": ["IMPORT", "DELAY_IMPORT", "BOUND_IMPORT", "EXPORT", "FORWARDER", "STRING_ANSI", "STRING_UTF16",
+                           "BYTE_PATTERN", "DER_OBJECT", "AUTHENTICODE", "PDATA_FUNCTION", "KEY_MATERIAL",
+                           "PACKING_INDICATOR"] },
+        "subtype": { "$ref": "#/$defs/u64" },
+        "strength": { "$ref": "#/$defs/strength" },
+        "flags": { "type": "array", "items": { "enum": ["CODE_SIGNING_CONTEXT", "WHOLE_STRING", "IN_PACKED_REGION", "TOOL_DERIVED"] } },
+        "rule": { "$ref": "#/$defs/rule" },
+        "location": {
+          "type": "object", "additionalProperties": false, "required": ["region"],
+          "properties": {
+            "file_offset": { "$ref": "#/$defs/u64" }, "rva": { "$ref": "#/$defs/u64" },
+            "section_index": { "$ref": "#/$defs/u64" },
+            "region": { "type": "array", "items": { "enum": ["HEADER", "SECTION", "ZERO_FILL", "OVERLAY", "GAP", "AMBIGUOUS"] } }
+          }
+        },
+        "length": { "$ref": "#/$defs/u64" },
+        "text": { "type": "string" },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      },
+      "if": { "properties": { "kind": { "const": "KEY_MATERIAL" } } },
+      "then": { "not": { "required": ["text"] }, "required": ["sha256"] }
+    },
+    "relation": {
+      "type": "object", "additionalProperties": false, "required": ["from", "to", "kind"],
+      "properties": {
+        "from": { "$ref": "#/$defs/u64" }, "to": { "$ref": "#/$defs/u64" },
+        "kind": { "enum": ["CONTAINED_IN", "REFERENCES", "CO_LOCATED", "PART_OF_FUNCTION", "CONTRADICTS", "SIGNS"] }
+      }
+    },
+    "finding": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "algorithm", "asset_class", "param", "outcome", "strength", "reachability", "runtime", "rule", "evidence"],
+      "properties": {
+        "id": { "$ref": "#/$defs/u64" },
+        "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "DSA"] },
+        "asset_class": { "enum": ["IMPLEMENTATION", "API_DEPENDENCY", "KEY_MATERIAL", "CERTIFICATE", "PROTOCOL_CONFIG"] },
+        "param": { "$ref": "#/$defs/u64" },
+        "outcome": { "enum": ["SUPPORTED", "UNRESOLVED", "CONFLICTED"] },
+        "strength": { "$ref": "#/$defs/strength" },
+        "reachability": { "enum": ["NO_REFERENCE_FOUND", "REFERENCED", "POTENTIALLY_REACHABLE", "PROVEN_UNREACHABLE"] },
+        "runtime": { "enum": ["NOT_TESTED", "NOT_OBSERVED", "OBSERVED"] },
+        "rule": { "$ref": "#/$defs/rule" },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "minItems": 1 }
+      }
+    },
+    "run_metadata": {
+      "type": "object", "additionalProperties": false,
+      "required": ["input_path", "started_utc", "finished_utc", "host", "scanner_impl", "duration_ms", "db_expiry_checked_utc"],
+      "properties": {
+        "input_path": { "type": ["string", "null"] }, "started_utc": { "type": ["string", "null"] },
+        "finished_utc": { "type": ["string", "null"] }, "host": { "type": ["string", "null"] },
+        "scanner_impl": { "type": ["string", "null"] }, "duration_ms": { "$ref": "#/$defs/u64" },
+        "db_expiry_checked_utc": { "type": ["string", "null"] }, "worker_exit_code": { "$ref": "#/$defs/u64" }
+      }
+    }
+  }
+}

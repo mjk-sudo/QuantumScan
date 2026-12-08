@@ -1,0 +1,78 @@
+#ifndef QS_REPORT_H
+#define QS_REPORT_H
+
+/* T6: canonical JSON report (SPEC §4.1, §8; schema: schemas/report.schema.json).
+ *
+ * "canonical" holds only what follows from input bytes + DB + tool version + options:
+ * no path, time, host, user, duration or scanner implementation. Those go to
+ * "run_metadata", which tests comparing canonical output never read. */
+
+#include <stdint.h>
+
+#include "qs/json.h"
+#include "qs/model.h"
+#include "qs/pe.h"
+
+#define QS_REPORT_SCHEMA "quantumscan-report/1"
+
+typedef enum qs_file_result {
+    QS_FILE_COMPLETE = 1,     /* every coverage record ANALYZED */
+    QS_FILE_PARTIAL,          /* some region PARTIAL / UNANALYZED */
+    QS_FILE_UNSUPPORTED,      /* input not supported (arch, PE32, hybrid, not a PE, too large) */
+    QS_FILE_FAILED            /* I/O error, worker crash/timeout/limit, protocol violation */
+} qs_file_result;
+
+typedef struct qs_report_db {
+    int present;
+    uint64_t version;
+    uint8_t sha256[32];      /* of the whole DB container as loaded */
+    char signer_id[64];
+    uint64_t expiry;         /* as stated in the DB (seconds since 1970, UTC) */
+} qs_report_db;
+
+typedef struct qs_report_options {
+    uint32_t min_string_chars;
+    uint64_t max_input_size;
+} qs_report_options;
+
+typedef struct qs_report_run {   /* run_metadata: never part of canonical */
+    const char *input_path_utf8; /* as given */
+    const char *started_utc, *finished_utc;
+    const char *host;
+    const char *scanner_impl;
+    uint64_t duration_ms;
+    const char *db_expiry_checked_utc;
+    uint32_t worker_exit_code;
+    int has_worker_exit_code;
+} qs_report_run;
+
+typedef struct qs_report_info {
+    qs_file_result result;
+    const char *result_reason;   /* e.g. "IO_ERROR", "ARCH", NULL */
+    int has_input;               /* input bytes were read (size/sha256 valid) */
+    uint64_t input_size;
+    uint8_t input_sha256[32];
+    const qs_pe *pe;             /* NULL if not parsed */
+    qs_report_db db;
+    qs_report_options options;
+    qs_report_run run;
+} qs_report_info;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Exit class for one file per SPEC §3.2 (0..3), from result + finalized model. */
+int qs_report_exit_class(const qs_model *m, qs_file_result result);
+
+/* Writes {"schema":..., "canonical":{...}, "run_metadata":{...}}. canonical_only omits
+ * run_metadata (used by determinism tests and for hashing the canonical body). */
+qs_rc qs_report_write(qs_json *j, const qs_model *m, const qs_report_info *info, int canonical_only);
+
+const char *qs_file_result_name(uint32_t r);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* QS_REPORT_H */
