@@ -444,7 +444,7 @@ def pdata_cases():
     rfs(rd, 0, [(0x1000, 0x1040, U), (0x1040, 0x1080, U + 0x20), (0x1080, 0x10A0, U + 0x40),
                 (0x10A0, 0x10C0, U + 0x60)])
     cs.append(("pd_basic", tpe(rd, {3: (R, 0x30)}), [
-        "pdata status=ANALYZED reason=NONE flags=- entries=4 v1=4 unsupported_version=0 chained=1 malformed_unwind=0",
+        "pdata status=ANALYZED reason=NONE flags=- entries=4 v1=4 v2=0 unsupported_version=0 chained=1 malformed_unwind=0",
         rf_line(0x1000, 0x1040, U, hdr=(1, 0, 4, 1), primary=0x1000, depth=0),
         rf_line(0x1040, 0x1080, U + 0x20, hdr=(1, 1, 8, 2), flags="HANDLER", handler="0x1180", primary=0x1040, depth=0),
         rf_line(0x1080, 0x10A0, U + 0x40, hdr=(1, 4, 0, 0), flags="CHAINED", parent="0x1000,0x1040,0x2400",
@@ -459,15 +459,26 @@ def pdata_cases():
     uw(rd, 0x400, 1, 0, 8, [(8, 0x11), (0, 0), (0, 0x06)])
     uw(rd, 0x420, 1, 0, 0, [(0, 0x05), (0, 0)])
     uw(rd, 0x440, 1, 1, 4, [(4, 0x32)], handler=0x1190)
-    rfs(rd, 0, [(0x1000, 0x1010, U), (0x1010, 0x1020, U + 0x20), (0x1020, 0x1030, U + 0x40)])
-    cs.append(("pd_codes", tpe(rd, {3: (R, 36)}), [
-        "pdata status=ANALYZED reason=NONE flags=- entries=3 v1=3 unsupported_version=0 chained=0 malformed_unwind=0",
+    # version 2: first EPILOG (OpInfo = flags 1, CodeOffset = size 1), a later EPILOG whose
+    # offset uses OpInfo as high bits (0x115), ALLOC_SMALL, then a handler after a pad slot;
+    # and a version-2 entry with op 7 (undefined in both versions)
+    uw(rd, 0x460, 2, 1, 4, [(1, 0x16), (0x15, 0x16), (4, 0x32)], handler=0x11A0)
+    uw(rd, 0x480, 2, 0, 0, [(0, 0x07)])
+    rfs(rd, 0, [(0x1000, 0x1010, U), (0x1010, 0x1020, U + 0x20), (0x1020, 0x1030, U + 0x40),
+                (0x1030, 0x1040, U + 0x60), (0x1040, 0x1050, U + 0x80)])
+    cs.append(("pd_codes", tpe(rd, {3: (R, 60)}), [
+        "pdata status=ANALYZED reason=NONE flags=- entries=5 v1=3 v2=2 unsupported_version=0 chained=0 malformed_unwind=0",
         rf_line(0x1000, 0x1010, U, hdr=(1, 0, 8, 3), primary=0x1000, depth=0),
         rf_line(0x1010, 0x1020, U + 0x20, hdr=(1, 0, 0, 2), flags="CODES_OVERRUN", primary=0x1010, depth=0),
         rf_line(0x1020, 0x1030, U + 0x40, hdr=(1, 1, 4, 1), flags="HANDLER", handler="0x1190", primary=0x1020, depth=0),
+        rf_line(0x1030, 0x1040, U + 0x60, hdr=(2, 1, 4, 3), flags="HANDLER|V2_TOOL_DERIVED", handler="0x11A0",
+                primary=0x1030, depth=0),
+        rf_line(0x1040, 0x1050, U + 0x80, hdr=(2, 0, 0, 1), flags="CODES_UNSUPPORTED|V2_TOOL_DERIVED",
+                primary=0x1040, depth=0),
     ]))
 
-    # pd_chain_bad: self cycle, two-node cycle, unmapped parent, version-2 parent, own version 2
+    # pd_chain_bad: self cycle, two-node cycle, unmapped parent, version-2 parent (decoded,
+    # tool-derived), own version 2, own version 3 (UNSUPPORTED), version-3 parent
     rd = RD()
     uw(rd, 0x400, 1, 4, 0, [], parent=(0x1000, 0x1010, U))
     uw(rd, 0x410, 1, 4, 0, [], parent=(0x1020, 0x1030, U + 0x20))
@@ -475,11 +486,14 @@ def pdata_cases():
     uw(rd, 0x440, 1, 4, 0, [], parent=(0x1030, 0x1040, 0x9000))
     uw(rd, 0x460, 1, 4, 0, [], parent=(0x1100, 0x1110, U + 0x80))
     uw(rd, 0x480, 2, 0, 0, [])
+    uw(rd, 0x4A0, 3, 0, 0, [])
+    uw(rd, 0x4C0, 1, 4, 0, [], parent=(0x1200, 0x1210, U + 0xA0))
     rfs(rd, 0, [(0x1000, 0x1010, U), (0x1010, 0x1020, U + 0x10), (0x1020, 0x1030, U + 0x20),
-                (0x1030, 0x1040, U + 0x40), (0x1040, 0x1050, U + 0x60), (0x1050, 0x1060, U + 0x80)])
+                (0x1030, 0x1040, U + 0x40), (0x1040, 0x1050, U + 0x60), (0x1050, 0x1060, U + 0x80),
+                (0x1060, 0x1070, U + 0xA0), (0x1070, 0x1080, U + 0xC0)])
     ch = (1, 4, 0, 0)
-    cs.append(("pd_chain_bad", tpe(rd, {3: (R, 72)}), [
-        "pdata status=ANALYZED reason=NONE flags=- entries=6 v1=5 unsupported_version=2 chained=5 malformed_unwind=4",
+    cs.append(("pd_chain_bad", tpe(rd, {3: (R, 96)}), [
+        "pdata status=ANALYZED reason=NONE flags=- entries=8 v1=6 v2=1 unsupported_version=2 chained=6 malformed_unwind=4",
         rf_line(0x1000, 0x1010, U, uw_="MALFORMED", uw_reason="CHAIN_CYCLE", hdr=ch, flags="CHAINED",
                 parent="0x1000,0x1010,0x2400"),
         rf_line(0x1010, 0x1020, U + 0x10, uw_="MALFORMED", uw_reason="CHAIN_CYCLE", hdr=ch, flags="CHAINED",
@@ -488,9 +502,12 @@ def pdata_cases():
                 parent="0x1010,0x1020,0x2410"),
         rf_line(0x1030, 0x1040, U + 0x40, uw_="MALFORMED", uw_reason="CHAIN_UNMAPPED", hdr=ch,
                 flags="CHAINED|PARENT_NOT_IN_TABLE", parent="0x1030,0x1040,0x9000"),
-        rf_line(0x1040, 0x1050, U + 0x60, uw_="UNSUPPORTED", uw_reason="UNWIND_VERSION", hdr=ch,
-                flags="CHAINED|PARENT_NOT_IN_TABLE", parent="0x1100,0x1110,0x2480"),
-        rf_line(0x1050, 0x1060, U + 0x80, uw_="UNSUPPORTED", uw_reason="UNWIND_VERSION", hdr=(2, 0, 0, 0)),
+        rf_line(0x1040, 0x1050, U + 0x60, hdr=ch, flags="CHAINED|PARENT_NOT_IN_TABLE|V2_TOOL_DERIVED",
+                parent="0x1100,0x1110,0x2480", primary=0x1100, depth=1),
+        rf_line(0x1050, 0x1060, U + 0x80, hdr=(2, 0, 0, 0), flags="V2_TOOL_DERIVED", primary=0x1050, depth=0),
+        rf_line(0x1060, 0x1070, U + 0xA0, uw_="UNSUPPORTED", uw_reason="UNWIND_VERSION", hdr=(3, 0, 0, 0)),
+        rf_line(0x1070, 0x1080, U + 0xC0, uw_="UNSUPPORTED", uw_reason="UNWIND_VERSION", hdr=ch,
+                flags="CHAINED|PARENT_NOT_IN_TABLE", parent="0x1200,0x1210,0x24A0"),
     ]))
 
     # pd_chain_deep: node i (0..32) chains to node i+1; node 33 is primary. Default depth
@@ -502,7 +519,7 @@ def pdata_cases():
         uw(rd, 0x400 + 0x10 * i, 1, 4, 0, [], parent=ents[i + 1])
     uw(rd, 0x400 + 0x10 * (nodes - 1), 1, 0, 0, [])
     rfs(rd, 0, ents)
-    exp = ["pdata status=ANALYZED reason=NONE flags=- entries=34 v1=34 unsupported_version=0 chained=33 malformed_unwind=1"]
+    exp = ["pdata status=ANALYZED reason=NONE flags=- entries=34 v1=34 v2=0 unsupported_version=0 chained=33 malformed_unwind=1"]
     for i, (b, e, u) in enumerate(ents):
         if i == nodes - 1:
             exp.append(rf_line(b, e, u, hdr=(1, 0, 0, 0), primary=b, depth=0))
@@ -525,7 +542,7 @@ def pdata_cases():
                 (0x1030, 0x1040, U + 0x10), (0x1040, 0x1050, U + 0x20), (0x1050, 0x1060, U + 0x30),
                 (0x1060, 0x1070, U + 0x40), (0x2000, 0x2010, U)])
     cs.append(("pd_malformed", tpe(rd, {3: (R, 96)}), [
-        "pdata status=ANALYZED reason=NONE flags=- entries=8 v1=6 unsupported_version=0 chained=0 malformed_unwind=3",
+        "pdata status=ANALYZED reason=NONE flags=- entries=8 v1=6 v2=0 unsupported_version=0 chained=0 malformed_unwind=3",
         rf_line(0x1000, 0x1000, U, status="MALFORMED", reason="RANGE_INVERTED", hdr=(1, 0, 0, 0), primary=0x1000, depth=0),
         rf_line(0x1010, 0x1020, U + 2, uw_="MALFORMED", uw_reason="UNWIND_UNALIGNED"),
         rf_line(0x1020, 0x1030, 0x9000, uw_="MALFORMED", uw_reason="UNWIND_UNMAPPED"),
@@ -552,7 +569,7 @@ def pdata_cases():
             line = rf_line(0x1000, 0x1010, R + 0xFF8, uw_="MALFORMED", uw_reason="UNWIND_TRUNCATED", hdr=(1, 1, 0, 4))
             mal = 1
         cs.append((name, tpe(rd, {3: (R, 12)}, vsize=vs), [
-            f"pdata status=ANALYZED reason=NONE flags=- entries=1 v1=1 unsupported_version=0 chained=0 malformed_unwind={mal}",
+            f"pdata status=ANALYZED reason=NONE flags=- entries=1 v1=1 v2=0 unsupported_version=0 chained=0 malformed_unwind={mal}",
             line]))
 
     # pd_order: overlap, then unsorted; parent lookup is skipped for an unsorted table
@@ -561,7 +578,7 @@ def pdata_cases():
     uw(rd, 0x440, 1, 4, 0, [], parent=(0x1000, 0x1020, U))
     rfs(rd, 0, [(0x1000, 0x1020, U), (0x1010, 0x1030, U), (0x1008, 0x100C, U), (0x1040, 0x1050, U + 0x40)])
     cs.append(("pd_order", tpe(rd, {3: (R, 48)}), [
-        "pdata status=ANALYZED reason=NONE flags=UNSORTED|OVERLAP entries=4 v1=4 unsupported_version=0 chained=1 malformed_unwind=0",
+        "pdata status=ANALYZED reason=NONE flags=UNSORTED|OVERLAP entries=4 v1=4 v2=0 unsupported_version=0 chained=1 malformed_unwind=0",
         rf_line(0x1000, 0x1020, U, hdr=(1, 0, 0, 0), primary=0x1000, depth=0),
         rf_line(0x1010, 0x1030, U, hdr=(1, 0, 0, 0), primary=0x1010, depth=0),
         rf_line(0x1008, 0x100C, U, hdr=(1, 0, 0, 0), primary=0x1008, depth=0),
@@ -575,17 +592,17 @@ def pdata_cases():
     rfs(rd, 0xFF4, [(0x1000, 0x1010, U)])
     one = lambda b: rf_line(b, b + 0x10, U, hdr=(1, 0, 0, 0), primary=b, depth=0)
     cs.append(("pd_remainder", tpe(rd, {3: (R, 0x1C)}), [
-        "pdata status=ANALYZED reason=NONE flags=SIZE_REMAINDER entries=2 v1=2 unsupported_version=0 chained=0 malformed_unwind=0",
+        "pdata status=ANALYZED reason=NONE flags=SIZE_REMAINDER entries=2 v1=2 v2=0 unsupported_version=0 chained=0 malformed_unwind=0",
         one(0x1000), one(0x1010)]))
     cs.append(("pd_dir_truncated", tpe(rd, {3: (R + 0xFF4, 24)}), [
-        "pdata status=MALFORMED reason=DESC_TRUNCATED flags=- entries=1 v1=1 unsupported_version=0 chained=0 malformed_unwind=0",
+        "pdata status=MALFORMED reason=DESC_TRUNCATED flags=- entries=1 v1=1 v2=0 unsupported_version=0 chained=0 malformed_unwind=0",
         one(0x1000)]))
     cs.append(("pd_dir_unmapped", tpe(rd, {3: (0x9000, 12)}), [
-        "pdata status=MALFORMED reason=DIR_UNMAPPED flags=- entries=0 v1=0 unsupported_version=0 chained=0 malformed_unwind=0"]))
+        "pdata status=MALFORMED reason=DIR_UNMAPPED flags=- entries=0 v1=0 v2=0 unsupported_version=0 chained=0 malformed_unwind=0"]))
     cs.append(("pd_size_zero", tpe(rd, {3: (R, 0)}), [
-        "pdata status=ANALYZED reason=NONE flags=DIR_SIZE_ZERO entries=0 v1=0 unsupported_version=0 chained=0 malformed_unwind=0"]))
+        "pdata status=ANALYZED reason=NONE flags=DIR_SIZE_ZERO entries=0 v1=0 v2=0 unsupported_version=0 chained=0 malformed_unwind=0"]))
     cs.append(("pd_absent", tpe(rd, {}), [
-        "pdata status=ABSENT reason=NONE flags=- entries=0 v1=0 unsupported_version=0 chained=0 malformed_unwind=0"]))
+        "pdata status=ABSENT reason=NONE flags=- entries=0 v1=0 v2=0 unsupported_version=0 chained=0 malformed_unwind=0"]))
     return cs
 
 

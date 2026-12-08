@@ -1,4 +1,4 @@
-﻿# M1 log
+# M1 log
 
 ## T0 — Primary-source verification (2026-12-07)
 
@@ -345,3 +345,24 @@ script (PowerShell -Command does not pass extra arguments into $args), not on th
 - Unwind codes are slot-counted and validated, not decoded into operations.
 - No string oracle beyond the same-author reference. Non-ASCII strings are not extracted.
 - Overlay "other" ranges are reported, not classified.
+## T5b — UNWIND_INFO version 2, tool-derived (2026-12-08, SPEC D8)
+
+The owner decided to decode v2 from dumpbin's observed behaviour. Hypothesis first, code second:
+tools/survey_unwind_v2.py predicts dumpbin's printed code lines and Chained/Handler lines
+from raw bytes (v1 slot counts plus op 6 = EPILOG, 1 slot; same tail position):
+```
+codes_ok 1063   tail_ok 1063   v2 1063   op6 1546   epilog_later_info_nonzero 22
+```
+The first run reported 2 code mismatches; both came from my comparison (dumpbin prints
+`PUSH_MACHFRAME without error code` with no comma), not from the hypothesis.
+pe_pdata.c now decodes v1 and v2. Every v2 entry, or one whose chain passes through v2,
+is flagged V2_TOOL_DERIVED; any other version stays UNSUPPORTED. New hand cases: v2
+EPILOG with OpInfo high bits, v2 with op 7, a v2 chain parent, own v3, and a v3 chain parent.
+```
+xcheck_unwind_dumpbin: 20/20 compared files agree; 0 not compared; agreeing files hold 72719 entries (72719 headers compared, 0 without a header), 72719 tails compared (8658 chained, 17826 with handler), 0 not analyzed by us (header fields still compared)
+xcheck_unwind_dumpbin: 6/6 compared files agree; 0 not compared; agreeing files hold 44075 entries (44075 headers compared, 0 without a header), 44075 tails compared (9940 chained, 4931 with handler), 0 not analyzed by us (header fields still compared)
+```
+For v2, agreement with dumpbin is consistency with the tool the layout came from, not
+independent proof. Mutants: 6 new (v3 accepted, v2 EPILOG slot count x2, v2 flag x2, v2
+count). Two first died on a compiler warning (unused parameter), so they were rewritten;
+all 6 then KILLED by test failures.

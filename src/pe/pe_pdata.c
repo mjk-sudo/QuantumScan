@@ -1,4 +1,6 @@
-/* T5: .pdata (RUNTIME_FUNCTION) and UNWIND_INFO, Version 1 only. Facts: docs/sources.md §3.
+/* T5: .pdata (RUNTIME_FUNCTION) and UNWIND_INFO. Version 1 is documented (docs/sources.md §3);
+ * version 2 is decoded as observed from dumpbin (SPEC D8) and every such entry is flagged
+ * QS_RF_V2_TOOL_DERIVED. Other versions are UNSUPPORTED.
  * All reads use image semantics (qs_pe_read_image). Chains are followed with a depth limit
  * and cycle detection; nothing is executed or emulated. */
 #include "qs/pe_pdata.h"
@@ -30,7 +32,7 @@ typedef struct uw_info {
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
 /* Slots used by an unwind op (sources.md §3), or 0 if the op is outside the documented set. */
-static uint32_t op_slots(uint8_t op, uint8_t info) {
+static uint32_t op_slots(uint8_t op, uint8_t info, uint8_t ver) {
     switch (op) {
     case 0: return 1;                          /* PUSH_NONVOL */
     case 1: return info == 0 ? 2 : info == 1 ? 3 : 0; /* ALLOC_LARGE */
@@ -41,7 +43,8 @@ static uint32_t op_slots(uint8_t op, uint8_t info) {
     case 8: return 2;                          /* SAVE_XMM128 */
     case 9: return 3;                          /* SAVE_XMM128_FAR */
     case 10: return 1;                         /* PUSH_MACHFRAME */
-    default: return 0;                         /* 6, 7, 11-15: undefined in S2 */
+    case 6: return ver == 2 ? 1 : 0;           /* v2 EPILOG: 1 slot, tool-derived [bin] */
+    default: return 0;                         /* 7, 11-15 (and 6 in v1): undefined */
     }
 }
 
@@ -64,7 +67,8 @@ static void read_uw(const qs_pe *pe, qs_buf f, uint32_t rva, uw_info *u) {
     u->prolog = h[1];
     u->count = h[2];
     u->frame = h[3];
-    if (u->version != 1) {
+    if (u->version == 2) u->rf_flags |= QS_RF_V2_TOOL_DERIVED;
+    if (u->version != 1 && u->version != 2) {
         u->status = QS_TBL_UNSUPPORTED;
         u->reason = QS_TR_UNWIND_VERSION;
         return;
@@ -82,7 +86,7 @@ static void read_uw(const qs_pe *pe, qs_buf f, uint32_t rva, uw_info *u) {
     }
     for (uint32_t i = 0; i < u->count;) {
         uint8_t b = codes[2 * i + 1];
-        uint32_t s = op_slots(b & 0x0Fu, b >> 4);
+        uint32_t s = op_slots(b & 0x0Fu, b >> 4, u->version);
         if (s == 0) { u->rf_flags |= QS_RF_CODES_UNSUPPORTED; break; }
         if (i + s > u->count) { u->rf_flags |= QS_RF_CODES_OVERRUN; break; }
         i += s;
@@ -144,6 +148,7 @@ static void follow_chain(const qs_pe *pe, qs_buf f, const qs_pe_pdata_limits *li
         visited[nv++] = pu;
         uw_info u;
         read_uw(pe, f, pu, &u);
+        if (u.has_header && u.version == 2) e->flags |= QS_RF_V2_TOOL_DERIVED;
         if (u.status != QS_TBL_ANALYZED) {
             e->uw_status = u.status;
             e->uw_reason = (uint16_t)(u.reason == QS_TR_UNWIND_UNMAPPED ? QS_TR_CHAIN_UNMAPPED : u.reason);
@@ -264,6 +269,7 @@ qs_rc qs_pe_pdata_parse(qs_buf f, const qs_pe *pe, const qs_pe_pdata_limits *lim
     for (uint32_t i = 0; i < out->n; i++) {
         qs_rf_entry *e = &out->v[i];
         if (e->version == 1 && e->has_header) out->n_v1++;
+        if (e->version == 2 && e->has_header) out->n_v2++;
         if (e->uw_status == QS_TBL_UNSUPPORTED && e->uw_reason == QS_TR_UNWIND_VERSION) out->n_unsupported_version++;
         if (e->flags & QS_RF_CHAINED) {
             out->n_chained++;
@@ -307,13 +313,13 @@ void qs_pe_pdata_dump(void *fpv, const qs_pe_pdata *p) {
     static const uint32_t tb[] = {QS_TF_DIR_SIZE_ZERO, QS_TF_PDATA_UNSORTED, QS_TF_PDATA_OVERLAP, QS_TF_PDATA_SIZE_REMAINDER};
     static const char *const tn[] = {"DIR_SIZE_ZERO", "UNSORTED", "OVERLAP", "SIZE_REMAINDER"};
     static const uint32_t eb[] = {QS_RF_NOT_EXEC, QS_RF_CHAINED, QS_RF_HAS_HANDLER, QS_RF_CODES_UNSUPPORTED,
-                                  QS_RF_CODES_OVERRUN, QS_RF_PARENT_NOT_IN_TABLE};
+                                  QS_RF_CODES_OVERRUN, QS_RF_PARENT_NOT_IN_TABLE, QS_RF_V2_TOOL_DERIVED};
     static const char *const en[] = {"NOT_EXEC", "CHAINED", "HANDLER", "CODES_UNSUPPORTED", "CODES_OVERRUN",
-                                     "PARENT_NOT_IN_TABLE"};
+                                     "PARENT_NOT_IN_TABLE", "V2_TOOL_DERIVED"};
     fprintf(fp, "pdata status=%s reason=%s flags=", qs_tbl_status_name((qs_tbl_status)p->info.status),
             qs_tbl_reason_name((qs_tbl_reason)p->info.reason));
     put_flags(fp, p->info.flags, tb, tn, sizeof tb / sizeof tb[0]);
-    fprintf(fp, " entries=%u v1=%u unsupported_version=%u chained=%u malformed_unwind=%u\n", p->n, p->n_v1,
+    fprintf(fp, " entries=%u v1=%u v2=%u unsupported_version=%u chained=%u malformed_unwind=%u\n", p->n, p->n_v1, p->n_v2,
             p->n_unsupported_version, p->n_chained, p->n_malformed_unwind);
     for (uint32_t i = 0; i < p->n; i++) {
         const qs_rf_entry *e = &p->v[i];

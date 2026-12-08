@@ -7,11 +7,11 @@ All totals printed are computed here from the two outputs; nothing is typed in b
 Compared, per RUNTIME_FUNCTION in table order:
   (Begin, End, UnwindInfo RVA);
   if we read the UNWIND_INFO header: version, flags, prologue size, count of codes;
-  for entries whose unwind data we ANALYZED (version 1): the chained parent triple and the
-  handler RVA.
-Not compared: version-2 handlers/chains (we do not decode undocumented v2 - our dump says
-UNSUPPORTED), unwind-code decoding (dumpbin prints decoded ops; we only count slots), and our
-status/anomaly fields, which dumpbin lacks.
+  for entries whose tail we read (version 1, and version 2 decoded per SPEC D8): the chained
+  parent triple and the handler RVA.
+Not compared: unwind-code decoding (dumpbin prints decoded ops; we only count slots), and our
+status/anomaly fields, which dumpbin lacks. Version 2 agreeing with dumpbin is expected by
+construction (its layout was derived from dumpbin): it is a consistency check, not proof.
 """
 import argparse
 import re
@@ -96,7 +96,7 @@ def compare(ours, theirs, errs, tot):
             tot["headers"] += 1
         else:
             tot["no_header"] += 1
-        if q.get("ver") == 1 and (q["uw"] == "ANALYZED" or "parent" in q):
+        if q.get("ver") in (1, 2) and (q["uw"] == "ANALYZED" or "parent" in q):
             # we read this v1 entry's tail (a chain that failed further up still has its parent):
             # dumpbin's Chained/Handler lines must match exactly
             for k in ("parent", "handler"):
@@ -147,7 +147,7 @@ def main():
     compared = len(a.files) - no_oracle
     print(f"xcheck_unwind_dumpbin: {compared - bad}/{compared} compared files agree; {no_oracle} not compared; "
           f"agreeing files hold {grand['entries']} entries ({grand['headers']} headers compared, "
-          f"{grand['no_header']} without a header), {grand['tails']} v1 tails compared "
+          f"{grand['no_header']} without a header), {grand['tails']} tails compared "
           f"({grand['chained']} chained, {grand['handler']} with handler), "
           f"{grand['not_analyzed']} not analyzed by us (header fields still compared)")
     return 1 if bad else 0

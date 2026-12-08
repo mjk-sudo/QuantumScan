@@ -6,9 +6,10 @@
  *
  * Two statuses per entry, kept apart on purpose:
  *  - status: the RUNTIME_FUNCTION record itself (function range). Version-independent.
- *  - uw_status: its UNWIND_INFO. Version != 1 is UNSUPPORTED(UNWIND_VERSION): version 2
- *    occurs in real binaries (sources.md §3) but no primary source gives its layout, so we
- *    record its raw header bytes and nothing derived from them (no handler, no chain). */
+ *  - uw_status: its UNWIND_INFO. Version 1 is documented. Version 2 occurs in real binaries
+ *    but no primary source gives its layout: it is decoded with the layout observed from
+ *    dumpbin (SPEC D8, sources.md §3) and flagged QS_RF_V2_TOOL_DERIVED. Any other version
+ *    is UNSUPPORTED(UNWIND_VERSION): raw header bytes only, nothing derived from them. */
 
 #include <stdint.h>
 
@@ -24,9 +25,11 @@
 #define QS_RF_NOT_EXEC            0x0001u /* BeginAddress not in an executable section */
 #define QS_RF_CHAINED             0x0002u /* UNW_FLAG_CHAININFO set */
 #define QS_RF_HAS_HANDLER         0x0004u /* EHANDLER or UHANDLER set; handler_rva valid */
-#define QS_RF_CODES_UNSUPPORTED   0x0008u /* an unwind op outside the documented set (6, 7, >10) */
+#define QS_RF_CODES_UNSUPPORTED   0x0008u /* an unwind op outside the documented set (v1: 6, 7, >10; v2: 7, >10) */
 #define QS_RF_CODES_OVERRUN       0x0010u /* an op's slots run past CountOfCodes */
 #define QS_RF_PARENT_NOT_IN_TABLE 0x0020u /* chained parent record not found in .pdata (table sorted) */
+#define QS_RF_V2_TOOL_DERIVED     0x0040u /* this entry or its chain uses UNWIND_INFO version 2, decoded from
+                                         * dumpbin's observed behaviour, NOT documentation (sources.md section 3) */
 
 /* UNWIND_INFO flag values (sources.md §3). */
 #define QS_UNW_FLAG_EHANDLER  0x1u
@@ -58,7 +61,7 @@ typedef struct qs_pe_pdata {
     qs_tbl_info info;
     qs_rf_entry *v;
     uint32_t n;
-    uint32_t n_v1, n_unsupported_version, n_chained, n_malformed_unwind; /* summary counts */
+    uint32_t n_v1, n_v2, n_unsupported_version, n_chained, n_malformed_unwind; /* summary counts */
 } qs_pe_pdata;
 
 #ifdef __cplusplus

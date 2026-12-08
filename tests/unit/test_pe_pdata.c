@@ -194,12 +194,12 @@ static void pdata_invariants(const qs_pe_pdata *p, const qs_pe_pdata_limits *l, 
 #define INV(c) do { if (!(c)) { (*bad)++; return; } } while (0)
     INV(p->info.status <= QS_TBL_UNSUPPORTED && p->info.reason < QS_TR_COUNT_);
     INV(p->n <= p->info.dir_size / 12 && p->n <= l->max_functions);
-    INV(p->n_v1 <= p->n && p->n_unsupported_version <= p->n && p->n_chained <= p->n && p->n_malformed_unwind <= p->n);
+    INV(p->n_v1 + p->n_v2 <= p->n && p->n_unsupported_version <= p->n && p->n_chained <= p->n && p->n_malformed_unwind <= p->n);
     for (uint32_t i = 0; i < p->n; i++) {
         const qs_rf_entry *e = &p->v[i];
         INV(e->status <= QS_TBL_UNSUPPORTED && e->uw_status <= QS_TBL_UNSUPPORTED);
         INV(e->reason < QS_TR_COUNT_ && e->uw_reason < QS_TR_COUNT_);
-        INV(e->uw_status != QS_TBL_ANALYZED || (e->has_header && e->version == 1));
+        INV(e->uw_status != QS_TBL_ANALYZED || (e->has_header && (e->version == 1 || e->version == 2)));
         INV(e->chain_depth <= l->max_chain_depth);
         INV(!(e->flags & QS_RF_HAS_HANDLER) || !(e->flags & QS_RF_CHAINED));
         if (e->uw_status == QS_TBL_ANALYZED && (e->flags & QS_RF_CHAINED)) INV(e->chain_depth >= 1);

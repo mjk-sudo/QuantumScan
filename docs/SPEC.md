@@ -338,3 +338,6 @@ M4+ (P3) — not started.
 | D3 | Corpus downloads approved with hash/signature verification; start with mbedTLS, libsodium, wolfSSL; ask before installing Perl/NASM for OpenSSL | 2026-12-07 |
 | D4 | Metrics: always n + Wilson interval; n < 30 ⇒ insufficient for headline; independent samples only | 2026-12-07 |
 | D5 | Repo at `E:\QuantumScan`, off OneDrive; `build/` and corpus binaries gitignored and unsynced | 2026-12-07 |
+| D6 | Goal: a working end-to-end product (`quantumscan FILE` reports quantum-vulnerable crypto with evidence). "Real time" = works end-to-end now; not file watching or live-process scanning | 2026-12-08 |
+| D7 | Continue through the rest of M1 (T6-T12) without stopping between tasks; each task still committed and logged separately; still ask before any install or download | 2026-12-08 |
+| D8 | UNWIND_INFO version 2: decode the layout as observed from dumpbin's behaviour, labelled tool-derived (not documented) in reports and sources.md | 2026-12-08 |
