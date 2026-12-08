@@ -44,6 +44,18 @@ typedef enum qs_tbl_reason {
     QS_TR_EAT_TRUNCATED,         /* export address table leaves its region */
     QS_TR_NAME_PTRS_TRUNCATED,   /* name pointer or ordinal table leaves its region */
     QS_TR_ORDINAL_INDEX_RANGE,   /* ordinal-table value >= NumberOfFunctions */
+    /* T5 */
+    QS_TR_RANGE_INVERTED,        /* RUNTIME_FUNCTION BeginAddress >= EndAddress */
+    QS_TR_UNWIND_UNMAPPED,       /* UNWIND_INFO header not in the image */
+    QS_TR_UNWIND_UNALIGNED,      /* UnwindData not DWORD-aligned (sources.md §3) */
+    QS_TR_UNWIND_VERSION,        /* Version != 1: layout not in our sources (UNSUPPORTED) */
+    QS_TR_UNWIND_TRUNCATED,      /* code array or tail leaves the image */
+    QS_TR_FLAGS_CONFLICT,        /* CHAININFO together with EHANDLER/UHANDLER */
+    QS_TR_CHAIN_CYCLE,
+    QS_TR_CHAIN_TOO_DEEP,
+    QS_TR_CHAIN_UNMAPPED,        /* a parent's UNWIND_INFO is not in the image */
+    QS_TR_CERT_BAD_LENGTH,       /* WIN_CERTIFICATE dwLength < 8 */
+    QS_TR_CERT_TRUNCATED,        /* entry runs past the directory or the file */
     QS_TR_COUNT_
 } qs_tbl_reason;
 

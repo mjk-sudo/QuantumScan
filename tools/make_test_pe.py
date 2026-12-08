@@ -11,8 +11,11 @@ Manifest lines (whitespace separated, '#' comments):
   map  <name> <rva_hex> <file_off_hex|-> <RC> <FLAGS|->
   omap <name> <file_off_hex> <rva_hex|-> <section|-> <RC> <FLAGS|->
   tables <name>     (T4: <name>.tables holds the expected qs_pe_tables_dump output)
+  pdata <name>      (T5: <name>.pdata, expected qs_pe_pdata_dump output)
+  security <name>   (T5: <name>.security, expected qs_pe_security_dump output)
 FLAGS: FILE RVA HDR SEC ZERO OVL GAP AMB joined by '|'.
 """
+import hashlib
 import os
 import struct
 import sys
@@ -139,9 +142,10 @@ class RD:
         struct.pack_into("<IIIIIIII", self.b, off, attr, name, modh, iat, int_, 0, 0, ts)
 
 
-def tpe(rd, dirs, vsize=None):
+def tpe(rd, dirs, vsize=None, overlay=b""):
     return build([sec(".text", 0x1000, 0x200, 0x400, 0x200),
-                  sec(".rdata", R, vsize or len(rd.b), 0x600, len(rd.b), RDATA, bytes(rd.b))], dirs=dirs)
+                  sec(".rdata", R, vsize or len(rd.b), 0x600, len(rd.b), RDATA, bytes(rd.b))], dirs=dirs,
+                 overlay=overlay)
 
 
 ABSENT = {
@@ -391,6 +395,272 @@ def table_cases():
     return cs
 
 
+# --- T5 .pdata / UNWIND_INFO (docs/sources.md section 3) ----------------------------------
+# Same layout as the table cases: .text 0x1000 (executable, VirtualSize 0x200), .rdata at R.
+# UNWIND_INFO byte 0 = Version | Flags << 3; flags EHANDLER 1, UHANDLER 2, CHAININFO 4.
+# An unwind code slot is (CodeOffset, UnwindOp | OpInfo << 4). The tail (handler RVA or the
+# parent RUNTIME_FUNCTION) sits at UnwindCode[(CountOfCodes + 1) & ~1].
+# Expected dump lines are written by hand (format: src/pe/pe_pdata.c).
+
+def uw(rd, off, ver, flags, prolog, codes=(), frame=0, handler=None, parent=None):
+    rd.b[off] = ver | flags << 3
+    rd.b[off + 1] = prolog
+    rd.b[off + 2] = len(codes)
+    rd.b[off + 3] = frame
+    for i, (co, b) in enumerate(codes):
+        rd.b[off + 4 + 2 * i] = co
+        rd.b[off + 5 + 2 * i] = b
+    tail = off + 4 + 2 * ((len(codes) + 1) & ~1)
+    if handler is not None:
+        rd.u32(tail, handler)
+    if parent is not None:
+        struct.pack_into("<III", rd.b, tail, *parent)
+
+
+def rfs(rd, off, entries):
+    for i, e in enumerate(entries):
+        struct.pack_into("<III", rd.b, off + 12 * i, *e)
+
+
+def rf_line(b, e, u, status="ANALYZED", reason="NONE", uw_="ANALYZED", uw_reason="NONE", hdr=None,
+            flags="-", handler="-", parent="-", primary=None, depth=None):
+    h = "ver=- uwflags=- prolog=- codes=-" if hdr is None else "ver=%d uwflags=0x%X prolog=0x%X codes=%d" % hdr
+    prim = "primary=- depth=-" if primary is None else "primary=0x%X depth=%d" % (primary, depth)
+    return (f"rf 0x{b:X} 0x{e:X} 0x{u:X} status={status} reason={reason} uw={uw_} uw_reason={uw_reason} {h} "
+            f"flags={flags} handler={handler} parent={parent} {prim}")
+
+
+def pdata_cases():
+    """Returns [(name, bytes, expected_lines)]."""
+    cs = []
+    U = R + 0x400
+
+    # pd_basic: plain, handler, chained (parent in table), ALLOC_LARGE (2 slots)
+    rd = RD()
+    uw(rd, 0x400, 1, 0, 4, [(4, 0x32)])                                 # ALLOC_SMALL
+    uw(rd, 0x420, 1, 1, 8, [(8, 0x30), (4, 0x50)], handler=0x1180)      # 2 x PUSH_NONVOL, EHANDLER
+    uw(rd, 0x440, 1, 4, 0, [], parent=(0x1000, 0x1040, U))              # CHAININFO, no codes
+    uw(rd, 0x460, 1, 0, 7, [(7, 0x01), (0x10, 0x00)])                   # ALLOC_LARGE OpInfo 0
+    rfs(rd, 0, [(0x1000, 0x1040, U), (0x1040, 0x1080, U + 0x20), (0x1080, 0x10A0, U + 0x40),
+                (0x10A0, 0x10C0, U + 0x60)])
+    cs.append(("pd_basic", tpe(rd, {3: (R, 0x30)}), [
+        "pdata status=ANALYZED reason=NONE flags=- entries=4 v1=4 unsupported_version=0 chained=1 malformed_unwind=0",
+        rf_line(0x1000, 0x1040, U, hdr=(1, 0, 4, 1), primary=0x1000, depth=0),
+        rf_line(0x1040, 0x1080, U + 0x20, hdr=(1, 1, 8, 2), flags="HANDLER", handler="0x1180", primary=0x1040, depth=0),
+        rf_line(0x1080, 0x10A0, U + 0x40, hdr=(1, 4, 0, 0), flags="CHAINED", parent="0x1000,0x1040,0x2400",
+                primary=0x1000, depth=1),
+        rf_line(0x10A0, 0x10C0, U + 0x60, hdr=(1, 0, 7, 2), primary=0x10A0, depth=0),
+    ]))
+
+    # pd_codes: slot-count boundaries. ALLOC_LARGE OpInfo 1 takes 3 slots (its last slot's high
+    # byte is 0x06, an undefined op if mis-read as an opcode); SAVE_NONVOL_FAR (3 slots) with
+    # CountOfCodes 2 overruns by exactly one; an odd count puts the handler after a pad slot.
+    rd = RD()
+    uw(rd, 0x400, 1, 0, 8, [(8, 0x11), (0, 0), (0, 0x06)])
+    uw(rd, 0x420, 1, 0, 0, [(0, 0x05), (0, 0)])
+    uw(rd, 0x440, 1, 1, 4, [(4, 0x32)], handler=0x1190)
+    rfs(rd, 0, [(0x1000, 0x1010, U), (0x1010, 0x1020, U + 0x20), (0x1020, 0x1030, U + 0x40)])
+    cs.append(("pd_codes", tpe(rd, {3: (R, 36)}), [
+        "pdata status=ANALYZED reason=NONE flags=- entries=3 v1=3 unsupported_version=0 chained=0 malformed_unwind=0",
+        rf_line(0x1000, 0x1010, U, hdr=(1, 0, 8, 3), primary=0x1000, depth=0),
+        rf_line(0x1010, 0x1020, U + 0x20, hdr=(1, 0, 0, 2), flags="CODES_OVERRUN", primary=0x1010, depth=0),
+        rf_line(0x1020, 0x1030, U + 0x40, hdr=(1, 1, 4, 1), flags="HANDLER", handler="0x1190", primary=0x1020, depth=0),
+    ]))
+
+    # pd_chain_bad: self cycle, two-node cycle, unmapped parent, version-2 parent, own version 2
+    rd = RD()
+    uw(rd, 0x400, 1, 4, 0, [], parent=(0x1000, 0x1010, U))
+    uw(rd, 0x410, 1, 4, 0, [], parent=(0x1020, 0x1030, U + 0x20))
+    uw(rd, 0x420, 1, 4, 0, [], parent=(0x1010, 0x1020, U + 0x10))
+    uw(rd, 0x440, 1, 4, 0, [], parent=(0x1030, 0x1040, 0x9000))
+    uw(rd, 0x460, 1, 4, 0, [], parent=(0x1100, 0x1110, U + 0x80))
+    uw(rd, 0x480, 2, 0, 0, [])
+    rfs(rd, 0, [(0x1000, 0x1010, U), (0x1010, 0x1020, U + 0x10), (0x1020, 0x1030, U + 0x20),
+                (0x1030, 0x1040, U + 0x40), (0x1040, 0x1050, U + 0x60), (0x1050, 0x1060, U + 0x80)])
+    ch = (1, 4, 0, 0)
+    cs.append(("pd_chain_bad", tpe(rd, {3: (R, 72)}), [
+        "pdata status=ANALYZED reason=NONE flags=- entries=6 v1=5 unsupported_version=2 chained=5 malformed_unwind=4",
+        rf_line(0x1000, 0x1010, U, uw_="MALFORMED", uw_reason="CHAIN_CYCLE", hdr=ch, flags="CHAINED",
+                parent="0x1000,0x1010,0x2400"),
+        rf_line(0x1010, 0x1020, U + 0x10, uw_="MALFORMED", uw_reason="CHAIN_CYCLE", hdr=ch, flags="CHAINED",
+                parent="0x1020,0x1030,0x2420"),
+        rf_line(0x1020, 0x1030, U + 0x20, uw_="MALFORMED", uw_reason="CHAIN_CYCLE", hdr=ch, flags="CHAINED",
+                parent="0x1010,0x1020,0x2410"),
+        rf_line(0x1030, 0x1040, U + 0x40, uw_="MALFORMED", uw_reason="CHAIN_UNMAPPED", hdr=ch,
+                flags="CHAINED|PARENT_NOT_IN_TABLE", parent="0x1030,0x1040,0x9000"),
+        rf_line(0x1040, 0x1050, U + 0x60, uw_="UNSUPPORTED", uw_reason="UNWIND_VERSION", hdr=ch,
+                flags="CHAINED|PARENT_NOT_IN_TABLE", parent="0x1100,0x1110,0x2480"),
+        rf_line(0x1050, 0x1060, U + 0x80, uw_="UNSUPPORTED", uw_reason="UNWIND_VERSION", hdr=(2, 0, 0, 0)),
+    ]))
+
+    # pd_chain_deep: node i (0..32) chains to node i+1; node 33 is primary. Default depth
+    # limit 32: entry 0 needs 33 hops (CHAIN_TOO_DEEP), entry 1 needs exactly 32 (accepted).
+    rd = RD()
+    nodes = 34
+    ents = [(0x1000 + 4 * i, 0x1004 + 4 * i, U + 0x10 * i) for i in range(nodes)]
+    for i in range(nodes - 1):
+        uw(rd, 0x400 + 0x10 * i, 1, 4, 0, [], parent=ents[i + 1])
+    uw(rd, 0x400 + 0x10 * (nodes - 1), 1, 0, 0, [])
+    rfs(rd, 0, ents)
+    exp = ["pdata status=ANALYZED reason=NONE flags=- entries=34 v1=34 unsupported_version=0 chained=33 malformed_unwind=1"]
+    for i, (b, e, u) in enumerate(ents):
+        if i == nodes - 1:
+            exp.append(rf_line(b, e, u, hdr=(1, 0, 0, 0), primary=b, depth=0))
+            continue
+        par = "0x%X,0x%X,0x%X" % ents[i + 1]
+        if i == 0:
+            exp.append(rf_line(b, e, u, uw_="MALFORMED", uw_reason="CHAIN_TOO_DEEP", hdr=ch, flags="CHAINED", parent=par))
+        else:
+            exp.append(rf_line(b, e, u, hdr=ch, flags="CHAINED", parent=par, primary=ents[-1][0], depth=nodes - 1 - i))
+    cs.append(("pd_chain_deep", tpe(rd, {3: (R, 12 * nodes)}), exp))
+
+    # pd_malformed: per-entry problems; the table itself stays ANALYZED
+    rd = RD()
+    uw(rd, 0x400, 1, 0, 0, [])
+    uw(rd, 0x410, 1, 5, 0, [], parent=(0, 0, 0))           # CHAININFO | EHANDLER
+    uw(rd, 0x420, 1, 0, 0, [(0, 0x06)])                    # op 6: not in the documented set
+    uw(rd, 0x430, 1, 0, 0, [(0, 0x05)])                    # SAVE_NONVOL_FAR needs 3 slots, has 1
+    uw(rd, 0x440, 1, 0, 0, [(0, 0x21), (0, 0)])            # ALLOC_LARGE OpInfo 2: undefined
+    rfs(rd, 0, [(0x1000, 0x1000, U), (0x1010, 0x1020, U + 2), (0x1020, 0x1030, 0x9000),
+                (0x1030, 0x1040, U + 0x10), (0x1040, 0x1050, U + 0x20), (0x1050, 0x1060, U + 0x30),
+                (0x1060, 0x1070, U + 0x40), (0x2000, 0x2010, U)])
+    cs.append(("pd_malformed", tpe(rd, {3: (R, 96)}), [
+        "pdata status=ANALYZED reason=NONE flags=- entries=8 v1=6 unsupported_version=0 chained=0 malformed_unwind=3",
+        rf_line(0x1000, 0x1000, U, status="MALFORMED", reason="RANGE_INVERTED", hdr=(1, 0, 0, 0), primary=0x1000, depth=0),
+        rf_line(0x1010, 0x1020, U + 2, uw_="MALFORMED", uw_reason="UNWIND_UNALIGNED"),
+        rf_line(0x1020, 0x1030, 0x9000, uw_="MALFORMED", uw_reason="UNWIND_UNMAPPED"),
+        rf_line(0x1030, 0x1040, U + 0x10, uw_="MALFORMED", uw_reason="FLAGS_CONFLICT", hdr=(1, 5, 0, 0)),
+        rf_line(0x1040, 0x1050, U + 0x20, hdr=(1, 0, 0, 1), flags="CODES_UNSUPPORTED", primary=0x1040, depth=0),
+        rf_line(0x1050, 0x1060, U + 0x30, hdr=(1, 0, 0, 1), flags="CODES_OVERRUN", primary=0x1050, depth=0),
+        rf_line(0x1060, 0x1070, U + 0x40, hdr=(1, 0, 0, 2), flags="CODES_UNSUPPORTED", primary=0x1060, depth=0),
+        rf_line(0x2000, 0x2010, U, hdr=(1, 0, 0, 0), flags="NOT_EXEC", primary=0x2000, depth=0),
+    ]))
+
+    # pd_edge_zf / pd_edge_cut: UNWIND_INFO at R+0xFF8 with 4 codes and EHANDLER; its codes
+    # cross the end of raw data (R+0x1000). With VirtualSize 0x1100 the rest is zero fill
+    # (zero slots = PUSH_NONVOL, handler RVA 0); with VirtualSize 0x1000 it is unmapped.
+    for name, vs in (("pd_edge_zf", 0x1100), ("pd_edge_cut", 0x1000)):
+        rd = RD()
+        uw(rd, 0xFF8, 1, 1, 0, [(0, 0)])
+        rd.b[0xFFA] = 4                                    # CountOfCodes 4; only slot 0 is raw
+        rfs(rd, 0, [(0x1000, 0x1010, R + 0xFF8)])
+        if vs == 0x1100:
+            line = rf_line(0x1000, 0x1010, R + 0xFF8, hdr=(1, 1, 0, 4), flags="HANDLER", handler="0x0",
+                           primary=0x1000, depth=0)
+            mal = 0
+        else:
+            line = rf_line(0x1000, 0x1010, R + 0xFF8, uw_="MALFORMED", uw_reason="UNWIND_TRUNCATED", hdr=(1, 1, 0, 4))
+            mal = 1
+        cs.append((name, tpe(rd, {3: (R, 12)}, vsize=vs), [
+            f"pdata status=ANALYZED reason=NONE flags=- entries=1 v1=1 unsupported_version=0 chained=0 malformed_unwind={mal}",
+            line]))
+
+    # pd_order: overlap, then unsorted; parent lookup is skipped for an unsorted table
+    rd = RD()
+    uw(rd, 0x400, 1, 0, 0, [])
+    uw(rd, 0x440, 1, 4, 0, [], parent=(0x1000, 0x1020, U))
+    rfs(rd, 0, [(0x1000, 0x1020, U), (0x1010, 0x1030, U), (0x1008, 0x100C, U), (0x1040, 0x1050, U + 0x40)])
+    cs.append(("pd_order", tpe(rd, {3: (R, 48)}), [
+        "pdata status=ANALYZED reason=NONE flags=UNSORTED|OVERLAP entries=4 v1=4 unsupported_version=0 chained=1 malformed_unwind=0",
+        rf_line(0x1000, 0x1020, U, hdr=(1, 0, 0, 0), primary=0x1000, depth=0),
+        rf_line(0x1010, 0x1030, U, hdr=(1, 0, 0, 0), primary=0x1010, depth=0),
+        rf_line(0x1008, 0x100C, U, hdr=(1, 0, 0, 0), primary=0x1008, depth=0),
+        rf_line(0x1040, 0x1050, U + 0x40, hdr=ch, flags="CHAINED", parent="0x1000,0x1020,0x2400", primary=0x1000, depth=1),
+    ]))
+
+    # directory-level cases
+    rd = RD()
+    uw(rd, 0x400, 1, 0, 0, [])
+    rfs(rd, 0, [(0x1000, 0x1010, U), (0x1010, 0x1020, U)])
+    rfs(rd, 0xFF4, [(0x1000, 0x1010, U)])
+    one = lambda b: rf_line(b, b + 0x10, U, hdr=(1, 0, 0, 0), primary=b, depth=0)
+    cs.append(("pd_remainder", tpe(rd, {3: (R, 0x1C)}), [
+        "pdata status=ANALYZED reason=NONE flags=SIZE_REMAINDER entries=2 v1=2 unsupported_version=0 chained=0 malformed_unwind=0",
+        one(0x1000), one(0x1010)]))
+    cs.append(("pd_dir_truncated", tpe(rd, {3: (R + 0xFF4, 24)}), [
+        "pdata status=MALFORMED reason=DESC_TRUNCATED flags=- entries=1 v1=1 unsupported_version=0 chained=0 malformed_unwind=0",
+        one(0x1000)]))
+    cs.append(("pd_dir_unmapped", tpe(rd, {3: (0x9000, 12)}), [
+        "pdata status=MALFORMED reason=DIR_UNMAPPED flags=- entries=0 v1=0 unsupported_version=0 chained=0 malformed_unwind=0"]))
+    cs.append(("pd_size_zero", tpe(rd, {3: (R, 0)}), [
+        "pdata status=ANALYZED reason=NONE flags=DIR_SIZE_ZERO entries=0 v1=0 unsupported_version=0 chained=0 malformed_unwind=0"]))
+    cs.append(("pd_absent", tpe(rd, {}), [
+        "pdata status=ABSENT reason=NONE flags=- entries=0 v1=0 unsupported_version=0 chained=0 malformed_unwind=0"]))
+    return cs
+
+
+# --- T5 certificate table + overlay (docs/sources.md section 4) ---------------------------
+# The security directory holds a FILE OFFSET. WIN_CERTIFICATE = dwLength, wRevision,
+# wCertificateType, bCertificate; entries 8-byte aligned. Contents here are filler bytes, not
+# certificates. Expected sha256 values come from Python hashlib (independent of our CNG path);
+# everything else is written by hand. Table-case files end at 0x1600, so overlays start there.
+OVL = 0x1600
+
+
+def wincert(length, rev, typ, content):
+    return struct.pack("<IHH", length, rev, typ) + content
+
+
+def sha(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+def security_cases():
+    cs = []
+    c1, c2 = b"QS-TEST-CERT1", b"QSTEST-2"      # 13 and 8 bytes
+    e1 = wincert(8 + 13, 0x200, 2, c1) + b"\0" * 3  # 0x15 padded to 0x18
+    e2 = wincert(8 + 8, 0x100, 1, c2)
+    cs.append(("sec_basic", tpe(RD(), {4: (OVL, 0x28)}, overlay=e1 + e2), [
+        "security status=ANALYZED reason=NONE flags=- offset=0x1600 size=0x28 entries=2 context=CODE_SIGNING",
+        f"cert off=0x1600 len=0x15 rev=0x200 type=0x2 flags=- sha256={sha(c1)}",
+        f"cert off=0x1618 len=0x10 rev=0x100 type=0x1 flags=- sha256={sha(c2)}",
+        "overlay off=0x1600 size=0x28 cert_bytes=0x28"]))
+
+    # data before and after the table; unknown revision and type are flagged, not rejected
+    e = wincert(16, 0x300, 7, c2)
+    cs.append(("sec_appended", tpe(RD(), {4: (OVL + 0x10, 0x10)}, overlay=b"\xAA" * 0x10 + e + b"\xBB" * 0x20), [
+        "security status=ANALYZED reason=NONE flags=- offset=0x1610 size=0x10 entries=1 context=CODE_SIGNING",
+        f"cert off=0x1610 len=0x10 rev=0x300 type=0x7 flags=UNKNOWN_REVISION|UNKNOWN_TYPE sha256={sha(c2)}",
+        "overlay off=0x1600 size=0x40 cert_bytes=0x10 other=0x1600+0x10 other=0x1620+0x20"]))
+
+    cs.append(("sec_bad_length", tpe(RD(), {4: (OVL, 0x10)}, overlay=wincert(4, 0x200, 2, c2)), [
+        "security status=MALFORMED reason=CERT_BAD_LENGTH flags=- offset=0x1600 size=0x10 entries=0 context=CODE_SIGNING",
+        "overlay off=0x1600 size=0x10 cert_bytes=0x10"]))
+    # dwLength 0x30 exceeds Size 0x10 although the file holds all 0x30 bytes
+    cs.append(("sec_len_past_size", tpe(RD(), {4: (OVL, 0x10)},
+                                        overlay=wincert(0x30, 0x200, 2, c2) + b"\0" * 0x20), [
+        "security status=MALFORMED reason=CERT_TRUNCATED flags=- offset=0x1600 size=0x10 entries=0 context=CODE_SIGNING",
+        "overlay off=0x1600 size=0x30 cert_bytes=0x10 other=0x1610+0x20"]))
+    # second header has only 4 bytes inside Size (the file continues past Size)
+    cs.append(("sec_hdr_truncated", tpe(RD(), {4: (OVL, 0x14)}, overlay=e2 + b"\0" * 12), [
+        "security status=MALFORMED reason=CERT_TRUNCATED flags=- offset=0x1600 size=0x14 entries=1 context=CODE_SIGNING",
+        f"cert off=0x1600 len=0x10 rev=0x100 type=0x1 flags=- sha256={sha(c2)}",
+        "overlay off=0x1600 size=0x1C cert_bytes=0x14 other=0x1614+0x8"]))
+    cs.append(("sec_pad_past_size", tpe(RD(), {4: (OVL, 0x15)}, overlay=e1[:0x15]), [
+        "security status=ANALYZED reason=NONE flags=PAD_PAST_SIZE offset=0x1600 size=0x15 entries=1 context=CODE_SIGNING",
+        f"cert off=0x1600 len=0x15 rev=0x200 type=0x2 flags=- sha256={sha(c1)}",
+        "overlay off=0x1600 size=0x15 cert_bytes=0x15"]))
+    # Size claims 0x100 bytes; the file has 0x10 after the offset
+    cs.append(("sec_past_eof", tpe(RD(), {4: (OVL, 0x100)}, overlay=e2), [
+        "security status=MALFORMED reason=CERT_TRUNCATED flags=PAST_EOF offset=0x1600 size=0x100 entries=1 context=CODE_SIGNING",
+        f"cert off=0x1600 len=0x10 rev=0x100 type=0x1 flags=- sha256={sha(c2)}",
+        "overlay off=0x1600 size=0x10 cert_bytes=0x10"]))
+    # table inside .rdata raw data (file offset 0x600), not in the overlay
+    rd = RD()
+    rd.b[0:0x10] = e2
+    cs.append(("sec_not_in_overlay", tpe(rd, {4: (0x600, 0x10)}), [
+        "security status=ANALYZED reason=NONE flags=NOT_IN_OVERLAY offset=0x600 size=0x10 entries=1 context=CODE_SIGNING",
+        f"cert off=0x600 len=0x10 rev=0x100 type=0x1 flags=- sha256={sha(c2)}",
+        "overlay off=0x1600 size=0x0 cert_bytes=0x0"]))
+    cs.append(("sec_unaligned_eof", tpe(RD(), {4: (OVL + 3, 0x10)}), [
+        "security status=MALFORMED reason=DIR_UNMAPPED flags=UNALIGNED|PAST_EOF offset=0x1603 size=0x10 entries=0 context=CODE_SIGNING",
+        "overlay off=0x1600 size=0x0 cert_bytes=0x0"]))
+    cs.append(("sec_absent", tpe(RD(), {}, overlay=b"\xCC" * 0x20), [
+        "security status=ABSENT reason=NONE flags=- offset=0x0 size=0x0 entries=0 context=CODE_SIGNING",
+        "overlay off=0x1600 size=0x20 cert_bytes=0x0 other=0x1600+0x20"]))
+    return cs
+
+
 def main(out):
     os.makedirs(out, exist_ok=True)
     cases = []   # (name, bytes)
@@ -532,6 +802,13 @@ def main(out):
         with open(os.path.join(out, name + ".tables"), "w", newline="\n") as fh:
             fh.write("\n".join(exp) + "\n")
         ntables += 1
+    for kind, fn in (("pdata", pdata_cases), ("security", security_cases)):
+        for name, data, exp in fn():
+            cases.append((name, bytes(data)))
+            lines.append(f"{kind} {name}")
+            with open(os.path.join(out, name + "." + kind), "w", newline="\n") as fh:
+                fh.write("\n".join(exp) + "\n")
+            ntables += 1
 
     for name, data in cases:
         with open(os.path.join(out, name + ".bin"), "wb") as fh:

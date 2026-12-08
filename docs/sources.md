@@ -79,6 +79,9 @@ Sources:
 | Chains may be multi-level; following them must end at an entry with CHAININFO clear (the primary) | VERIFIED. Our parser adds a depth limit and cycle detection | S2 [doc] |
 | Chained entries are common in real binaries | VERIFIED | [bin]: ntdll 1673 of 5668 entries, kernel32 43 of 1529 |
 | UWOP codes and slot counts: PUSH_NONVOL 0/1, ALLOC_LARGE 1/2 (OpInfo 0) or 3 (OpInfo 1), ALLOC_SMALL 2/1, SET_FPREG 3/1, SAVE_NONVOL 4/2, SAVE_NONVOL_FAR 5/3, SAVE_XMM128 8/2, SAVE_XMM128_FAR 9/3, PUSH_MACHFRAME 10/1. Values 6 and 7 are undefined | VERIFIED. Undefined ops make that entry's codes UNSUPPORTED (we never guess their length) | S2 [doc] |
+| UNWIND_INFO **Version 2** occurs in shipping Windows binaries | OBSERVED; its layout is **NOT DOCUMENTED** in S2 (which documents version 1 only; the linked V3 preview page mentions V2 only in passing and gives no layout). [bin] (T5, dumpbin agrees on every entry's version): bcryptprimitives 943 of 1,509 entries, ntdll 105 of 5,668, shell32 8 of 23,540, bcrypt 5 of 345, ncryptsslp 2 of 530; 1,063 in the 20-file set. dumpbin 14.44 decodes v2 (prints `EPILOG` codes): that is tool behaviour, not documentation | [bin], S2 [doc] |
+| POLICY (ours): a v2 entry's unwind data is UNSUPPORTED(UNWIND_VERSION); its RUNTIME_FUNCTION range is still ANALYZED. Header fields (version, flags, prologue, count) are reported for every readable header | Owner may approve upgrading v2 on dumpbin evidence alone; not done | — |
+| [bin] cross-check (T5, `tools/xcheck_unwind_dumpbin.py`): 20/20 System32 copies agree with `dumpbin /unwindinfo` (72,719 entries; 71,656 v1 tails incl. 8,348 chained and 17,631 handlers); 6/6 embedded-signed toolchain binaries agree (44,075 entries, all v1). Totals printed by the script | VERIFIED for those files | [bin] |
 
 ## 4. Security directory (Authenticode)
 
@@ -88,6 +91,7 @@ Sources:
 | WIN_CERTIFICATE: dwLength u32, wRevision u16, wCertificateType u16, then bCertificate. Entries are 8-byte aligned, and the table Size includes the padding | VERIFIED | S1 [doc], S4 [cc] (wintrust.h, sizeof=12 counts the struct's 4-byte placeholder for bCertificate; header = 8 bytes) |
 | wRevision 0x0100 (legacy) / 0x0200 (current); wCertificateType 0x0002 = PKCS_SIGNED_DATA (0x0001 X509 and 0x0004 TS_STACK_SIGNED "not supported") | VERIFIED | S1 [doc], S4 [cc], [bin] 0x200/0x2 on three files |
 | Certificates and debug info come at the end of the file, after the sections | VERIFIED as a doc rule (S1). Overlay = bytes past the end of all section raw data. That is our definition, not a term S1 uses | S1 [doc] |
+| [bin] cross-check (T5, `tools/xcheck_security.py`): our table offset/size equal `dumpbin /headers` "Certificates Directory" on 20/20 System32 copies (16 have a table, 1 entry each) and 6/6 embedded-signed toolchain binaries; entries tile the table with 8-byte alignment. Windows (`Get-AuthenticodeSignature`) reports all 20 System32 copies as **Catalog**-signed, so "embedded signature ⇒ a type-2 entry" was exercised only on the 6 files it reports as Authenticode (each has one type-2 entry). Signature validity is never checked or claimed | VERIFIED for those files | [bin] |
 
 ## 5. TLS and load config
 
@@ -150,7 +154,20 @@ Note: in the DB, short strings such as `L"RSA"` and `L"DH"` are allowed only as 
 | SHA-384("abc") = CB00753F 45A35E8B B5A03D69 9AC65007 272C32AB 0EDED163 1A8B605A 43FF5BED 8086072B A1E7CC23 58BAECA1 34C825A7 | VERIFIED | S10 SHA384.pdf |
 | SHA-384("abcdefghbcdefghi…nopqrstu", 896-bit) = 09330C33 F71147E8 3D192FC7 82CD1B47 53111B17 3B3B05D2 2FA08086 E3B0F712 FCC7C71A 557E2DB9 66C3E9FA 91746039 | VERIFIED | S10 |
 
-## 9. Still open (not needed until later tasks)
+## 9. Policies (ours; stated, not sourced)
+
+These are design choices, not facts. Each is tested by hand cases in `tools/make_test_pe.py` or `tests/unit/test_strings.c`.
+
+| Area | Policy |
+|---|---|
+| Unwind chains | Followed to the primary with a depth limit (default 32, cap 255) and cycle detection: CHAIN_TOO_DEEP / CHAIN_CYCLE / CHAIN_UNMAPPED are MALFORMED for that entry only. A chain stopping at a v2 parent is UNSUPPORTED(UNWIND_VERSION), so `unsupported_version` counts entries whose own header **or** chain hit v2 |
+| .pdata order | Unsorted or overlapping tables are flagged (UNSORTED / OVERLAP). Address lookup then refuses (-1) rather than guess; parent-in-table is not checked |
+| .pdata ranges | Begin >= End is MALFORMED(RANGE_INVERTED) for the entry; Begin outside an executable section is flagged NOT_EXEC (not rejected) |
+| Certificate table | Unknown wRevision / wCertificateType are flagged, not rejected. A table outside the overlay (NOT_IN_OVERLAY), unaligned, or past EOF is flagged. Last-entry padding beyond Size is flagged PAD_PAST_SIZE. SHA-256 is taken over bCertificate only. Context is always CODE_SIGNING: certificate contents never count as product crypto |
+| Overlay composition | Overlay bytes are split into certificate-table bytes and up to two other ranges (before / after the table). "Other" bytes are data we have not classified, never "nothing there" |
+| Strings | ANSI: bytes 0x09, 0x20-0x7E. UTF-16LE: units 0x0009, 0x0020-0x007E at both byte parities. Maximal runs of >= min_chars (default 4). TERMINATED = next char position is 0; STARTS_AFTER_NUL = preceded by a 0 byte / whole 0 unit, or at offset 0 (odd-parity offset 1 does not count). Whole-string matches need both. Non-ASCII text is not extracted in M1 (coverage limit) |
+
+## 10. Still open (not needed until later tasks)
 
 | Item | Needed by | Plan |
 |---|---|---|

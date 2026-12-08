@@ -320,6 +320,38 @@ qs_rc qs_pe_rva_avail(const qs_pe *pe, uint32_t rva, uint64_t *file_off, uint32_
     return QS_RC_OK;
 }
 
+qs_rc qs_pe_read_image(const qs_pe *pe, qs_buf f, uint32_t rva, uint32_t n, uint8_t *out) {
+    if (pe == NULL || (out == NULL && n != 0) || f.len != pe->file_len) return QS_RC_BAD_ARG;
+    if ((uint64_t)rva + n > UINT64_C(0x100000000)) return QS_RC_RANGE;
+    uint64_t off;
+    if (qs_pe_rva_span(pe, rva, n, &off) == QS_RC_OK) return qs_rd_bytes(f, off, n, out);
+    /* slow path: walk region by region (crosses into zero fill, or fails) */
+    uint32_t done = 0;
+    while (done < n) {
+        uint32_t a = rva + done;
+        qs_location l;
+        qs_rc rc = qs_pe_rva_to_loc(pe, a, &l);
+        if (rc != QS_RC_OK) return rc;
+        uint32_t chunk;
+        if (l.validity & QS_LOC_HAS_FILE_OFFSET) {
+            uint32_t avail;
+            int zf;
+            if (qs_pe_rva_avail(pe, a, &off, &avail, &zf) != QS_RC_OK) return QS_RC_RANGE;
+            chunk = n - done < avail ? n - done : avail;
+            if (qs_rd_bytes(f, off, chunk, out + done) != QS_RC_OK) return QS_RC_RANGE;
+        } else if (l.validity & QS_LOC_IN_ZERO_FILL) {
+            const qs_pe_section *s = &pe->sections[l.section_id];
+            uint64_t left = (uint64_t)s->va + s->vext - a; /* zero fill runs to the extent's end */
+            chunk = (uint64_t)(n - done) < left ? n - done : (uint32_t)left;
+            memset(out + done, 0, chunk);
+        } else {
+            return QS_RC_RANGE;
+        }
+        done += chunk;
+    }
+    return QS_RC_OK;
+}
+
 const char *qs_pe_outcome_name(qs_pe_outcome o) {
     switch (o) {
     case QS_PE_VALID: return "VALID";

@@ -289,3 +289,59 @@ LdrSystemDllInitBlock in .mrdata (no execute bit).
 - Bound-import module names not resolved (TODO-VERIFY in sources.md §2).
 - Hints are recorded, not validated against the target DLL's exports (that would mean
   resolving other files).
+
+## T5 — .pdata / UNWIND_INFO, strings, certificate table, overlay (2026-12-08)
+
+Code: src/pe/pe_pdata.c (include/qs/pe_pdata.h), src/pe/pe_security.c
+(include/qs/pe_security.h), src/core/strings.c (include/qs/strings.h). New
+qs_pe_read_image() in pe.c (image semantics: zero fill reads as 0). qs-pedump gained
+--pdata, --security and --strings. Facts: docs/sources.md §3, §4. Our policies (chains,
+order, certificate flags, overlay composition, string classes): new §9.
+- UNWIND_INFO version 1 only. Version 2 (undocumented, but present in shipping DLLs) is
+  UNSUPPORTED(UNWIND_VERSION) for the unwind data; the RUNTIME_FUNCTION range stays ANALYZED.
+- Chains are followed with a depth limit (32) and cycle detection. Nothing is emulated.
+- Certificate table: structure only (no PKCS#7, no signature validation). SHA-256 of each
+  bCertificate. Context is always CODE_SIGNING.
+
+### Tests (scripts\ci.cmd: debug, release, asan; 11/11 tests pass on each)
+```
+test_pe_pdata:
+    13 pdata cases, 10 security cases compared
+    44384 mutated files, 44384 parsed as VALID/VALID_EMPTY, 173876 entries, 0 invariant failures
+test_strings:
+    4000 random buffers, 106551 hits, 0 disagreements with the naive reference
+    520 guard-page runs
+```
+(output above from the msvc-asan run). Expected dumps are hand-written per case in
+tools/make_test_pe.py; the SHA-256 values in them come from Python hashlib (an
+implementation independent of our CNG path). The strings reference is a second
+implementation by the same author: it catches slips, not policy mistakes.
+
+### Mutation check (35 mutants of pe_pdata.c, pe_security.c, strings.c)
+First pass: 30 killed, 5 survived. The survivors were: ALLOC_LARGE OpInfo 1 slot count,
+an overrun off by exactly one, tail not rounded to an even slot, the certificate-header size
+check, and dwLength > Size when the file holds the bytes. One kill was invalid: "flags
+conflict ignored" died on a compiler warning (constant condition), so it was rewritten
+as a non-constant mutant. Added pd_codes and made sec_len_past_size / sec_hdr_truncated
+continue past Size; all 6 then KILLED by test failures. The three sources were restored
+byte-identical (hash checked).
+
+### Independent oracles (copies, read as data only)
+20 System32 copies (build/msvc-debug/xcheck_copies) plus 6 embedded-signed toolchain
+binaries copied from this machine (build/msvc-debug/xcheck_copies_signed: dumpbin, link,
+cl, c1, c2, python):
+```
+xcheck_unwind_dumpbin: 20/20 compared files agree; 0 not compared; agreeing files hold 72719 entries (72719 headers compared, 0 without a header), 71656 v1 tails compared (8348 chained, 17631 with handler), 1063 not analyzed by us (header fields still compared)
+xcheck_unwind_dumpbin: 6/6 compared files agree; 0 not compared; agreeing files hold 44075 entries (44075 headers compared, 0 without a header), 44075 v1 tails compared (9940 chained, 4931 with handler), 0 not analyzed by us (header fields still compared)
+xcheck_security: 20/20 files agree; 16 with a certificate table (16 entries); Windows: 0 embedded, 20 catalog, 0 none
+xcheck_security: 6/6 files agree; 6 with a certificate table (6 entries); Windows: 6 embedded, 0 catalog, 0 none
+```
+Windows reports every System32 copy as catalog-signed, so "embedded ⇒ type-2 entry" was
+tested only on the 6 signed toolchain files. The first xcheck_security run failed on my
+script (PowerShell -Command does not pass extra arguments into $args), not on the parser.
+
+### Not done in T5 / known limits
+- UNWIND_INFO v2 not decoded (owner decision: dumpbin decodes it, but there is no documentation).
+- Unwind codes are slot-counted and validated, not decoded into operations.
+- No string oracle beyond the same-author reference. Non-ASCII strings are not extracted.
+- Overlay "other" ranges are reported, not classified.

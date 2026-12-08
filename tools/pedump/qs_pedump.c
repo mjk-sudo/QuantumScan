@@ -8,6 +8,9 @@
 #include "qs/input.h"
 #include "qs/pe.h"
 #include "qs/pe_tables.h"
+#include "qs/pe_pdata.h"
+#include "qs/pe_security.h"
+#include "qs/strings.h"
 
 /* Section names are hostile bytes: print printable ASCII, escape everything else. */
 static void print_name(const char *n) {
@@ -33,17 +36,89 @@ static int dump_tables(const qs_input *in, const qs_pe *pe) {
     return 0;
 }
 
+static int dump_pdata(const qs_input *in, const qs_pe *pe) {
+    if (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) {
+        printf("pdata=not-parsed (outcome %s)\n", qs_pe_outcome_name(pe->outcome));
+        return 0;
+    }
+    qs_pe_pdata p;
+    qs_rc rc = qs_pe_pdata_parse(qs_input_buf(in), pe, NULL, &p);
+    if (rc != QS_RC_OK) {
+        fprintf(stderr, "qs-pedump: pdata error: %s\n", qs_rc_name(rc));
+        return 2;
+    }
+    qs_pe_pdata_dump(stdout, &p);
+    qs_pe_pdata_free(&p);
+    return 0;
+}
+
+static int dump_security(const qs_input *in, const qs_pe *pe) {
+    if (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) {
+        printf("security=not-parsed (outcome %s)\n", qs_pe_outcome_name(pe->outcome));
+        return 0;
+    }
+    qs_pe_security s;
+    qs_rc rc = qs_pe_security_parse(qs_input_buf(in), pe, 0, &s);
+    if (rc != QS_RC_OK) {
+        fprintf(stderr, "qs-pedump: security error: %s\n", qs_rc_name(rc));
+        return 2;
+    }
+    qs_pe_security_dump(stdout, &s);
+    qs_pe_security_free(&s);
+    return 0;
+}
+
+/* Whole-file strings (no PE parse needed). Text is hostile: escape, cap at 96 chars. */
+static int dump_strings(const qs_input *in) {
+    qs_buf b = qs_input_buf(in);
+    qs_strings s;
+    qs_rc rc = qs_strings_extract(b, NULL, &s);
+    if (rc != QS_RC_OK) {
+        fprintf(stderr, "qs-pedump: strings error: %s\n", qs_rc_name(rc));
+        return 2;
+    }
+    printf("strings n=%u partial=%d\n", s.n, s.partial);
+    for (uint32_t i = 0; i < s.n; i++) {
+        const qs_string_hit *h = &s.v[i];
+        unsigned step = h->kind == QS_STRK_UTF16LE ? 2u : 1u;
+        printf("str off=0x%llX kind=%s n=%u flags=%s%s%s text=\"", (unsigned long long)h->off,
+               h->kind == QS_STRK_UTF16LE ? "U16" : "A", h->nchars, h->flags ? "" : "-",
+               (h->flags & QS_STRF_STARTS_AFTER_NUL) ? "S" : "", (h->flags & QS_STRF_TERMINATED) ? "T" : "");
+        uint32_t shown = h->nchars > 96 ? 96 : h->nchars;
+        for (uint32_t k = 0; k < shown; k++) {
+            unsigned char c = b.ptr[h->off + (uint64_t)k * step];
+            if (c >= 0x20 && c < 0x7F && c != '"' && c != '\\') putchar(c);
+            else printf("\\x%02X", c);
+        }
+        printf("\"%s\n", shown < h->nchars ? "..." : "");
+    }
+    qs_strings_free(&s);
+    return 0;
+}
+
 int wmain(int argc, wchar_t **argv) {
-    int tables = argc == 3 && wcscmp(argv[1], L"--tables") == 0;
-    if (argc != 2 && !tables) {
-        fputs("usage: qs-pedump [--tables] FILE\n", stderr);
+    int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings */
+    if (argc == 3) {
+        if (wcscmp(argv[1], L"--tables") == 0) mode = 1;
+        else if (wcscmp(argv[1], L"--pdata") == 0) mode = 2;
+        else if (wcscmp(argv[1], L"--security") == 0) mode = 3;
+        else if (wcscmp(argv[1], L"--strings") == 0) mode = 4;
+    }
+    if (argc != 2 && mode == 0) {
+        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings] FILE\n", stderr);
         return 64;
     }
+    int tables = mode == 1;
     qs_input in;
     qs_rc rc = qs_input_load_file(argv[argc - 1], 0, &in);
     if (rc != QS_RC_OK) {
         fprintf(stderr, "qs-pedump: load failed: %s (win32 error %lu)\n", qs_rc_name(rc), (unsigned long)in.win32_error);
         return 2;
+    }
+    if (mode == 4) {
+        int r = dump_strings(&in);
+        qs_input_free(&in);
+        return r;
     }
     static qs_pe pe; /* large: keep it off the stack */
     rc = qs_pe_parse(qs_input_buf(&in), &pe);
@@ -52,8 +127,8 @@ int wmain(int argc, wchar_t **argv) {
         fprintf(stderr, "qs-pedump: parse error: %s\n", qs_rc_name(rc));
         return 2;
     }
-    if (tables) {
-        int r = dump_tables(&in, &pe);
+    if (mode >= 1) {
+        int r = tables ? dump_tables(&in, &pe) : mode == 2 ? dump_pdata(&in, &pe) : dump_security(&in, &pe);
         qs_input_free(&in);
         return r;
     }

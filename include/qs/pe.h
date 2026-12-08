@@ -157,6 +157,11 @@ qs_rc qs_pe_rva_span(const qs_pe *pe, uint32_t rva, uint32_t n, uint64_t *file_o
  * (a section whose virtual extent exceeds its backed bytes). QS_RC_RANGE otherwise. */
 qs_rc qs_pe_rva_avail(const qs_pe *pe, uint32_t rva, uint64_t *file_off, uint32_t *avail, int *zero_follows);
 
+/* Reads n bytes of the loaded IMAGE at [rva, rva+n) into out: file-backed bytes are copied,
+ * bytes in a section's zero fill read as 0 (sources.md §1). QS_RC_RANGE if any byte lies in
+ * no header or section, or rva+n exceeds 2^32. file must be the buffer pe was parsed from. */
+qs_rc qs_pe_read_image(const qs_pe *pe, qs_buf file, uint32_t rva, uint32_t n, uint8_t *out);
+
 const char *qs_pe_outcome_name(qs_pe_outcome o);
 const char *qs_pe_reason_name(qs_pe_reason r);
 const char *qs_pe_anomaly_name(uint32_t single_flag);

@@ -55,20 +55,7 @@ static int rd_at(const ctx *c, uint32_t rva, uint64_t delta, uint32_t n, uint64_
     uint64_t a = (uint64_t)rva + delta;
     if (a + n > UINT64_C(0x100000000)) return -1;
     uint8_t b[8] = {0};
-    uint64_t off;
-    if (qs_pe_rva_span(c->pe, (uint32_t)a, n, &off) == QS_RC_OK) {
-        if (qs_rd_bytes(c->f, off, n, b) != QS_RC_OK) return -1;
-    } else {
-        for (uint32_t i = 0; i < n; i++) { /* slow path: crosses into zero fill, or fails */
-            qs_location l;
-            if (qs_pe_rva_to_loc(c->pe, (uint32_t)(a + i), &l) != QS_RC_OK) return -1;
-            if (l.validity & QS_LOC_HAS_FILE_OFFSET) {
-                if (qs_rd_u8(c->f, l.file_offset, &b[i]) != QS_RC_OK) return -1;
-            } else if (!(l.validity & QS_LOC_IN_ZERO_FILL)) {
-                return -1;
-            }
-        }
-    }
+    if (qs_pe_read_image(c->pe, c->f, (uint32_t)a, n, b) != QS_RC_OK) return -1;
     if (loc) (void)qs_pe_rva_to_loc(c->pe, (uint32_t)a, loc);
     uint64_t x = 0;
     for (uint32_t i = n; i-- > 0;) x = (x << 8) | b[i];
@@ -574,7 +561,9 @@ const char *qs_tbl_reason_name(qs_tbl_reason r) {
         "NONE", "DIR_UNMAPPED", "DESC_TRUNCATED", "RVA_OVERFLOW", "BUDGET_EXHAUSTED", "NAME_UNMAPPED",
         "NAME_UNTERMINATED", "NAME_TOO_LONG", "NO_THUNKS", "THUNKS_UNMAPPED", "THUNKS_UNTERMINATED",
         "THUNK_RESERVED_BITS", "HINTNAME_UNMAPPED", "DELAY_VA_FORM", "BOUND_IAT_NO_ILT", "EAT_TRUNCATED",
-        "NAME_PTRS_TRUNCATED", "ORDINAL_INDEX_RANGE",
+        "NAME_PTRS_TRUNCATED", "ORDINAL_INDEX_RANGE", "RANGE_INVERTED", "UNWIND_UNMAPPED", "UNWIND_UNALIGNED",
+        "UNWIND_VERSION", "UNWIND_TRUNCATED", "FLAGS_CONFLICT", "CHAIN_CYCLE", "CHAIN_TOO_DEEP", "CHAIN_UNMAPPED",
+        "CERT_BAD_LENGTH", "CERT_TRUNCATED",
     };
     return ((unsigned)r < QS_TR_COUNT_ && n[r]) ? n[r] : "UNKNOWN";
 }

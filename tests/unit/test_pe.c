@@ -87,7 +87,10 @@ static void manifest_cases(void) {
     while (fgets(line, sizeof line, fh)) {
         lineno++;
         char kind[8], name[64], a[64], b[64], c[64], d[64], e[128];
-        if (line[0] == '#' || line[0] == '\n' || strncmp(line, "tables ", 7) == 0) continue; /* T4: test_pe_tables */
+        if (line[0] == '#' || line[0] == '\n') continue;
+        /* expected-dump lines belong to other tests: T4 test_pe_tables, T5 test_pe_pdata */
+        if (strncmp(line, "tables ", 7) == 0 || strncmp(line, "pdata ", 6) == 0 || strncmp(line, "security ", 9) == 0)
+            continue;
         int n = sscanf_s(line, "%7s %63s %63s %63s %63s %63s %127s", kind, (unsigned)sizeof kind, name,
                          (unsigned)sizeof name, a, (unsigned)sizeof a, b, (unsigned)sizeof b, c,
                          (unsigned)sizeof c, d, (unsigned)sizeof d, e, (unsigned)sizeof e);
