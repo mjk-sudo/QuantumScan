@@ -57,6 +57,9 @@ add_library(qs_core STATIC
   src/core/hash.c
   src/core/input.c
   src/core/strings.c
+  src/core/kernels.c
+  src/core/histogram.asm     # MASM x64: byte histogram (entropy)
+  src/core/textrun.asm       # MASM x64: text-run search (strings)
   src/core/model.c
   src/core/json.c
   src/core/report.c
@@ -109,6 +112,7 @@ add_dependencies(test_pe_pdata qs_testdata_pe)
 target_compile_definitions(test_pe_pdata PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
 qs_add_unit_test(test_strings tests/unit/test_strings.c)
 qs_add_unit_test(test_scan tests/unit/test_scan.c)
+qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_pe_packing tests/unit/test_pe_packing.c)
 add_dependencies(test_pe_packing qs_testdata_pe)
 target_compile_definitions(test_pe_packing PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")

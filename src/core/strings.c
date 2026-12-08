@@ -1,5 +1,6 @@
 /* T5: ANSI / UTF-16LE string extraction. Character classes are a POLICY (see strings.h). */
 #include "qs/strings.h"
+#include "qs/kernels.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -16,8 +17,6 @@ void qs_strings_free(qs_strings *s) {
     free(s->v);
     memset(s, 0, sizeof *s);
 }
-
-static int is_char(uint32_t c) { return c == 0x09 || (c >= 0x20 && c <= 0x7E); }
 
 typedef struct acc {
     qs_strings *s;
@@ -64,26 +63,28 @@ qs_rc qs_strings_extract(qs_buf b, const qs_strings_opts *op, qs_strings *out) {
     const uint8_t *p = b.ptr;
     int stop = 0;
 
+    /* Runs are found by the MASM kernel qs_next_run_asm (textrun.asm); its C twin
+     * qs_next_run_c is the test oracle. Flags and limits are applied here. */
+    qs_run_job job = {p, b.len, 0, 0, 0, 1, 0};
+
     /* ANSI */
-    for (uint64_t i = 0; i < b.len && !stop;) {
-        if (!is_char(p[i])) { i++; continue; }
-        uint64_t j = i;
-        while (j < b.len && is_char(p[j])) j++;
+    while (!stop && qs_next_run_asm(&job)) {
+        uint64_t i = job.lo, j = job.hi;
+        job.pos = j;
         if (j - i >= o.min_chars) {
             uint8_t fl = 0;
             if (j < b.len && p[j] == 0) fl |= QS_STRF_TERMINATED;
             if (i == 0 || p[i - 1] == 0) fl |= QS_STRF_STARTS_AFTER_NUL;
             stop = push(&a, i, j - i, QS_STRK_ANSI, fl);
         }
-        i = j;
     }
     /* UTF-16LE, both parities */
     for (uint64_t par = 0; par < 2 && !stop; par++) {
-        for (uint64_t i = par; i + 1 < b.len && !stop;) {
-            uint32_t u = (uint32_t)p[i] | (uint32_t)p[i + 1] << 8;
-            if (!is_char(u)) { i += 2; continue; }
-            uint64_t j = i;
-            while (j + 1 < b.len && is_char((uint32_t)p[j] | (uint32_t)p[j + 1] << 8)) j += 2;
+        job.pos = par;
+        job.step = 2;
+        while (!stop && qs_next_run_asm(&job)) {
+            uint64_t i = job.lo, j = job.hi;
+            job.pos = j;
             uint64_t n = (j - i) / 2;
             if (n >= o.min_chars) {
                 uint8_t fl = 0;
@@ -92,7 +93,6 @@ qs_rc qs_strings_extract(qs_buf b, const qs_strings_opts *op, qs_strings *out) {
                 if (i == 0 || (i >= 2 && p[i - 2] == 0 && p[i - 1] == 0)) fl |= QS_STRF_STARTS_AFTER_NUL;
                 stop = push(&a, i, n, QS_STRK_UTF16LE, fl);
             }
-            i = j;
         }
     }
     if (a.oom) {

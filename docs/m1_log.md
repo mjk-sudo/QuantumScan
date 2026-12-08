@@ -445,3 +445,25 @@ Mutants on scan_seg.asm: 13. First run: 11 killed, 2 survived (write one past ca
 not stored), because no test put the output buffer against a guard page or read job.total.
 Added kernel_direct; 13/13 then killed (the cap mutant by an access violation).
 No speed numbers are claimed: nothing has been benchmarked.
+## D9a — MASM kernels: byte histogram + text-run search (2026-12-08)
+
+Code: src/core/histogram.asm (`qs_byte_histogram_asm`, used by qs_entropy_milli; the 256
+log2 terms stay in C so results stay bit-identical), src/core/textrun.asm (`qs_next_run_asm`,
+used by qs_strings_extract for ANSI and both UTF-16LE parities; MASM macros FITS_OR_JUMP and
+TEXT_OR_JUMP). C twins in src/core/kernels.c; include/qs/kernels.h. Both are leaf functions
+using only volatile registers (no prologue / unwind data needed).
+
+### Tests (msvc-debug, release, asan: 16/16 each; "ALL PRESETS PASSED")
+```
+    400 histograms (lengths 0..4999, offsets 0..63), 0 disagreements (naive vs C vs MASM)
+    602 guard-page histogram runs, 0 disagreements
+    184706 text-run searches (every start position, both steps), 0 disagreements
+    40896 guard-page text-run searches, 0 disagreements
+    4000 random buffers, 106551 hits, 0 disagreements with the naive reference   (test_strings, now via MASM)
+```
+Histogram output was also placed flush against both guard pages. Regression: max section
+entropy on the 26 real copies is identical to the T7 values (C-only histogram).
+Mutants: 16 (7 histogram, 9 textrun): 14 killed, 2 survived, both equivalent (they cannot change
+any result): `and r10,-8` (the tail loop counts the rest) and `jae`->`ja` on i<len (the
+following len-i<step check exits at i==len). "not_found returns 1" was killed by the ctest
+timeout (an infinite extraction loop), not by an assertion.

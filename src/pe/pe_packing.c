@@ -1,6 +1,7 @@
 /* T7: packing assessment (see pe_packing.h). */
 #include "qs/pe_packing.h"
 #include "pe_layout.h"
+#include "qs/kernels.h"
 
 #include <math.h>
 #include <string.h>
@@ -19,8 +20,8 @@ const char *qs_pack_ind_name(uint32_t i) {
 
 uint32_t qs_entropy_milli(const uint8_t *p, uint64_t n) {
     if (n == 0) return 0;
-    uint64_t cnt[256] = {0};
-    for (uint64_t i = 0; i < n; i++) cnt[p[i]]++;
+    uint64_t cnt[256];
+    qs_byte_histogram_asm(p, n, cnt); /* MASM kernel (histogram.asm); C twin in kernels.c */
     double h = 0.0, dn = (double)n;
     for (int c = 0; c < 256; c++) {
         if (!cnt[c]) continue;
