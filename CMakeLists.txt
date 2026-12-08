@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(QuantumScan VERSION 0.0.1 LANGUAGES C)
+project(QuantumScan VERSION 0.0.1 LANGUAGES C ASM_MASM)
 
 if(NOT MSVC OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
   message(FATAL_ERROR "QuantumScan M1 requires MSVC cl.exe (use scripts\\build.cmd)")
@@ -24,25 +24,29 @@ endif()
 
 # ---- common flags for every QuantumScan target -------------------------------
 add_library(qs_flags INTERFACE)
+# cl.exe options apply to C only; ml64.exe (MASM) gets its own warning level below.
 target_compile_options(qs_flags INTERFACE
-  /W4 /WX        # all warnings are errors
-  /sdl           # extra security checks
-  /utf-8
-  /Zc:preprocessor
-  /Brepro)       # reproducible object files
+  $<$<COMPILE_LANGUAGE:C>:/W4>                 # all warnings ...
+  $<$<COMPILE_LANGUAGE:C>:/WX>                 # ... are errors
+  $<$<COMPILE_LANGUAGE:C>:/sdl>                # extra security checks
+  $<$<COMPILE_LANGUAGE:C>:/utf-8>
+  $<$<COMPILE_LANGUAGE:C>:/Zc:preprocessor>
+  $<$<COMPILE_LANGUAGE:C>:/Brepro>             # reproducible object files
+  $<$<COMPILE_LANGUAGE:ASM_MASM>:/W3>
+  $<$<COMPILE_LANGUAGE:ASM_MASM>:/WX>)
 target_compile_definitions(qs_flags INTERFACE
   WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
 target_link_options(qs_flags INTERFACE
   /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /INCREMENTAL:NO /Brepro)
 if(QS_ASAN OR QS_FUZZ)
-  target_compile_options(qs_flags INTERFACE /fsanitize=address /Zi)
+  target_compile_options(qs_flags INTERFACE $<$<COMPILE_LANGUAGE:C>:/fsanitize=address> $<$<COMPILE_LANGUAGE:C>:/Zi>)
   target_link_options(qs_flags INTERFACE /DEBUG)
 else()
-  target_compile_options(qs_flags INTERFACE /guard:cf)
+  target_compile_options(qs_flags INTERFACE $<$<COMPILE_LANGUAGE:C>:/guard:cf>)
   target_link_options(qs_flags INTERFACE /GUARD:CF)
 endif()
 if(QS_FUZZ)
-  target_compile_options(qs_flags INTERFACE /fsanitize=fuzzer)
+  target_compile_options(qs_flags INTERFACE $<$<COMPILE_LANGUAGE:C>:/fsanitize=fuzzer>)
 endif()
 
 # ---- core library -----------------------------------------------------------
@@ -61,7 +65,9 @@ add_library(qs_core STATIC
   src/pe/pe_pdata.c
   src/pe/pe_security.c
   src/pe/pe_packing.c
-  src/pe/pe_dump.c)
+  src/pe/pe_dump.c
+  src/scan/scan.c
+  src/scan/scan_seg.asm)    # MASM x64 kernel (product path); scan.c holds its C twin
 target_include_directories(qs_core PUBLIC include PRIVATE src)
 target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 
@@ -102,6 +108,7 @@ qs_add_unit_test(test_pe_pdata tests/unit/test_pe_pdata.c)
 add_dependencies(test_pe_pdata qs_testdata_pe)
 target_compile_definitions(test_pe_pdata PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
 qs_add_unit_test(test_strings tests/unit/test_strings.c)
+qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_pe_packing tests/unit/test_pe_packing.c)
 add_dependencies(test_pe_packing qs_testdata_pe)
 target_compile_definitions(test_pe_packing PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")

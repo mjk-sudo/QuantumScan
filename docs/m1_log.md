@@ -416,3 +416,32 @@ warning). After the boundary cases and a rewritten mutant: 16/16 killed by test 
 5904-7100 milli-bits. Single indicators seen: ntdll FEW_IMPORTS; schannel, c2.dll
 TLS_CALLBACKS. No claim about detection rate is possible until the T12 corpus has packed
 samples.
+## T8 — Scanner, MASM x64 kernel + C twin (2026-12-08)
+
+Per D9 the kernel is MASM now, not M2. Code: include/qs/scan.h, src/scan/scan.c (driver +
+C twin `qs_scan_seg_c`), src/scan/scan_seg.asm (`qs_scan_seg_asm`, one job-struct argument,
+MASM STRUCTs mirror the C layouts; scan.c static_asserts every offset). AUTO selects
+scalar-masm; SSE4.2/AVX2 return QS_ERR_UNSUPPORTED (CPUID bits still TODO-VERIFY, §6.1).
+The driver owns cursor, output capacity, budget (bytes examined) and status precedence;
+segments are all-or-nothing, so the cursor is identical whichever kernel runs. Budget 0 is
+BAD_ARG (every non-error return must advance a segment). CMake: LANGUAGES C ASM_MASM; cl
+flags are scoped to C, ml64 gets /W3 /WX.
+
+### Tests (msvc-debug, release, asan: 15/15 each; scripts\ci.cmd "ALL PRESETS PASSED")
+```
+    18 direct kernel runs with output against a guard page
+    300 random inputs, 936046 matches, 0 disagreements (naive vs C vs MASM)
+    12474 out_cap values swept (per-segment matches 2051/2027/2108/49)
+    200 resumed scans, 585 calls, 0 differ from single-call output
+    2100 guard-page runs (both edges, both kernels), 0 mismatches
+```
+Plus hand cases (overlaps, straddling a segment boundary, a pattern running past the end,
+a match in the last byte, (offset, id) order), API/db validation, cursor misuse (changed
+len / db identity / db size / corrupted pos => STATE_MISMATCH; switching kernels between
+calls), exact fill (last segment fills out_cap or uses the budget exactly => DONE).
+ASan does not instrument MASM, so the guard-page runs are what cover the kernel's reads
+and writes.
+Mutants on scan_seg.asm: 13. First run: 11 killed, 2 survived (write one past cap; job.total
+not stored), because no test put the output buffer against a guard page or read job.total.
+Added kernel_direct; 13/13 then killed (the cap mutant by an access violation).
+No speed numbers are claimed: nothing has been benchmarked.
