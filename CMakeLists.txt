@@ -60,6 +60,7 @@ add_library(qs_core STATIC
   src/pe/pe_tables.c
   src/pe/pe_pdata.c
   src/pe/pe_security.c
+  src/pe/pe_packing.c
   src/pe/pe_dump.c)
 target_include_directories(qs_core PUBLIC include PRIVATE src)
 target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
@@ -101,6 +102,9 @@ qs_add_unit_test(test_pe_pdata tests/unit/test_pe_pdata.c)
 add_dependencies(test_pe_pdata qs_testdata_pe)
 target_compile_definitions(test_pe_pdata PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
 qs_add_unit_test(test_strings tests/unit/test_strings.c)
+qs_add_unit_test(test_pe_packing tests/unit/test_pe_packing.c)
+add_dependencies(test_pe_packing qs_testdata_pe)
+target_compile_definitions(test_pe_packing PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
 
 # T6: model + report; sample reports are validated against the JSON schema by Python jsonschema.
 set(QS_TEST_OUT_DIR "${CMAKE_BINARY_DIR}/test_out")

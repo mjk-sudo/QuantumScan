@@ -10,6 +10,7 @@
 #include "qs/pe_tables.h"
 #include "qs/pe_pdata.h"
 #include "qs/pe_security.h"
+#include "qs/pe_packing.h"
 #include "qs/strings.h"
 
 /* Section names are hostile bytes: print printable ASCII, escape everything else. */
@@ -68,6 +69,30 @@ static int dump_security(const qs_input *in, const qs_pe *pe) {
     return 0;
 }
 
+static int dump_packing(const qs_input *in, const qs_pe *pe) {
+    if (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) {
+        printf("packing=not-assessed (outcome %s)\n", qs_pe_outcome_name(pe->outcome));
+        return 0;
+    }
+    qs_pe_tables t;
+    if (qs_pe_tables_parse(qs_input_buf(in), pe, NULL, &t) != QS_RC_OK) return 2;
+    uint32_t imports = t.num_entries;
+    qs_pe_tables_free(&t);
+    qs_pe_packing p;
+    if (qs_pe_packing_assess(qs_input_buf(in), pe, imports, 0, &p) != QS_RC_OK) return 2;
+    printf("packing outcome=%s indicators=%u imports=%u tls_callbacks=%u\n", qs_pack_outcome_name(p.outcome),
+           p.n_indicators, imports, p.tls_callbacks);
+    for (uint32_t i = 0; i < p.n_hits; i++)
+        printf("hit %s section=%d value=0x%X\n", qs_pack_ind_name(p.hits[i].ind),
+               p.hits[i].section == 0xFFFF ? -1 : (int)p.hits[i].section, p.hits[i].value);
+    for (uint32_t i = 0; i < pe->num_sections; i++) {
+        printf("entropy section=%u milli=%u name=", i, p.entropy_milli[i]);
+        print_name(pe->sections[i].name);
+        putchar('\n');
+    }
+    return 0;
+}
+
 /* Whole-file strings (no PE parse needed). Text is hostile: escape, cap at 96 chars. */
 static int dump_strings(const qs_input *in) {
     qs_buf b = qs_input_buf(in);
@@ -97,15 +122,16 @@ static int dump_strings(const qs_input *in) {
 }
 
 int wmain(int argc, wchar_t **argv) {
-    int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings */
+    int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings, 5 packing */
     if (argc == 3) {
         if (wcscmp(argv[1], L"--tables") == 0) mode = 1;
         else if (wcscmp(argv[1], L"--pdata") == 0) mode = 2;
         else if (wcscmp(argv[1], L"--security") == 0) mode = 3;
         else if (wcscmp(argv[1], L"--strings") == 0) mode = 4;
+        else if (wcscmp(argv[1], L"--packing") == 0) mode = 5;
     }
     if (argc != 2 && mode == 0) {
-        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings] FILE\n", stderr);
+        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing] FILE\n", stderr);
         return 64;
     }
     int tables = mode == 1;
@@ -128,7 +154,7 @@ int wmain(int argc, wchar_t **argv) {
         return 2;
     }
     if (mode >= 1) {
-        int r = tables ? dump_tables(&in, &pe) : mode == 2 ? dump_pdata(&in, &pe) : dump_security(&in, &pe);
+        int r = tables ? dump_tables(&in, &pe) : mode == 2 ? dump_pdata(&in, &pe) : mode == 3 ? dump_security(&in, &pe) : dump_packing(&in, &pe);
         qs_input_free(&in);
         return r;
     }

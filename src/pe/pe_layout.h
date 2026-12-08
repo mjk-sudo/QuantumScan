@@ -40,6 +40,9 @@
 #define QS_LC64_CHPE_METADATA_POINTER 200u
 
 #define QS_SCN_MEM_EXECUTE 0x20000000u
+#define QS_SCN_MEM_WRITE 0x80000000u
+#define QS_TLS64_ADDRESS_OF_CALLBACKS 24u /* sources.md section 5: VA of a NUL-terminated array */
+#define QS_TLS64_SIZE 40u
 
 /* docs/sources.md §2 */
 #define QS_IMPDESC_SIZE 20u

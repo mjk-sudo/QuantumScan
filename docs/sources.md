@@ -165,13 +165,14 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | .pdata ranges | Begin >= End is MALFORMED(RANGE_INVERTED) for the entry; Begin outside an executable section is flagged NOT_EXEC (not rejected) |
 | Certificate table | Unknown wRevision / wCertificateType are flagged, not rejected. A table outside the overlay (NOT_IN_OVERLAY), unaligned, or past EOF is flagged. Last-entry padding beyond Size is flagged PAD_PAST_SIZE. SHA-256 is taken over bCertificate only. Context is always CODE_SIGNING: certificate contents never count as product crypto |
 | Overlay composition | Overlay bytes are split into certificate-table bytes and up to two other ranges (before / after the table). "Other" bytes are data we have not classified, never "nothing there" |
+| Packing indicators | Structural heuristics, not facts: HIGH_ENTROPY_EXEC (executable section with >= 512 raw bytes and Shannon entropy >= 7200 milli-bits/byte), WX_SECTION, EP_NOT_FIRST_EXEC, EP_IN_WRITABLE, EP_OUTSIDE_SECTIONS, FEW_IMPORTS (<= 4 imported functions), TLS_CALLBACKS (any; walk capped at 64), EXEC_NO_RAW. All thresholds are TODO-VERIFY (to be tuned on the T12 corpus with n and Wilson intervals). Outcome: PACKER_SIGNATURE (DB-supplied, cited) => CONFIRMED; else an executable section with no backed bytes => OPAQUE; else >= 2 distinct indicator kinds => SUSPECTED; else NOT_INDICATED. No packer names are built in, so CONFIRMED is impossible until the DB carries cited signatures. NOT_INDICATED is not "not packed" |
 | Strings | ANSI: bytes 0x09, 0x20-0x7E. UTF-16LE: units 0x0009, 0x0020-0x007E at both byte parities. Maximal runs of >= min_chars (default 4). TERMINATED = next char position is 0; STARTS_AFTER_NUL = preceded by a 0 byte / whole 0 unit, or at offset 0 (odd-parity offset 1 does not count). Whole-string matches need both. Non-ASCII text is not extracted in M1 (coverage limit) |
 
 ## 10. Still open (not needed until later tasks)
 
 | Item | Needed by | Plan |
 |---|---|---|
-| Packer indicators: a documented source per indicator (e.g. UPX section names from UPX source) | T7 | Verify at T7 start; uncited indicators are not used |
+| Packer names / signatures (e.g. UPX section names from UPX source) | T9 DB | T7 ships no built-in names; structural indicators are stated policy (§9). Name signatures enter only via the signed DB, each with a citation |
 | CPUID / XGETBV bit positions (Intel SDM Vol. 2A, Vol. 1 ch. 13) | M2 | Verify at M2 start |
 | CycloneDX target version and schema | M2 | Verify at M2 start |
 | Hybrid-image field semantics plus a real ARM64X/ARM64EC test image | T3 | Needs your approval (VS ARM64EC build tools, or a sourced binary) |

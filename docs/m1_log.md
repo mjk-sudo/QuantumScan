@@ -392,3 +392,27 @@ report; exit-class matrix; budget truncation => exit class 2.
 First run failed one test: the JSON writer accepted `]` closing an object. Fixed by
 tracking which bracket is open at each level. Negative check: the validator rejects a
 report with text on KEY_MATERIAL and one with an invented outcome value (0/2 valid).
+## T7 — Packing / obfuscation assessment (2026-12-08)
+
+Code: include/qs/pe_packing.h, src/pe/pe_packing.c; `qs-pedump --packing`. Indicators and
+thresholds are stated policy (sources.md §9, TODO-VERIFY), not facts. No packer names are
+built in: CONFIRMED needs a cited DB signature (T9), so no file can be CONFIRMED yet.
+
+### Tests (msvc-debug, release, asan: 14/14 each; scripts\ci.cmd "ALL PRESETS PASSED")
+```
+    14 packing cases compared
+    18944 mutated files, 18771 VALID/VALID_EMPTY, 0 invariant failures
+```
+Expected values are hand-written in tools/make_test_pe.py; the section-0 entropy is computed
+there with math.log2, independently of the C code. Boundary cases: entropy exactly 7200
+(62 byte values x5 + 101 x2), 496 backed bytes, exactly 4 imports, EP at section end,
+VirtualSize 0.
+Mutants: 16 on pe_packing.c. The first run left 5 survivors (entropy threshold, minimum
+size, few-imports bound, section end, VirtualSize 0) and one invalid kill (unused variable
+warning). After the boundary cases and a rewritten mutant: 16/16 killed by test failures.
+
+### Real files (consistency only, not accuracy: n=26, no packed samples)
+20 System32 copies + 6 signed toolchain copies: 26/26 NOT_INDICATED. Max section entropy
+5904-7100 milli-bits. Single indicators seen: ntdll FEW_IMPORTS; schannel, c2.dll
+TLS_CALLBACKS. No claim about detection rate is possible until the T12 corpus has packed
+samples.

@@ -341,3 +341,4 @@ M4+ (P3) — not started.
 | D6 | Goal: a working end-to-end product (`quantumscan FILE` reports quantum-vulnerable crypto with evidence). "Real time" = works end-to-end now; not file watching or live-process scanning | 2026-12-08 |
 | D7 | Continue through the rest of M1 (T6-T12) without stopping between tasks; each task still committed and logged separately; still ask before any install or download | 2026-12-08 |
 | D8 | UNWIND_INFO version 2: decode the layout as observed from dumpbin's behaviour, labelled tool-derived (not documented) in reports and sources.md | 2026-12-08 |
+| D9 | Course requirement (COAL): assembly is compulsory. Core routines move to MASM x64 now, not M2/M3: byte scanner, entropy histogram, string extraction, then the DER walker. Each keeps a C twin as test oracle and C stays for PE parsing, model and report. Due within 2 weeks with a viva: assembly must be readable and commented; a working demo takes priority over breadth | 2026-12-08 |

@@ -13,9 +13,11 @@ Manifest lines (whitespace separated, '#' comments):
   tables <name>     (T4: <name>.tables holds the expected qs_pe_tables_dump output)
   pdata <name>      (T5: <name>.pdata, expected qs_pe_pdata_dump output)
   security <name>   (T5: <name>.security, expected qs_pe_security_dump output)
+  pack <name> <imports> <sigs> <OUTCOME> <INDICATORS|-> <tls_callbacks> <entropy0_milli>   (T7)
 FLAGS: FILE RVA HDR SEC ZERO OVL GAP AMB joined by '|'.
 """
 import hashlib
+import math
 import os
 import struct
 import sys
@@ -811,6 +813,68 @@ def main(out):
     # Size (328) readable at .rdata+0x1F8, but CHPEMetadataPointer would lie past the section
     case("hybrid_lc_cut", lc_pe(328, 0x140003000, lc_at=0x1F8), "VALID", "NONE",
          "HYBRID_CHECK_INCONCLUSIVE", "800")
+
+    # --- T7 packing (pe_packing.h). Line: pack NAME IMPORTS SIGS OUTCOME INDICATORS TLS ENTROPY0
+    # INDICATORS: distinct names sorted, '|'-joined (hand-written). ENTROPY0 = entropy of
+    # section 0's file bytes in milli-bits, computed here with math.log2 (independent of C).
+    def ent(data):
+        if not data:
+            return 0
+        n = len(data)
+        h = -sum(c / n * math.log2(c / n) for c in (data.count(bytes([v])) for v in range(256)) if c)
+        return int(h * 1000 + 0.5)
+
+    WX = TEXT | 0x80000000
+    low = bytes(b"\x90\x90\xC3\x00" * 0x80)                      # 0x200 bytes, entropy 1.5 bits
+    rnd = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(16))  # 0x200 high-entropy bytes
+
+    def pack(name, data, imports, sigs, outcome, inds, tls, sec0):
+        cases.append((name, bytes(data)))
+        lines.append(f"pack {name} {imports} {sigs} {outcome} {inds} {tls} {ent(sec0)}")
+
+    pk_plain = build([sec(".text", 0x1000, 0x200, 0x400, 0x200, TEXT, low)])
+    pack("pk_plain", pk_plain, 0, 0, "NOT_INDICATED", "FEW_IMPORTS", 0, low)
+    pack("pk_sig", pk_plain, 0, 1, "CONFIRMED", "FEW_IMPORTS|PACKER_SIGNATURE", 0, low)
+    pack("pk_entropy_only", build([sec(".text", 0x1000, 0x200, 0x400, 0x200, TEXT, rnd)]), 10, 0,
+         "NOT_INDICATED", "HIGH_ENTROPY_EXEC", 0, rnd)
+    wx = build([sec(".text", 0x1000, 0x200, 0x400, 0x200, TEXT, low), sec(".data", 0x2000, 0x200, 0x600, 0x200, DATA, low),
+                sec(".pk", 0x3000, 0x200, 0x800, 0x200, WX, low)])
+    pack("pk_wx_ep_last", patch(wx, 0xA8, "<I", 0x3010), 2, 0, "SUSPECTED",
+         "EP_IN_WRITABLE|EP_NOT_FIRST_EXEC|FEW_IMPORTS|WX_SECTION", 0, low)
+    upx = build([sec(".s0", 0x1000, 0x2000, 0, 0, WX), sec(".s1", 0x3000, 0x200, 0x400, 0x200, WX, rnd)])
+    pack("pk_upx_like", patch(upx, 0xA8, "<I", 0x3020), 3, 0, "SUSPECTED",
+         "EP_IN_WRITABLE|EP_NOT_FIRST_EXEC|EXEC_NO_RAW|FEW_IMPORTS|HIGH_ENTROPY_EXEC|WX_SECTION", 0, b"")
+    pack("pk_opaque", build([sec(".s0", 0x1000, 0x2000, 0, 0, TEXT)]), 10, 0, "OPAQUE", "EXEC_NO_RAW", 0, b"")
+    pack("pk_ep_outside", patch(pk_plain, 0xA8, "<I", 0x9000), 10, 0, "NOT_INDICATED", "EP_OUTSIDE_SECTIONS", 0, low)
+    # TLS directory at .rdata+0; AddressOfCallBacks (offset 24, a VA) -> .rdata+0x100 holding
+    # two callbacks and a 0 terminator. ImageBase is 0x140000000 (build()).
+    rd = bytearray(0x200)
+    struct.pack_into("<Q", rd, 24, 0x140000000 + 0x2100)
+    struct.pack_into("<QQQ", rd, 0x100, 0x140001000, 0x140001010, 0)
+    tls_pe = build([sec(".text", 0x1000, 0x200, 0x400, 0x200, TEXT, low),
+                    sec(".rdata", 0x2000, 0x200, 0x600, 0x200, RDATA, bytes(rd))], dirs={9: (0x2000, 40)})
+    pack("pk_tls", tls_pe, 10, 0, "NOT_INDICATED", "TLS_CALLBACKS", 2, low)
+    # callback array runs off the end of .rdata without a terminator: count stops, no guess
+    rd2 = bytearray(0x200)
+    struct.pack_into("<Q", rd2, 24, 0x140000000 + 0x21F8)
+    struct.pack_into("<Q", rd2, 0x1F8, 0x140001000)
+    tls_cut = build([sec(".text", 0x1000, 0x200, 0x400, 0x200, TEXT, low),
+                     sec(".rdata", 0x2000, 0x200, 0x600, 0x200, RDATA, bytes(rd2))], dirs={9: (0x2000, 40)})
+    pack("pk_tls_cut", tls_cut, 10, 0, "NOT_INDICATED", "TLS_CALLBACKS", 1, low)
+    # Boundaries. edge: 62 values x5 + 101 values x2 = 512 bytes, entropy exactly 7200 milli
+    # (found by search, checked by ent() below) -> threshold is inclusive.
+    edge = bytes(v for v in range(62) for _ in range(5)) + bytes(v for v in range(62, 163) for _ in range(2))
+    assert len(edge) == 0x200 and ent(edge) == 7200
+    pack("pk_entropy_edge", build([sec(".text", 0x1000, 0x200, 0x400, 0x200, TEXT, edge)]), 10, 0,
+         "NOT_INDICATED", "HIGH_ENTROPY_EXEC", 0, edge)
+    short = rnd[:0x1F0]  # high entropy but fewer than 512 backed bytes -> not assessed
+    pack("pk_entropy_short", build([sec(".text", 0x1000, 0x200, 0x400, 0x1F0, TEXT, short)]), 0, 0,
+         "NOT_INDICATED", "FEW_IMPORTS", 0, short)
+    pack("pk_imports4", pk_plain, 4, 0, "NOT_INDICATED", "FEW_IMPORTS", 0, low)
+    pack("pk_ep_at_end", patch(pk_plain, 0xA8, "<I", 0x1200), 10, 0, "NOT_INDICATED", "EP_OUTSIDE_SECTIONS", 0, low)
+    # VirtualSize 0: extent falls back to SizeOfRawData, so EP 0x11F0 is inside .text
+    v0 = build([sec(".text", 0x1000, 0, 0x400, 0x200, TEXT, low)])
+    pack("pk_vsize0", patch(v0, 0xA8, "<I", 0x11F0), 0, 0, "NOT_INDICATED", "FEW_IMPORTS", 0, low)
 
     ntables = 0
     for name, data, exp in table_cases():
