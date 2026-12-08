@@ -467,3 +467,36 @@ Mutants: 16 (7 histogram, 9 textrun): 14 killed, 2 survived, both equivalent (th
 any result): `and r10,-8` (the tail loop counts the rest) and `jae`->`ja` on i<len (the
 following len-i<step check exits at i==len). "not_found returns 1" was killed by the ctest
 timeout (an infinite extraction loop), not by an assertion.
+## T9 — Signed DB format, loader, qsdb-tool (2026-12-08)
+
+Code: include/qs/ecdsa.h + src/core/ecdsa.c (CNG ECDSA P-384/SHA-384: generate, sign, verify),
+include/qs/sigdb.h + src/core/sigdb.c (container, loader in SPEC §7 order, builder, OID DER
+encoder), tools/qsdb/qsdb_tool.c, db/m1_db.tsv (26 cited entries). Loading is reentrant
+(qsort_s with context, no globals). Decision D10: TSV manifest, all-signatures-must-verify.
+
+### Encoding experiment (closes the sources.md §8 TODO-VERIFY)
+```
+    CNG ECDSA P-384 signature length: 96 bytes (2 x cbKey = 96)
+    raw r||s verifies; 768 single-bit flips all rejected; DER-encoded (102 bytes) rejected
+```
+
+### Tests (msvc-debug, release, asan: 17/17 each; "ALL PRESETS PASSED")
+```
+    298-byte DB: 298 truncations, 0 loaded; 2384 bit flips, 0 loaded
+    flip outcomes: TRUNCATED=29 BAD_MAGIC=64 BAD_FORMAT=64 BAD_LAYOUT=127 TOO_LARGE=40 SIG_MISSING=1 SIG_UNKNOWN_ALG=16 SIG_UNKNOWN_SIGNER=103 SIG_INVALID=1940
+    15 record-level refusals checked
+```
+Also: wrong key, unknown signer, no trusted keys, expiry boundary (now == expiry refused,
+expiry-1 accepted), rollback boundary, trailing byte, oversize payload_len, format 2,
+created >= expiry, zero signatures, oversize signature, correctly signed DB with a wrong
+payload hash, multi-signature (2 valid OK; valid + unknown alg, valid + invalid, 5 sigs:
+refused). OID encoder: matches RFC 8017 App. C's printed pkcs-1 DER prefix, the X.690 2.999
+example, and rejects 11 malformed strings.
+
+### Real run (dev key in %LOCALAPPDATA%\QuantumScan\keys, outside the repo)
+keygen 152-byte .key / 104-byte .pub (second keygen refuses to overwrite); build 26 entries,
+2772 bytes; sign 2895 bytes; verify OK (sha256 a15d1e3a…f948, dev-key specific); inspect lists
+all 26 with citations. Refusals, each exit 3: one flipped byte SIG_INVALID, --now 2100-01-01
+EXPIRED, --last-seen 2 ROLLBACK, wrong signer SIG_UNKNOWN_SIGNER. pubkey-header refuses a
+private key blob. CNG strings re-read from the local SDK bcrypt.h (line numbers in the
+citations). OID DER encodings: 15/15 identical to .NET CryptoConfig.EncodeOID (independent).

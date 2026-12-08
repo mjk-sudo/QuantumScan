@@ -1,7 +1,7 @@
 # QuantumScan — project rules
 
 Static scanner for quantum-vulnerable public-key crypto in Windows x64 PE files.
-Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 (T0-T8 done; T8 scanner kernel is MASM x64, D9)**.
+Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 (T0-T9 done; MASM kernels: scanner, histogram, text runs; D9/D10)**.
 
 ## Hard rules
 - Never claim more than the evidence proves; scope every claim to its evidence class.

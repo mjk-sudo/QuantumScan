@@ -58,6 +58,8 @@ add_library(qs_core STATIC
   src/core/input.c
   src/core/strings.c
   src/core/kernels.c
+  src/core/ecdsa.c
+  src/core/sigdb.c
   src/core/histogram.asm     # MASM x64: byte histogram (entropy)
   src/core/textrun.asm       # MASM x64: text-run search (strings)
   src/core/model.c
@@ -113,6 +115,7 @@ target_compile_definitions(test_pe_pdata PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_T
 qs_add_unit_test(test_strings tests/unit/test_strings.c)
 qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
+qs_add_unit_test(test_sigdb tests/unit/test_sigdb.c)
 qs_add_unit_test(test_pe_packing tests/unit/test_pe_packing.c)
 add_dependencies(test_pe_packing qs_testdata_pe)
 target_compile_definitions(test_pe_packing PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
@@ -129,6 +132,10 @@ add_test(NAME test_report_schema
 set_tests_properties(test_report_schema PROPERTIES FIXTURES_REQUIRED qs_reports)
 
 # Developer tool: what the PE parser saw (cross-checked against dumpbin by tools/xcheck_dumpbin.py).
+# T9: signature DB tool (keygen / build / sign / verify / inspect / pubkey-header).
+add_executable(qsdb-tool tools/qsdb/qsdb_tool.c)
+target_link_libraries(qsdb-tool PRIVATE qs_core shell32 ole32)
+
 add_executable(qs-pedump tools/pedump/qs_pedump.c)
 target_link_libraries(qs-pedump PRIVATE qs_core)
 

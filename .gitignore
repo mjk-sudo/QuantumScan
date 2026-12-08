@@ -1,4 +1,4 @@
-﻿# build outputs
+# build outputs
 build/
 out/
 *.obj
@@ -15,6 +15,10 @@ corpus/samples/
 *.key
 *.pem
 keys/private/
+*-DEV-ONLY*
+# signed / unsigned DB images are build outputs (dev-key specific); the manifest db/*.tsv is the source
+*.qsdb
+*.unsigned
 # python
 .venv/
 __pycache__/
