@@ -21,8 +21,9 @@ details are in `docs/m1_log.md`.
 | SPEC.md, PROJECT_RULES.md, sources.md, m1_log.md updated | **Met** | Updated in this commit |
 | Milestone report | **Met** | This file |
 
+Decided after the exit check: every DB signature must verify (SPEC D12).
+
 Still open with the owner, not blocking M1:
-- **Multi-signature DB policy:** implemented as all-must-verify, not yet confirmed (D10).
 - **Fuzz duration:** whether 30 min per fuzz harness is enough.
 
 ## 2. What was built

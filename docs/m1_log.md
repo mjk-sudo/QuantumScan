@@ -651,3 +651,6 @@ imports (qs-pedump --tables): release qs-worker none of CreateProcess*/LoadLibra
 Fuzz campaign logs (1801 s each, 0 crashes) committed in docs/fuzz/m1_campaign/.
 All exit criteria met. Open with the owner: multi-signature policy (D10), whether 30 min of
 fuzzing per harness is enough.
+
+Decision (2026-12-09, owner: "Yes, all must verify"): multi-signature policy confirmed as
+all-must-verify (SPEC D12). Already implemented in T9; test_sigdb multi_sig covers it (7/7 pass).

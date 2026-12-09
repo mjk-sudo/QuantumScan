@@ -171,7 +171,7 @@ Tests:
 Tests: good DB loads; each failure refuses: bad magic, truncated at every byte,
 flipped bit anywhere (signature fails), wrong key, expired, rollback, duplicate
 pattern, oversize lengths, unknown sig_alg, multi-signature with one unknown
-alg (policy: all required signatures must verify — to be confirmed).
+alg (policy: all required signatures must verify — confirmed, SPEC D12).
 
 ## T10 — Fuzz harnesses
 
