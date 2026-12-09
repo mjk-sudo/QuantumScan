@@ -1,0 +1,287 @@
+/* T11 analysis pipeline. See analyze.h for the classification rules. */
+#include "qs/analyze.h"
+#include "qs/pe_packing.h"
+#include "qs/pe_pdata.h"
+#include "qs/pe_security.h"
+#include "qs/pe_tables.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void qs_analysis_free(qs_analysis *a) {
+    if (a == NULL) return;
+    qs_model_free(&a->m);
+    memset(a, 0, sizeof *a);
+}
+
+/* table status -> coverage record for one stage */
+static qs_rc cov_table(qs_model *m, qs_stage stage, const qs_tbl_info *t) {
+    switch (t->status) {
+    case QS_TBL_ABSENT: return qs_model_add_coverage(m, stage, QS_COV_ANALYZED, QS_CR_ABSENT, 0, 0, NULL);
+    case QS_TBL_ANALYZED: return qs_model_add_coverage(m, stage, QS_COV_ANALYZED, QS_CR_NONE, 0, 0, NULL);
+    case QS_TBL_PARTIAL: return qs_model_add_coverage(m, stage, QS_COV_PARTIAL, QS_CR_BUDGET_EXHAUSTED, 0, 0, NULL);
+    case QS_TBL_MALFORMED: return qs_model_add_coverage(m, stage, QS_COV_PARTIAL, QS_CR_MALFORMED, 0, 0, NULL);
+    default: return qs_model_add_coverage(m, stage, QS_COV_UNSUPPORTED, QS_CR_NOT_IMPLEMENTED, 0, 0, NULL);
+    }
+}
+
+static const qs_db_entry *entry_by_id(const qs_sigdb *db, uint32_t id) {
+    uint32_t lo = 0, hi = db->n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (db->entries[mid].id < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < db->n && db->entries[lo].id == id ? &db->entries[lo] : NULL;
+}
+
+/* Whole-string rule: the unit before (if any) and the unit after must be all zero bytes. */
+static int is_whole(qs_buf f, uint64_t off, uint32_t len, uint32_t unit) {
+    if (off != 0) {
+        if (off < unit) return 0;
+        for (uint32_t i = 0; i < unit; i++)
+            if (f.ptr[off - unit + i]) return 0;
+    }
+    uint64_t end = off + len;
+    if (end > f.len || f.len - end < unit) return 0;
+    for (uint32_t i = 0; i < unit; i++)
+        if (f.ptr[end + i]) return 0;
+    return 1;
+}
+
+static void label(const qs_db_entry *e, char *out, size_t cap) {
+    size_t n = 0;
+    if (e->kind == QS_PK_ANSI || e->kind == QS_PK_UTF16LE) {
+        uint32_t step = e->kind == QS_PK_UTF16LE ? 2 : 1;
+        for (uint32_t j = 0; j < e->pattern_len && n + 1 < cap; j += step) out[n++] = (char)e->pattern[j];
+        out[n] = 0;
+    } else {
+        int w = snprintf(out, cap, "DER");
+        n = w > 0 ? (size_t)w : 0;
+        for (uint32_t j = 0; j < e->pattern_len && n + 4 < cap; j++) {
+            w = snprintf(out + n, cap - n, " %02X", e->pattern[j]);
+            if (w <= 0) break;
+            n += (size_t)w;
+        }
+    }
+}
+
+typedef struct group {
+    uint32_t *ev; /* discovery indexes */
+    uint32_t n, cap;
+    uint8_t strength;
+} group;
+
+static int group_add(group *g, uint32_t idx, uint8_t strength) {
+    if (g->n == g->cap) {
+        uint32_t nc = g->cap ? g->cap * 2 : 16;
+        uint32_t *q = (uint32_t *)realloc(g->ev, nc * sizeof *q);
+        if (q == NULL) return -1;
+        g->ev = q;
+        g->cap = nc;
+    }
+    g->ev[g->n++] = idx;
+    if (strength > g->strength) g->strength = strength;
+    return 0;
+}
+
+static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
+                               const qs_pe_security *sec, const qs_pe_packing *pk) {
+    qs_model *m = &a->m;
+    group api[QS_ALG_COUNT_], impl_g[QS_ALG_COUNT_];
+    memset(api, 0, sizeof api);
+    memset(impl_g, 0, sizeof impl_g);
+    qs_rc rc = QS_RC_OK;
+    enum { CHUNK = 4096 };
+    qs_match *out = (qs_match *)malloc(CHUNK * sizeof *out);
+    if (out == NULL) return QS_RC_NO_MEMORY;
+    qs_cursor cur;
+    qs_cursor_init(&cur, f.len, &db->scan);
+    int budget_hit = 0;
+    qs_status st;
+    do {
+        uint32_t cnt = 0, req = 0;
+        st = qs_scan(impl, f.ptr, f.len, &db->scan, &cur, out, CHUNK, &cnt, UINT64_MAX, &req);
+        if (st == QS_ERR_OUT_CAP) { budget_hit = 1; break; } /* > 4096 matches in one segment */
+        if (st != QS_DONE && st != QS_OUTPUT_FULL && st != QS_BUDGET_EXHAUSTED) { rc = QS_RC_BAD_ARG; break; }
+        for (uint32_t i = 0; i < cnt && rc == QS_RC_OK; i++) {
+            const qs_db_entry *e = entry_by_id(db, out[i].id);
+            if (e == NULL) { rc = QS_RC_BAD_ARG; break; }
+            int str = e->kind == QS_PK_ANSI || e->kind == QS_PK_UTF16LE;
+            if ((e->flags & QS_PATF_WHOLE_STRING) &&
+                !is_whole(f, out[i].offset, out[i].len, e->kind == QS_PK_UTF16LE ? 2u : 1u)) {
+                a->n_whole_rejected++;
+                continue;
+            }
+            if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }
+            qs_evidence ev;
+            memset(&ev, 0, sizeof ev);
+            if (qs_pe_off_to_loc(&a->pe, out[i].offset, &ev.loc) != QS_RC_OK) {
+                ev.loc.file_offset = out[i].offset;
+                ev.loc.validity = QS_LOC_HAS_FILE_OFFSET;
+                ev.loc.section_id = QS_SECTION_NONE;
+            }
+            ev.kind = (uint16_t)(e->kind == QS_PK_ANSI ? QS_EV_STRING_ANSI
+                                 : e->kind == QS_PK_UTF16LE ? QS_EV_STRING_UTF16 : QS_EV_BYTE_PATTERN);
+            ev.subtype = e->kind;
+            ev.strength = e->strength;
+            ev.rule_id = e->id;
+            ev.rule_version = QS_RULE_DB_MATCH_VERSION;
+            ev.length = out[i].len;
+            if (e->flags & QS_PATF_WHOLE_STRING) ev.flags |= QS_EVF_WHOLE_STRING;
+            int signing = 0;
+            for (uint32_t c = 0; c < sec->n; c++)
+                if (out[i].offset >= sec->v[c].file_offset && out[i].offset - sec->v[c].file_offset < sec->v[c].length)
+                    signing = 1;
+            if (signing) ev.flags |= QS_EVF_CODE_SIGNING_CONTEXT;
+            if (pk->outcome != QS_PACK_NOT_INDICATED && (ev.loc.validity & QS_LOC_IN_SECTION))
+                for (uint32_t h = 0; h < pk->n_hits; h++)
+                    if (pk->hits[h].ind == QS_PI_HIGH_ENTROPY_EXEC && pk->hits[h].section == ev.loc.section_id)
+                        ev.flags |= QS_EVF_IN_PACKED_REGION;
+            char text[160];
+            label(e, text, sizeof text);
+            uint32_t idx;
+            rc = qs_model_add_evidence(m, &ev, text, &idx);
+            if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
+            if (rc != QS_RC_OK) break;
+            if (signing) continue; /* principle 8: never product crypto */
+            group *g = str ? &api[e->algorithm] : &impl_g[e->algorithm];
+            if (group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+        }
+    } while (rc == QS_RC_OK && !budget_hit && st != QS_DONE);
+    free(out);
+
+    if (rc == QS_RC_OK)
+        rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
+                                   budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, NULL);
+    if (rc == QS_RC_OK)
+        rc = qs_model_add_coverage(m, QS_STAGE_STRINGS, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
+                                   budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, NULL);
+    for (uint32_t alg = 1; alg < QS_ALG_COUNT_ && rc == QS_RC_OK; alg++) {
+        for (int fam = 0; fam < 2 && rc == QS_RC_OK; fam++) {
+            group *g = fam ? &impl_g[alg] : &api[alg];
+            if (g->n == 0) continue;
+            qs_hypothesis h;
+            memset(&h, 0, sizeof h);
+            h.algorithm = (uint16_t)alg;
+            h.asset_class = (uint16_t)(fam ? QS_AC_IMPLEMENTATION : QS_AC_API_DEPENDENCY);
+            h.strength = g->strength;
+            h.outcome = (uint8_t)(!fam && g->strength >= QS_STR_MODERATE ? QS_OUT_SUPPORTED : QS_OUT_UNRESOLVED);
+            h.reach = QS_REACH_NO_REFERENCE_FOUND;
+            h.runtime = QS_RT_NOT_TESTED;
+            h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
+            h.rule_version = 1;
+            rc = qs_model_add_hypothesis(m, &h, g->ev, g->n, NULL);
+            if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
+        }
+    }
+    for (uint32_t alg = 0; alg < QS_ALG_COUNT_; alg++) free(api[alg].ev), free(impl_g[alg].ev);
+    return rc;
+}
+
+qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
+                 qs_analysis *a) {
+    if (a == NULL || db == NULL || impl == NULL) return QS_RC_BAD_ARG;
+    memset(a, 0, sizeof *a);
+    qs_model_init(&a->m, 0);
+    if (in == NULL) {
+        a->result = QS_FILE_FAILED;
+        a->reason = load_failure_reason ? load_failure_reason : "IO_ERROR";
+        qs_rc rc = qs_model_add_coverage(&a->m, QS_STAGE_HEADERS, QS_COV_UNANALYZED, QS_CR_IO_ERROR, 0, 0, NULL);
+        return rc == QS_RC_OK ? qs_model_finalize(&a->m) : rc;
+    }
+    a->has_input = 1;
+    a->input_size = in->len;
+    memcpy(a->input_sha256, in->sha256, 32);
+    qs_buf f = qs_input_buf(in);
+    qs_rc rc = qs_pe_parse(f, &a->pe);
+    if (rc != QS_RC_OK) return rc == QS_RC_NO_MEMORY ? rc : QS_RC_BAD_ARG;
+    a->have_pe = 1;
+    if (a->pe.outcome == QS_PE_MALFORMED || a->pe.outcome == QS_PE_UNSUPPORTED) {
+        a->result = QS_FILE_UNSUPPORTED;
+        a->reason = a->pe.outcome == QS_PE_MALFORMED ? "MALFORMED" : qs_pe_reason_name(a->pe.reason);
+        rc = qs_model_add_coverage(&a->m, QS_STAGE_HEADERS, QS_COV_UNSUPPORTED,
+                                   a->pe.outcome == QS_PE_MALFORMED ? QS_CR_MALFORMED : QS_CR_ARCH_UNSUPPORTED, 0, 0,
+                                   NULL);
+        return rc == QS_RC_OK ? qs_model_finalize(&a->m) : rc;
+    }
+    qs_model *m = &a->m;
+    rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, QS_COV_ANALYZED, QS_CR_NONE, 0, 0, NULL);
+
+    qs_pe_tables t;
+    qs_pe_pdata pd;
+    qs_pe_security sec;
+    memset(&t, 0, sizeof t);
+    memset(&pd, 0, sizeof pd);
+    memset(&sec, 0, sizeof sec);
+    qs_pe_packing *pk = (qs_pe_packing *)calloc(1, sizeof *pk);
+    if (pk == NULL) return QS_RC_NO_MEMORY;
+    if (rc == QS_RC_OK) rc = qs_pe_tables_parse(f, &a->pe, NULL, &t);
+    if (rc == QS_RC_OK) rc = qs_pe_pdata_parse(f, &a->pe, NULL, &pd);
+    if (rc == QS_RC_OK) rc = qs_pe_security_parse(f, &a->pe, 0, &sec);
+    if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_IMPORTS, &t.imports);
+    if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_DELAY_IMPORTS, &t.delay);
+    if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_BOUND_IMPORTS, &t.bound);
+    if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_EXPORTS, &t.exports);
+    if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_PDATA, &pd.info);
+    if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_SECURITY, &sec.info);
+    if (rc == QS_RC_OK) rc = qs_pe_packing_assess(f, &a->pe, t.num_entries, 0, pk);
+    if (rc == QS_RC_OK) {
+        static const qs_cov_reason pr[] = {QS_CR_NONE, QS_CR_NONE, QS_CR_PACKED_SUSPECTED, QS_CR_PACKED_CONFIRMED,
+                                           QS_CR_OPAQUE};
+        int clean = pk->outcome == QS_PACK_NOT_INDICATED;
+        rc = qs_model_add_coverage(m, QS_STAGE_PACKING, clean ? QS_COV_ANALYZED : QS_COV_PARTIAL,
+                                   pk->outcome < 5 ? pr[pk->outcome] : QS_CR_OPAQUE, 0, 0, NULL);
+        for (uint32_t h = 0; h < pk->n_hits && rc == QS_RC_OK; h++) {
+            qs_evidence ev;
+            memset(&ev, 0, sizeof ev);
+            ev.kind = QS_EV_PACKING_INDICATOR;
+            ev.subtype = (uint16_t)pk->hits[h].ind;
+            ev.strength = QS_STR_WEAK;
+            ev.rule_id = pk->hits[h].ind;
+            ev.rule_version = 1;
+            ev.loc.section_id = QS_SECTION_NONE;
+            if (pk->hits[h].section != 0xFFFF && pk->hits[h].section < a->pe.num_sections) {
+                ev.loc.section_id = pk->hits[h].section;
+                ev.loc.validity = QS_LOC_IN_SECTION;
+            }
+            char text[64]; /* the indicator's value: entropy milli-bits, count or RVA */
+            snprintf(text, sizeof text, "%s value=%u", qs_pack_ind_name(pk->hits[h].ind), pk->hits[h].value);
+            rc = qs_model_add_evidence(m, &ev, text, NULL);
+        }
+    }
+    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk);
+    if (rc == QS_RC_OK && m->truncated)
+        rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, QS_COV_PARTIAL, QS_CR_BUDGET_EXHAUSTED, 0, 0, "model budget");
+    free(pk);
+    qs_pe_tables_free(&t);
+    qs_pe_pdata_free(&pd);
+    qs_pe_security_free(&sec);
+    if (rc != QS_RC_OK) return rc;
+    rc = qs_model_finalize(m);
+    if (rc != QS_RC_OK) return rc;
+    a->result = QS_FILE_COMPLETE;
+    for (uint32_t i = 0; i < m->n_cov; i++)
+        if (m->cov[i].status != QS_COV_ANALYZED) a->result = QS_FILE_PARTIAL;
+    return QS_RC_OK;
+}
+
+void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *info) {
+    memset(info, 0, sizeof *info);
+    info->result = a->result;
+    info->result_reason = a->reason;
+    info->has_input = a->has_input;
+    info->input_size = a->input_size;
+    memcpy(info->input_sha256, a->input_sha256, 32);
+    info->pe = a->have_pe ? &a->pe : NULL;
+    if (db) {
+        info->db.present = 1;
+        info->db.version = db->db_version;
+        memcpy(info->db.sha256, db->file_sha256, 32);
+        snprintf(info->db.signer_id, sizeof info->db.signer_id, "%s", db->signer);
+        info->db.expiry = db->expiry;
+    }
+    info->options.min_string_chars = 0; /* M1: strings come from DB whole-string patterns only */
+    info->options.max_input_size = QS_MAX_INPUT_SIZE;
+}

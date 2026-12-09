@@ -500,3 +500,44 @@ all 26 with citations. Refusals, each exit 3: one flipped byte SIG_INVALID, --no
 EXPIRED, --last-seen 2 ROLLBACK, wrong signer SIG_UNKNOWN_SIGNER. pubkey-header refuses a
 private key blob. CNG strings re-read from the local SDK bcrypt.h (line numbers in the
 citations). OID DER encodings: 15/15 identical to .NET CryptoConfig.EncodeOID (independent).
+## T11: controller, sandboxed worker, analysis pipeline (2026-12-09)
+
+What: `quantumscan.exe` (controller) never parses input files. Per file it starts
+`qs-worker.exe` suspended, under a restricted token (DISABLE_MAX_PRIVILEGE) at low integrity,
+in a Job Object (memory, CPU time, ActiveProcessLimit 1, kill-on-close, die-on-unhandled-
+exception, UI restrictions), with an explicit handle list. Wall-clock timeout =>
+TerminateJobObject. The worker gets the signed DB over stdin ("QSDB" frame), verifies it with
+the embedded key, analyses the file (PE parse, tables, .pdata, security, packing, MASM byte
+scan, evidence, R1001/R1002 classification, coverage) and returns one "QSR1" frame. The
+controller parses that frame as hostile (strict bounded JSON reader, enum checks, KEY_MATERIAL
+has no text, exit class recomputed: a mismatch is WORKER_PROTOCOL) and adds run_metadata.
+Debug builds embed the DEV-ONLY public key (generated header in build/, never committed) and
+build + sign `build/<preset>/m1.qsdb` from db/m1_db.tsv. Release builds trust no key: every
+DB is refused (exit 65, checked).
+
+### Tests (msvc-debug 19/19, msvc-release 18/18, msvc-asan 19/19; "ALL PRESETS PASSED")
+```
+    test_analyze: synthetic (ECDH SUPPORTED, RSA WEAK UNRESOLVED, OID UNRESOLVED, xRSAx rejected)
+                  cert_context (match in cert table: CODE_SIGNING evidence, 0 hypotheses)
+                  100 corpus files: COMPLETE 17, PARTIAL 59, UNSUPPORTED 24, FAILED 0;
+                  masm and c canonical JSON byte-identical; report_check accepts all
+                  check_rejects: 4 tampers refused; 2955 truncations refused
+    test_cli: 42/42 checks
+```
+test_cli (tools/test_cli.py, run with -I): exit matrix 0/1/2/3 single and mixed; masm == c;
+worker faults crash, hang (3 s timeout), garbage, noframe, bigframe, trailing, lie,
+oom (--mem-mb 256) each => FAILED, exit 3, no findings; sandbox probes: child process
+blocked, write into a medium-IL temp dir blocked (file absent); control: the same probe
+writing to LocalLow (allowed at low IL) succeeds and the controller turns it into exit 3, so
+the probe is real. Missing DB, 4 single-byte tampers, rollback => 65; 4 usage errors => 64;
+--json-dir reports validate against the schema.
+
+### Real run: 20 System32 copies (build/msvc-debug/xcheck_copies), 1 s total
+All 20 COMPLETE, 20/20 reports valid. SUPPORTED API_DEPENDENCY (ECDH, ECDSA) in bcrypt,
+bcryptprimitives, crypt32, ncrypt, ncryptsslp, schannel (exit class 1); cryptsp and rsaenh
+UNRESOLVED only. kernel32: 30 evidence items, all BYTE_PATTERN with CODE_SIGNING_CONTEXT
+(OIDs in its Authenticode signature), 0 findings, as principle 8 requires.
+
+### Not done / open
+Multi-signature policy (all-must-verify) still awaits confirmation. No mutation run on
+analyze.c yet. Fuzz harnesses for jsonv / report_check belong to T10.

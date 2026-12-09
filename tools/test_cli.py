@@ -1,0 +1,170 @@
+"""T11 end-to-end tests of quantumscan.exe (controller + sandboxed worker).
+
+Usage: python -I test_cli.py BUILD_DIR PE_TESTDATA_DIR SCHEMA VALIDATOR
+
+Needs a Debug build with the DEV-ONLY key embedded (BUILD_DIR/m1.qsdb exists). Only hand-made
+test PEs and files derived from them are scanned; nothing is ever executed except our own
+binaries. Every check prints one line; exit 0 only if all pass.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+BUILD, TESTDATA, SCHEMA, VALIDATOR = sys.argv[1:5]
+QS = os.path.join(BUILD, "quantumscan.exe")
+DB = os.path.join(BUILD, "m1.qsdb")
+FAULTY = os.path.join(BUILD, "qs-worker-faulty.exe")
+
+failures = 0
+checks = 0
+
+
+def check(name, ok, detail=""):
+    global failures, checks
+    checks += 1
+    if not ok:
+        failures += 1
+    print(f"{'ok  ' if ok else 'FAIL'} {name}{'' if ok else '  ' + detail}")
+
+
+def run(args, state, env_extra=None, timeout=120):
+    env = dict(os.environ)
+    if env_extra:
+        env.update(env_extra)
+    p = subprocess.run([QS, "--state-dir", state] + args, capture_output=True, text=True,
+                       timeout=timeout, env=env)
+    return p.returncode, p.stdout, p.stderr
+
+
+def jsonl_reports(stdout):
+    return [json.loads(line) for line in stdout.splitlines() if line.strip()]
+
+
+def coverage_reasons(rep):
+    return [c.get("reason") for c in rep["canonical"].get("coverage", [])]
+
+
+def main():
+    work = tempfile.mkdtemp(prefix="qs_cli_")
+    try:
+        state = os.path.join(work, "state")
+        os.mkdir(state)
+        plain = os.path.join(TESTDATA, "pk_plain.bin")       # COMPLETE, nothing found
+        partial = os.path.join(TESTDATA, "valid_overlay.bin")  # PARTIAL (packing indicator)
+        notpe = os.path.join(TESTDATA, "notpe_text.bin")     # UNSUPPORTED
+        # pk_plain + a whole UTF-16 "ECDH" (DB id 1xx, MODERATE) => SUPPORTED API_DEPENDENCY
+        found = os.path.join(work, "ecdh.bin")
+        with open(plain, "rb") as f:
+            data = f.read()
+        with open(found, "wb") as f:
+            f.write(data + b"\0\0" + "ECDH".encode("utf-16-le") + b"\0\0")
+
+        # --- exit-code matrix (single files and the max over several) ---
+        for name, files, want in [
+            ("complete, nothing found", [plain], 0),
+            ("complete, SUPPORTED finding", [found], 1),
+            ("partial", [partial], 2),
+            ("unsupported", [notpe], 3),
+            ("missing file", [os.path.join(work, "nope.bin")], 3),
+            ("mixed 0+1", [plain, found], 1),
+            ("mixed 0+1+2", [plain, found, partial], 2),
+            ("mixed all", [plain, found, partial, notpe], 3),
+        ]:
+            rc, out, err = run(["--db", DB, "--jsonl"] + files, state)
+            reps = jsonl_reports(out)
+            check(f"exit {want}: {name}", rc == want and len(reps) == len(files),
+                  f"rc={rc} reports={len(reps)} err={err[-300:]}")
+
+        # the SUPPORTED file really carries an ECDH API_DEPENDENCY finding
+        rc, out, _ = run(["--db", DB, "--jsonl", found], state)
+        rep = jsonl_reports(out)[0]
+        hyps = rep["canonical"].get("findings", rep["canonical"].get("hypotheses", []))
+        check("ECDH finding present", any(h.get("algorithm") == "ECDH" and h.get("outcome") == "SUPPORTED"
+                                          for h in hyps), json.dumps(hyps)[:300])
+        check("reach never 'unreachable'", "UNREACHABLE" not in out, "")
+
+        # --- masm and c kernels give the same canonical report ---
+        _, o1, _ = run(["--db", DB, "--jsonl", "--impl", "masm", found, partial], state)
+        _, o2, _ = run(["--db", DB, "--jsonl", "--impl", "c", found, partial], state)
+        c1 = [r["canonical"] for r in jsonl_reports(o1)]
+        c2 = [r["canonical"] for r in jsonl_reports(o2)]
+        check("masm == c canonical", c1 == c2 and len(c1) == 2, "")
+
+        # --- worker faults: each must end as FAILED (exit 3), never a fake result ---
+        faults = [("crash", []), ("hang", ["--timeout-ms", "3000"]), ("garbage", []), ("noframe", []),
+                  ("bigframe", []), ("trailing", []), ("lie", []), ("oom", ["--mem-mb", "256"])]
+        for fault, extra in faults:
+            rc, out, err = run(["--db", DB, "--jsonl", "--worker", FAULTY, "--worker-fault", fault] + extra
+                               + [plain], state)
+            reps = jsonl_reports(out)
+            ok = rc == 3 and len(reps) == 1 and reps[0]["canonical"]["result"] == "FAILED"
+            check(f"fault {fault} -> FAILED, exit 3", ok,
+                  f"rc={rc} out={out[:200]} err={err[-200:]}")
+            if ok:
+                check(f"fault {fault}: no findings", not reps[0]["canonical"].get("findings"), "")
+
+        # --- sandbox probes: the escape must fail, so the result is normal ---
+        rc, out, _ = run(["--db", DB, "--jsonl", "--worker", FAULTY, "--worker-fault", "child", plain], state)
+        check("sandbox: child process blocked", rc == 0, f"rc={rc} {out[:200]}")
+        probe = os.path.join(work, "low_il_probe.txt")
+        rc, out, _ = run(["--db", DB, "--jsonl", "--worker", FAULTY, "--worker-fault", "write", plain], state,
+                         {"QS_FAULT_WRITE_PATH": probe})
+        check("sandbox: write to medium-IL dir blocked", rc == 0 and not os.path.exists(probe),
+              f"rc={rc} exists={os.path.exists(probe)}")
+        # control: a low-integrity process MAY write to LocalLow, so the probe really writes
+        # there, and the controller must then refuse the escape marker (exit 3)
+        locallow = os.path.join(os.environ["USERPROFILE"], "AppData", "LocalLow")
+        if os.path.isdir(locallow):
+            ctl = os.path.join(locallow, f"qs_probe_{os.getpid()}.txt")
+            try:
+                rc, _, _ = run(["--db", DB, "--jsonl", "--worker", FAULTY, "--worker-fault", "write", plain],
+                               state, {"QS_FAULT_WRITE_PATH": ctl})
+                check("sandbox control: probe detects a permitted write", rc == 3 and os.path.exists(ctl),
+                      f"rc={rc} exists={os.path.exists(ctl)}")
+            finally:
+                if os.path.exists(ctl):
+                    os.remove(ctl)
+
+        # --- DB refusals (65) and usage errors (64) ---
+        rc, _, _ = run(["--db", os.path.join(work, "missing.qsdb"), plain], state)
+        check("missing DB -> 65", rc == 65, f"rc={rc}")
+        with open(DB, "rb") as f:
+            dbb = bytearray(f.read())
+        for off in (0, 40, len(dbb) // 2, len(dbb) - 1):
+            t = bytearray(dbb)
+            t[off] ^= 0x01
+            tp = os.path.join(work, f"tampered_{off}.qsdb")
+            with open(tp, "wb") as f:
+                f.write(t)
+            rc, _, _ = run(["--db", tp, plain], state)
+            check(f"tampered DB (byte {off}) -> 65", rc == 65, f"rc={rc}")
+        roll = os.path.join(work, "roll")
+        os.mkdir(roll)
+        with open(os.path.join(roll, "db_last_seen.txt"), "w") as f:
+            f.write("2")
+        rc, _, _ = run(["--db", DB, plain], roll)
+        check("rollback (seen v2, DB v1) -> 65", rc == 65, f"rc={rc}")
+        for name, args in [("no files", ["--db", DB]), ("unknown option", ["--bogus", plain]),
+                           ("missing value", ["--db"]), ("bad impl", ["--impl", "avx9", plain])]:
+            rc, _, _ = run(args, state)
+            check(f"usage: {name} -> 64", rc == 64, f"rc={rc}")
+
+        # --- reports on disk validate against the schema and hold no key bytes ---
+        jd = os.path.join(work, "json")
+        os.mkdir(jd)
+        rc, _, _ = run(["--db", DB, "--json-dir", jd, plain, found, partial, notpe], state)
+        names = sorted(os.listdir(jd))
+        check("json-dir: one report per input", len(names) == 4, str(names))
+        v = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, jd], capture_output=True, text=True)
+        check("reports validate against schema", v.returncode == 0, v.stdout[-500:])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"{checks - failures}/{checks} checks passed")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -60,6 +60,9 @@ add_library(qs_core STATIC
   src/core/kernels.c
   src/core/ecdsa.c
   src/core/sigdb.c
+  src/core/analyze.c
+  src/core/jsonv.c
+  src/core/report_check.c
   src/core/histogram.asm     # MASM x64: byte histogram (entropy)
   src/core/textrun.asm       # MASM x64: text-run search (strings)
   src/core/model.c
@@ -116,6 +119,9 @@ qs_add_unit_test(test_strings tests/unit/test_strings.c)
 qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_sigdb tests/unit/test_sigdb.c)
+qs_add_unit_test(test_analyze tests/unit/test_analyze.c)
+add_dependencies(test_analyze qs_testdata_pe)
+target_compile_definitions(test_analyze PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
 qs_add_unit_test(test_pe_packing tests/unit/test_pe_packing.c)
 add_dependencies(test_pe_packing qs_testdata_pe)
 target_compile_definitions(test_pe_packing PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
@@ -136,6 +142,61 @@ set_tests_properties(test_report_schema PROPERTIES FIXTURES_REQUIRED qs_reports)
 add_executable(qsdb-tool tools/qsdb/qsdb_tool.c)
 target_link_libraries(qsdb-tool PRIVATE qs_core shell32 ole32)
 
+# ---- T11: controller + sandboxed worker --------------------------------------------------
+add_executable(qs-worker src/app/worker.c)
+target_link_libraries(qs-worker PRIVATE qs_core)
+# Test-only twin with fault injection (--fault NAME); the product worker has no fault code.
+add_executable(qs-worker-faulty src/app/worker.c)
+target_compile_definitions(qs-worker-faulty PRIVATE QS_WORKER_FAULTS)
+target_link_libraries(qs-worker-faulty PRIVATE qs_core)
+add_executable(quantumscan src/app/controller.c)
+target_link_libraries(quantumscan PRIVATE qs_core shell32 ole32 advapi32)
+
+# Trusted DB key: the DEV-ONLY public key from `qsdb-tool keygen`, embedded only in Debug
+# builds (SPEC §7). Builds without it trust no key and refuse every DB (exit 65).
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(_qs_embed_default ON)
+else()
+  set(_qs_embed_default OFF)
+endif()
+option(QS_EMBED_DEV_KEY "Embed the DEV-ONLY DB public key" ${_qs_embed_default})
+file(TO_CMAKE_PATH "$ENV{LOCALAPPDATA}/QuantumScan/keys" QS_DEV_KEY_DIR)
+set(QS_DEV_PUB "${QS_DEV_KEY_DIR}/qsdb-signing-DEV-ONLY.pub")
+set(QS_DEV_KEY "${QS_DEV_KEY_DIR}/qsdb-signing-DEV-ONLY.key")
+set(QS_DEV_SIGNER "qs-dev-DEV-ONLY")
+set(QS_HAVE_DEV_DB OFF)
+if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
+  set(QS_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
+  add_custom_command(
+    OUTPUT "${QS_GEN_DIR}/qs_dev_pubkey.h"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${QS_GEN_DIR}"
+    COMMAND qsdb-tool pubkey-header "${QS_DEV_PUB}" ${QS_DEV_SIGNER} "${QS_GEN_DIR}/qs_dev_pubkey.h"
+    DEPENDS qsdb-tool "${QS_DEV_PUB}"
+    COMMENT "Embedding the DEV-ONLY DB public key")
+  add_custom_target(qs_dev_pubkey DEPENDS "${QS_GEN_DIR}/qs_dev_pubkey.h")
+  foreach(_t quantumscan qs-worker qs-worker-faulty)
+    add_dependencies(${_t} qs_dev_pubkey)
+    target_include_directories(${_t} PRIVATE "${QS_GEN_DIR}")
+    target_compile_definitions(${_t} PRIVATE QS_HAVE_DEV_PUBKEY)
+  endforeach()
+  if(EXISTS "${QS_DEV_KEY}")
+    # The M1 DB, built from the cited manifest and signed with the dev key at build time.
+    add_custom_command(
+      OUTPUT "${CMAKE_BINARY_DIR}/m1.qsdb"
+      COMMAND qsdb-tool build "${CMAKE_SOURCE_DIR}/db/m1_db.tsv" "${CMAKE_BINARY_DIR}/m1.unsigned" --version 1 --days 90
+      COMMAND qsdb-tool sign "${CMAKE_BINARY_DIR}/m1.unsigned" "${CMAKE_BINARY_DIR}/m1.qsdb" "${QS_DEV_KEY}" ${QS_DEV_SIGNER}
+      DEPENDS qsdb-tool "${CMAKE_SOURCE_DIR}/db/m1_db.tsv"
+      COMMENT "Building and signing the M1 signature DB (DEV-ONLY key)")
+    add_custom_target(qs_db_dev ALL DEPENDS "${CMAKE_BINARY_DIR}/m1.qsdb")
+    set(QS_HAVE_DEV_DB ON)
+    # End-to-end controller/worker tests (faults, sandbox probes, exit codes, DB refusals).
+    add_test(NAME test_cli
+      COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/test_cli.py" "${CMAKE_BINARY_DIR}"
+              "${QS_PE_TESTDATA_DIR}" "${CMAKE_SOURCE_DIR}/schemas/report.schema.json"
+              "${CMAKE_SOURCE_DIR}/tools/validate_reports.py")
+    set_tests_properties(test_cli PROPERTIES TIMEOUT 600)
+  endif()
+endif()
 add_executable(qs-pedump tools/pedump/qs_pedump.c)
 target_link_libraries(qs-pedump PRIVATE qs_core)
 

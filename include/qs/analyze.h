@@ -1,0 +1,67 @@
+/* T11: per-file analysis pipeline (runs inside the worker process).
+ *
+ *   input bytes -> PE parse -> tables / .pdata / security / packing -> byte scan with the
+ *   signed DB (MASM kernel) -> evidence -> hypotheses + classification -> coverage -> model
+ *
+ * Classification rules (policy, ours; docs/sources.md §9 "Classification"):
+ *   R1001 API_DEPENDENCY: whole-string CNG algorithm identifiers outside the certificate
+ *         table, grouped per algorithm. SUPPORTED if any is MODERATE or stronger, else
+ *         UNRESOLVED. The claim is "the file contains this CNG identifier as a whole string",
+ *         never "the algorithm runs".
+ *   R1002 IMPLEMENTATION: DER OIDs outside the certificate table, grouped per algorithm.
+ *         Always UNRESOLVED in M1 (no DER walk, no code references).
+ *   Matches inside the Authenticode certificate table are CODE_SIGNING_CONTEXT evidence and
+ *   never form a hypothesis (principle 8).
+ * Reachability is always NO_REFERENCE_FOUND (no code analysis in M1; never "unreachable")
+ * and runtime is always NOT_TESTED.
+ */
+#ifndef QS_ANALYZE_H
+#define QS_ANALYZE_H
+
+#include <stdint.h>
+
+#include "qs/input.h"
+#include "qs/json.h"
+#include "qs/model.h"
+#include "qs/pe.h"
+#include "qs/report.h"
+#include "qs/scan.h"
+#include "qs/sigdb.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define QS_RULE_API_DEPENDENCY 1001u
+#define QS_RULE_IMPLEMENTATION 1002u
+#define QS_RULE_DB_MATCH_VERSION 1u
+#define QS_ANALYZE_MAX_MATCHES 200000u /* budget: more => BYTE_SCAN PARTIAL(BUDGET_EXHAUSTED) */
+
+typedef struct qs_analysis {
+    qs_model m;
+    qs_pe pe;
+    int have_pe;
+    qs_file_result result;
+    const char *reason; /* static string or NULL */
+    int has_input;
+    uint64_t input_size;
+    uint8_t input_sha256[32];
+    uint32_t n_matches, n_whole_rejected;
+} qs_analysis;
+
+/* in may be NULL when the input could not be read (then reason says why). Never fails on
+ * hostile input: every problem becomes a result / coverage record. Returns QS_RC_NO_MEMORY
+ * or QS_RC_BAD_ARG only. */
+qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
+                 qs_analysis *a);
+
+/* Fills the canonical parts of a report_info from an analysis and the DB. */
+void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *info);
+
+void qs_analysis_free(qs_analysis *a);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* QS_ANALYZE_H */

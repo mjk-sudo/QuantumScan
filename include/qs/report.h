@@ -71,6 +71,9 @@ qs_rc qs_report_write(qs_json *j, const qs_model *m, const qs_report_info *info,
 
 const char *qs_file_result_name(uint32_t r);
 
+/* The run_metadata object alone (the controller wraps a validated worker canonical body). */
+void qs_report_write_run_metadata(qs_json *j, const qs_report_run *r);
+
 #ifdef __cplusplus
 }
 #endif

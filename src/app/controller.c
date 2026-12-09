@@ -1,0 +1,600 @@
+/* quantumscan.exe: the CLI controller (SPEC §3).
+ *
+ *   quantumscan [options] FILE...
+ *     --db PATH         signed DB (default: m1.qsdb next to quantumscan.exe)
+ *     --json-dir DIR    write one JSON report per input into DIR
+ *     --jsonl           write JSON reports to stdout, one per line (human summary -> stderr)
+ *     --impl masm|c     scanner kernel (default masm); never changes the canonical report
+ *     --timeout-ms N    wall-clock limit per file (default 120000)
+ *     --mem-mb N        worker memory limit (default 4096)
+ *     --cpu-s N         worker CPU-time limit (default 300)
+ *     --state-dir DIR   where the DB rollback counter lives (default %LOCALAPPDATA%\QuantumScan)
+ *     --worker PATH     worker executable (tests)          --worker-fault NAME (tests, faulty worker only)
+ *
+ * The controller never parses an input file. Each file is analysed by qs-worker.exe in a Job
+ * Object (memory, CPU time, one active process, kill-on-close, no error UI) under a
+ * restricted, low-integrity token, with an explicit inheritable-handle list containing only
+ * its pipes. Worker output is parsed as hostile input (report_check.h).
+ *
+ * Exit codes (SPEC §3.2): 0 complete, no SUPPORTED finding; 1 complete with a SUPPORTED
+ * finding; 2 partial; 3 failed / unsupported; 64 usage; 65 DB refused. Precedence 64+ > 3 > 2 > 1 > 0.
+ */
+#include <windows.h>
+#include <shlobj.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <wchar.h>
+
+#include "proto.h"
+#include "qs/input.h"
+#include "qs/json.h"
+#include "qs/model.h"
+#include "qs/report.h"
+#include "qs/report_check.h"
+#include "qs/sigdb.h"
+#include "qs/version.h"
+#include "trusted_key.h"
+
+#define EXIT_USAGE 64
+#define EXIT_DB 65
+
+typedef struct opts {
+    const wchar_t *db, *json_dir, *worker, *fault, *state_dir;
+    int jsonl;
+    const wchar_t *impl;
+    uint32_t timeout_ms;
+    uint64_t mem_mb, cpu_s;
+} opts;
+
+static FILE *g_human; /* stdout, or stderr with --jsonl */
+
+static void utc_now(char *out, size_t cap) {
+    SYSTEMTIME t;
+    GetSystemTime(&t);
+    snprintf(out, cap, "%04u-%02u-%02uT%02u:%02u:%02uZ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+}
+
+static void to_utf8(const wchar_t *w, char *out, int cap) {
+    if (WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL) <= 0) snprintf(out, (size_t)cap, "?");
+}
+
+static uint8_t *read_small(const wchar_t *path, uint64_t max, uint64_t *len) {
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    uint8_t *b = NULL;
+    if (GetFileSizeEx(h, &sz) && sz.QuadPart > 0 && (uint64_t)sz.QuadPart <= max) {
+        b = (uint8_t *)malloc((size_t)sz.QuadPart);
+        DWORD got = 0;
+        if (b && (!ReadFile(h, b, (DWORD)sz.QuadPart, &got, NULL) || got != (DWORD)sz.QuadPart)) {
+            free(b);
+            b = NULL;
+        }
+        *len = (uint64_t)sz.QuadPart;
+    }
+    CloseHandle(h);
+    return b;
+}
+
+/* ---- DB rollback counter (per user) ---- */
+static void state_path(const opts *o, wchar_t *out) {
+    if (o->state_dir) {
+        swprintf(out, MAX_PATH, L"%s\\db_last_seen.txt", o->state_dir);
+        return;
+    }
+    PWSTR base = NULL;
+    out[0] = 0;
+    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &base))) {
+        wchar_t dir[MAX_PATH];
+        swprintf(dir, MAX_PATH, L"%s\\QuantumScan", base);
+        CreateDirectoryW(dir, NULL);
+        swprintf(out, MAX_PATH, L"%s\\db_last_seen.txt", dir);
+    }
+    CoTaskMemFree(base);
+}
+
+static uint64_t last_seen_read(const wchar_t *p) {
+    uint64_t len = 0, v = 0;
+    uint8_t *b = read_small(p, 32, &len);
+    if (b == NULL) return 0;
+    for (uint64_t i = 0; i < len && b[i] >= '0' && b[i] <= '9' && v < UINT64_MAX / 10 - 9; i++) v = v * 10 + (b[i] - '0');
+    free(b);
+    return v;
+}
+
+static void last_seen_write(const wchar_t *p, uint64_t v) {
+    char s[32];
+    int n = snprintf(s, sizeof s, "%llu\n", (unsigned long long)v);
+    HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD put;
+    WriteFile(h, s, (DWORD)n, &put, NULL);
+    CloseHandle(h);
+}
+
+/* ---- sandboxed worker ---- */
+typedef struct reader {
+    HANDLE h;
+    uint8_t *buf;
+    size_t len, cap;
+    int overflow;
+} reader;
+
+static DWORD WINAPI reader_main(LPVOID arg) {
+    reader *r = (reader *)arg;
+    uint8_t tmp[65536];
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(r->h, tmp, sizeof tmp, &got, NULL) || got == 0) break;
+        if (r->overflow || r->len + got > QS_PROTO_MAX_REPORT + 12u) { r->overflow = 1; continue; } /* drain */
+        if (r->len + got > r->cap) {
+            size_t nc = r->cap ? r->cap * 2 : 1u << 20;
+            while (nc < r->len + got) nc *= 2;
+            uint8_t *q = (uint8_t *)realloc(r->buf, nc);
+            if (q == NULL) { r->overflow = 1; continue; }
+            r->buf = q;
+            r->cap = nc;
+        }
+        memcpy(r->buf + r->len, tmp, got);
+        r->len += got;
+    }
+    return 0;
+}
+
+typedef struct wres {
+    int launched, timed_out;
+    DWORD exit_code, launch_error;
+    uint64_t peak_mem;
+    reader out;
+} wres;
+
+static HANDLE low_integrity_token(void) {
+    HANDLE tok = NULL, rtok = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+                          &tok))
+        return NULL;
+    BOOL ok = CreateRestrictedToken(tok, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, 0, NULL, &rtok);
+    CloseHandle(tok);
+    if (!ok) return NULL;
+    SID_IDENTIFIER_AUTHORITY ml = SECURITY_MANDATORY_LABEL_AUTHORITY;
+    PSID low = NULL;
+    if (!AllocateAndInitializeSid(&ml, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &low)) {
+        CloseHandle(rtok);
+        return NULL;
+    }
+    TOKEN_MANDATORY_LABEL tml;
+    memset(&tml, 0, sizeof tml);
+    tml.Label.Attributes = SE_GROUP_INTEGRITY;
+    tml.Label.Sid = low;
+    ok = SetTokenInformation(rtok, TokenIntegrityLevel, &tml, (DWORD)(sizeof tml + GetLengthSid(low)));
+    FreeSid(low);
+    if (!ok) {
+        CloseHandle(rtok);
+        return NULL;
+    }
+    return rtok;
+}
+
+static void append_arg(wchar_t *cmd, size_t cap, const wchar_t *a) {
+    /* CommandLineToArgvW quoting: backslashes before a quote are doubled */
+    size_t n = wcslen(cmd);
+    if (n && n + 1 < cap) cmd[n++] = L' ';
+    if (n + 1 < cap) cmd[n++] = L'"';
+    size_t bs = 0;
+    for (const wchar_t *p = a; *p && n + 4 < cap; p++) {
+        if (*p == L'\\') { bs++; cmd[n++] = L'\\'; continue; }
+        if (*p == L'"') {
+            for (size_t k = 0; k < bs + 1 && n + 2 < cap; k++) cmd[n++] = L'\\';
+        }
+        bs = 0;
+        cmd[n++] = *p;
+    }
+    for (size_t k = 0; k < bs && n + 2 < cap; k++) cmd[n++] = L'\\';
+    if (n + 1 < cap) cmd[n++] = L'"';
+    cmd[n] = 0;
+}
+
+static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *input, uint64_t now, const uint8_t *db,
+                       uint32_t dblen, wres *w) {
+    memset(w, 0, sizeof *w);
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    HANDLE in_r = NULL, in_w = NULL, out_r = NULL, out_w = NULL, nul = INVALID_HANDLE_VALUE, job = NULL, tok = NULL;
+    LPPROC_THREAD_ATTRIBUTE_LIST al = NULL;
+    PROCESS_INFORMATION pi = {0};
+    HANDLE th = NULL;
+    w->out.h = NULL;
+    if (!CreatePipe(&in_r, &in_w, &sa, dblen + 64) || !CreatePipe(&out_r, &out_w, &sa, 1u << 16)) goto fail;
+    SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+    if (nul == INVALID_HANDLE_VALUE) goto fail;
+
+    job = CreateJobObjectW(NULL, NULL);
+    if (job == NULL) goto fail;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
+    memset(&lim, 0, sizeof lim);
+    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_PROCESS_TIME |
+                                           JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+                                           JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    lim.BasicLimitInformation.ActiveProcessLimit = 1;
+    lim.BasicLimitInformation.PerProcessUserTimeLimit.QuadPart = (LONGLONG)(o->cpu_s * 10000000ull);
+    lim.ProcessMemoryLimit = (SIZE_T)(o->mem_mb << 20);
+    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim)) goto fail;
+    JOBOBJECT_BASIC_UI_RESTRICTIONS ui = {JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+                                          JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_GLOBALATOMS |
+                                          JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD |
+                                          JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_WRITECLIPBOARD};
+    SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof ui);
+
+    tok = low_integrity_token();
+    if (tok == NULL) goto fail;
+    SIZE_T asz = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &asz);
+    al = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, asz);
+    if (al == NULL || !InitializeProcThreadAttributeList(al, 1, 0, &asz)) goto fail;
+    HANDLE inherit[3] = {in_r, out_w, nul};
+    if (!UpdateProcThreadAttribute(al, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof inherit, NULL, NULL))
+        goto fail;
+    STARTUPINFOEXW si;
+    memset(&si, 0, sizeof si);
+    si.StartupInfo.cb = sizeof si;
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = in_r;
+    si.StartupInfo.hStdOutput = out_w;
+    si.StartupInfo.hStdError = nul;
+    si.lpAttributeList = al;
+
+    static wchar_t cmd[4 * MAX_PATH + 256];
+    cmd[0] = 0;
+    wchar_t nows[32];
+    swprintf(nows, 32, L"%llu", (unsigned long long)now);
+    append_arg(cmd, _countof(cmd), worker);
+    append_arg(cmd, _countof(cmd), L"--input");
+    append_arg(cmd, _countof(cmd), input);
+    append_arg(cmd, _countof(cmd), L"--now");
+    append_arg(cmd, _countof(cmd), nows);
+    append_arg(cmd, _countof(cmd), L"--impl");
+    append_arg(cmd, _countof(cmd), o->impl);
+    if (o->fault) {
+        append_arg(cmd, _countof(cmd), L"--fault");
+        append_arg(cmd, _countof(cmd), o->fault);
+    }
+    if (!CreateProcessAsUserW(tok, worker, cmd, NULL, NULL, TRUE,
+                              CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW |
+                                  CREATE_UNICODE_ENVIRONMENT,
+                              NULL, NULL, &si.StartupInfo, &pi)) {
+        w->launch_error = GetLastError();
+        goto fail;
+    }
+    if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        w->launch_error = GetLastError();
+        TerminateProcess(pi.hProcess, 1);
+        goto fail;
+    }
+    w->launched = 1;
+    CloseHandle(in_r), in_r = NULL;
+    CloseHandle(out_w), out_w = NULL;
+    CloseHandle(nul), nul = INVALID_HANDLE_VALUE;
+    w->out.h = out_r;
+    th = CreateThread(NULL, 0, reader_main, &w->out, 0, NULL);
+    ResumeThread(pi.hThread);
+    uint8_t hdr[8];
+    memcpy(hdr, QS_PROTO_DB_MAGIC, 4);
+    memcpy(hdr + 4, &dblen, 4);
+    DWORD put;
+    WriteFile(in_w, hdr, 8, &put, NULL); /* fits the pipe buffer: never blocks */
+    WriteFile(in_w, db, dblen, &put, NULL);
+    CloseHandle(in_w), in_w = NULL;
+    if (WaitForSingleObject(pi.hProcess, o->timeout_ms) == WAIT_TIMEOUT) {
+        w->timed_out = 1;
+        TerminateJobObject(job, 0xDEAD);
+        WaitForSingleObject(pi.hProcess, 10000);
+    }
+    GetExitCodeProcess(pi.hProcess, &w->exit_code);
+    if (th) WaitForSingleObject(th, 10000);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION acct;
+    if (QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &acct, sizeof acct, NULL))
+        w->peak_mem = acct.PeakProcessMemoryUsed;
+fail:
+    if (th) CloseHandle(th);
+    if (pi.hThread) CloseHandle(pi.hThread);
+    if (pi.hProcess) CloseHandle(pi.hProcess);
+    if (al) {
+        DeleteProcThreadAttributeList(al);
+        HeapFree(GetProcessHeap(), 0, al);
+    }
+    if (tok) CloseHandle(tok);
+    if (job) CloseHandle(job); /* kill-on-close */
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (in_r) CloseHandle(in_r);
+    if (in_w) CloseHandle(in_w);
+    if (out_w) CloseHandle(out_w);
+    if (out_r) CloseHandle(out_r);
+}
+
+/* ---- per-file processing ---- */
+typedef struct db_ctx {
+    const qs_sigdb *db;
+    const uint8_t *bytes;
+    uint32_t len;
+    uint64_t now;
+    char checked_utc[32];
+} db_ctx;
+
+static void fill_db(qs_report_info *info, const qs_sigdb *db) {
+    info->db.present = 1;
+    info->db.version = db->db_version;
+    memcpy(info->db.sha256, db->file_sha256, 32);
+    snprintf(info->db.signer_id, sizeof info->db.signer_id, "%s", db->signer);
+    info->db.expiry = db->expiry;
+}
+
+/* Report for a file the worker could not analyse: FAILED, never empty or clean. */
+static char *failed_report(const db_ctx *dc, const char *reason, qs_cov_reason cr, const qs_report_run *run, size_t *len) {
+    qs_model m;
+    qs_model_init(&m, 0);
+    qs_model_add_coverage(&m, QS_STAGE_HEADERS, QS_COV_UNANALYZED, cr, 0, 0, NULL);
+    qs_model_finalize(&m);
+    qs_report_info info;
+    memset(&info, 0, sizeof info);
+    info.result = QS_FILE_FAILED;
+    info.result_reason = reason;
+    fill_db(&info, dc->db);
+    info.options.max_input_size = QS_MAX_INPUT_SIZE;
+    info.run = *run;
+    qs_json j;
+    qs_json_init(&j, 0, 0);
+    char *out = NULL;
+    if (qs_report_write(&j, &m, &info, 0) == QS_RC_OK && qs_json_finish(&j) == QS_RC_OK) {
+        out = _strdup(j.buf);
+        *len = j.len;
+    }
+    qs_json_free(&j);
+    qs_model_free(&m);
+    return out;
+}
+
+static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
+    char alg[32], ac[32], oc[16], st[16], re[32], rt[16];
+    qs_jv_str_copy(d, qs_jv_get(d, f, "algorithm"), alg, sizeof alg);
+    qs_jv_str_copy(d, qs_jv_get(d, f, "asset_class"), ac, sizeof ac);
+    qs_jv_str_copy(d, qs_jv_get(d, f, "outcome"), oc, sizeof oc);
+    qs_jv_str_copy(d, qs_jv_get(d, f, "strength"), st, sizeof st);
+    qs_jv_str_copy(d, qs_jv_get(d, f, "reachability"), re, sizeof re);
+    qs_jv_str_copy(d, qs_jv_get(d, f, "runtime"), rt, sizeof rt);
+    uint32_t evs = qs_jv_get(d, f, "evidence");
+    uint32_t nev = evs ? d->v[evs].count : 0;
+    fprintf(g_human, "    %-10s %-15s %-15s %-8s evidence=%-3u reach=%s runtime=%s\n", oc, ac, alg, st, nev, re, rt);
+    uint32_t shown = 0;
+    for (uint32_t e = evs ? d->v[evs].first : 0; e && shown < 3; e = d->v[e].next, shown++) {
+        if (d->v[e].type != QS_JV_INT) continue;
+        for (uint32_t x = d->v[ev_arr].first; x; x = d->v[x].next) {
+            uint32_t id = qs_jv_get(d, x, "id");
+            if (id && d->v[id].type == QS_JV_INT && d->v[id].u == d->v[e].u) {
+                char text[96], kind[24];
+                qs_jv_str_copy(d, qs_jv_get(d, x, "text"), text, sizeof text);
+                qs_jv_str_copy(d, qs_jv_get(d, x, "kind"), kind, sizeof kind);
+                uint32_t loc = qs_jv_get(d, x, "location"), fo = qs_jv_get(d, loc, "file_offset");
+                fprintf(g_human, "        %-13s \"%s\" at file offset 0x%llX\n", kind, text,
+                        fo && d->v[fo].type == QS_JV_INT ? (unsigned long long)d->v[fo].u : 0ull);
+                break;
+            }
+        }
+    }
+    if (nev > 3) fprintf(g_human, "        ... %u more\n", nev - 3);
+}
+
+static void print_human(const qs_report_view *v, const char *reason) {
+    const qs_jv *d = &v->doc;
+    uint32_t c = v->canonical;
+    fprintf(g_human, "  result: %s%s%s   exit class %d   evidence %u   findings %u (%u SUPPORTED)\n", v->result,
+            reason ? " / " : "", reason ? reason : "", v->exit_class, v->n_evidence, v->n_findings, v->n_supported);
+    uint32_t fi = qs_jv_get(d, c, "findings"), ev = qs_jv_get(d, c, "evidence");
+    for (uint32_t f = fi ? d->v[fi].first : 0; f; f = d->v[f].next) print_finding(d, f, ev);
+    uint32_t cov = qs_jv_get(d, c, "coverage");
+    for (uint32_t s = cov ? d->v[cov].first : 0; s; s = d->v[s].next) {
+        if (qs_jv_str_is(d, qs_jv_get(d, s, "status"), "ANALYZED")) continue;
+        char stg[24], st[16], rs[32];
+        qs_jv_str_copy(d, qs_jv_get(d, s, "stage"), stg, sizeof stg);
+        qs_jv_str_copy(d, qs_jv_get(d, s, "status"), st, sizeof st);
+        qs_jv_str_copy(d, qs_jv_get(d, s, "reason"), rs, sizeof rs);
+        fprintf(g_human, "    coverage: %s %s (%s)\n", stg, st, rs);
+    }
+}
+
+static int process_file(const opts *o, const wchar_t *worker, const wchar_t *path, const db_ctx *dc, uint32_t index,
+                        uint32_t total) {
+    char started[32], finished[32], host[256] = "?", path8[3 * MAX_PATH];
+    utc_now(started, sizeof started);
+    ULONGLONG t0 = GetTickCount64();
+    to_utf8(path, path8, sizeof path8);
+    wchar_t full[MAX_PATH];
+    DWORD fl = GetFullPathNameW(path, MAX_PATH, full, NULL);
+    if (fl == 0 || fl >= MAX_PATH) wcsncpy_s(full, MAX_PATH, path, _TRUNCATE);
+    wchar_t hw[128];
+    DWORD hl = 128;
+    if (GetComputerNameW(hw, &hl)) to_utf8(hw, host, sizeof host);
+
+    wres w;
+    run_worker(o, worker, full, dc->now, dc->bytes, dc->len, &w);
+    utc_now(finished, sizeof finished);
+    qs_report_run run = {path8, started, finished, host, wcscmp(o->impl, L"c") == 0 ? "scalar-c" : "scalar-masm",
+                         GetTickCount64() - t0, dc->checked_utc, w.exit_code, w.launched};
+
+    const char *fail = NULL;
+    qs_cov_reason cr = QS_CR_WORKER_FAILED;
+    static char why_buf[160];
+    qs_report_view v;
+    memset(&v, 0, sizeof v);
+    const uint8_t *b = w.out.buf;
+    size_t n = w.out.len;
+    uint32_t jl = 0;
+    if (!w.launched) {
+        snprintf(why_buf, sizeof why_buf, "WORKER_LAUNCH_FAILED (Win32 error %lu)", w.launch_error);
+        fail = why_buf;
+    } else if (w.timed_out) {
+        fail = "WORKER_TIMEOUT";
+    } else if (w.exit_code == ERROR_NOT_ENOUGH_QUOTA) {
+        fail = "WORKER_CPU_LIMIT";
+    } else if (w.exit_code == QS_WORKER_EXIT_NOMEM) {
+        fail = "WORKER_OUT_OF_MEMORY";
+    } else if (w.exit_code != QS_WORKER_OK) {
+        snprintf(why_buf, sizeof why_buf, "WORKER_EXIT_0x%08lX", w.exit_code);
+        fail = why_buf;
+    } else if (w.out.overflow || n < 12 || memcmp(b, QS_PROTO_REPORT_MAGIC, 4) != 0 ||
+               (memcpy(&jl, b + 4, 4), jl > QS_PROTO_MAX_REPORT) || n != 12u + jl ||
+               memcmp(b + 8 + jl, QS_PROTO_END_MAGIC, 4) != 0) {
+        fail = "WORKER_PROTOCOL: bad frame";
+        cr = QS_CR_WORKER_PROTOCOL;
+    } else {
+        const char *why = NULL;
+        if (qs_report_check((const char *)b + 8, jl, &v, &why) != 0) {
+            snprintf(why_buf, sizeof why_buf, "WORKER_PROTOCOL: %s", why ? why : "invalid report");
+            fail = why_buf;
+            cr = QS_CR_WORKER_PROTOCOL;
+        }
+    }
+
+    char *json = NULL;
+    size_t json_len = 0;
+    int cls;
+    fprintf(g_human, "[%u/%u] %s\n", index, total, path8);
+    if (fail) {
+        json = failed_report(dc, fail, cr, &run, &json_len);
+        cls = 3;
+        fprintf(g_human, "  result: FAILED / %s   exit class 3 (analysis failed: NOT a clean result)\n", fail);
+    } else {
+        qs_json j;
+        qs_json_init(&j, 0, 0);
+        qs_json_obj_begin(&j);
+        qs_json_kstr(&j, "schema", QS_REPORT_SCHEMA);
+        qs_json_key(&j, "canonical");
+        const qs_jv_node *cn = &v.doc.v[v.canonical];
+        qs_json_raw(&j, (const char *)b + 8 + cn->off, cn->len);
+        qs_json_key(&j, "run_metadata");
+        qs_report_write_run_metadata(&j, &run);
+        qs_json_obj_end(&j);
+        if (qs_json_finish(&j) == QS_RC_OK) {
+            json = _strdup(j.buf);
+            json_len = j.len;
+        }
+        qs_json_free(&j);
+        cls = v.exit_class;
+        print_human(&v, NULL);
+        qs_report_view_free(&v);
+    }
+    free(w.out.buf);
+    if (json == NULL) return 3;
+    if (o->jsonl) {
+        fwrite(json, 1, json_len, stdout);
+        fputc('\n', stdout);
+    }
+    if (o->json_dir) {
+        const wchar_t *base = wcsrchr(full, L'\\');
+        base = base ? base + 1 : full;
+        wchar_t out[MAX_PATH];
+        swprintf(out, MAX_PATH, L"%s\\%04u_%s.json", o->json_dir, index, base);
+        FILE *f = _wfopen(out, L"wb");
+        if (f) {
+            fwrite(json, 1, json_len, f);
+            fclose(f);
+        } else {
+            fprintf(g_human, "  (could not write the JSON report)\n");
+            cls = cls < 3 ? 3 : cls;
+        }
+    }
+    free(json);
+    return cls;
+}
+
+static int usage(void) {
+    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--impl masm|c] [--timeout-ms N]\n"
+          "                   [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
+          "exit: 0 complete, no SUPPORTED finding (NOT 'no crypto'); 1 SUPPORTED finding; 2 partial;\n"
+          "      3 failed/unsupported; 64 usage; 65 signature DB refused\n",
+          stderr);
+    return EXIT_USAGE;
+}
+
+int wmain(int argc, wchar_t **argv) {
+    opts o = {NULL, NULL, NULL, NULL, NULL, 0, L"masm", 120000, 4096, 300};
+    g_human = stdout;
+    int first = argc;
+    for (int i = 1; i < argc; i++) {
+        const wchar_t *a = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
+        if (wcscmp(a, L"--jsonl") == 0) { o.jsonl = 1; continue; }
+        if (wcsncmp(a, L"--", 2) != 0) { first = i; break; }
+        if (val == NULL) return usage();
+        if (wcscmp(a, L"--db") == 0) o.db = val;
+        else if (wcscmp(a, L"--json-dir") == 0) o.json_dir = val;
+        else if (wcscmp(a, L"--impl") == 0) o.impl = val;
+        else if (wcscmp(a, L"--worker") == 0) o.worker = val;
+        else if (wcscmp(a, L"--worker-fault") == 0) o.fault = val;
+        else if (wcscmp(a, L"--state-dir") == 0) o.state_dir = val;
+        else if (wcscmp(a, L"--timeout-ms") == 0) o.timeout_ms = (uint32_t)_wtoi(val);
+        else if (wcscmp(a, L"--mem-mb") == 0) o.mem_mb = _wcstoui64(val, NULL, 10);
+        else if (wcscmp(a, L"--cpu-s") == 0) o.cpu_s = _wcstoui64(val, NULL, 10);
+        else return usage();
+        i++;
+    }
+    if (first >= argc || (wcscmp(o.impl, L"masm") != 0 && wcscmp(o.impl, L"c") != 0) || o.timeout_ms == 0 ||
+        o.mem_mb < 64 || o.mem_mb > (1u << 20) || o.cpu_s == 0 || o.cpu_s > 86400)
+        return usage();
+    if (o.jsonl) g_human = stderr;
+
+    wchar_t self[MAX_PATH], dir[MAX_PATH], wpath[MAX_PATH], dbpath[MAX_PATH];
+    DWORD sl = GetModuleFileNameW(NULL, self, MAX_PATH);
+    if (sl == 0 || sl >= MAX_PATH) return EXIT_USAGE;
+    wcscpy_s(dir, MAX_PATH, self);
+    wchar_t *slash = wcsrchr(dir, L'\\');
+    if (slash) *slash = 0;
+    swprintf(wpath, MAX_PATH, L"%s\\qs-worker.exe", dir);
+    swprintf(dbpath, MAX_PATH, L"%s\\m1.qsdb", dir);
+    const wchar_t *worker = o.worker ? o.worker : wpath;
+
+    /* signature DB: verified here (refusal => 65), and again inside every worker */
+    uint64_t dlen = 0;
+    uint8_t *dbb = read_small(o.db ? o.db : dbpath, QS_PROTO_MAX_DB, &dlen);
+    if (dbb == NULL) {
+        fprintf(stderr, "quantumscan: cannot read the signature DB (%ls)\n", o.db ? o.db : dbpath);
+        return EXIT_DB;
+    }
+    qs_trusted_key keys[1];
+    unsigned nk = qs_trusted_keys(keys);
+    wchar_t sp[MAX_PATH];
+    state_path(&o, sp);
+    uint64_t last = sp[0] ? last_seen_read(sp) : 0;
+    db_ctx dc = {NULL, dbb, (uint32_t)dlen, (uint64_t)time(NULL), ""};
+    utc_now(dc.checked_utc, sizeof dc.checked_utc);
+    qs_sigdb db;
+    qs_sigdb_rc dr = qs_sigdb_load(dbb, dlen, keys, nk, dc.now, last, &db);
+    if (dr != QS_DB_OK) {
+        fprintf(stderr, "quantumscan: signature DB refused: %s%s\n", qs_sigdb_rc_name(dr),
+                nk == 0 ? " (this build trusts no DB key: release key handling is out of scope in M1)" : "");
+        free(dbb);
+        return EXIT_DB;
+    }
+    if (sp[0] && db.db_version > last) last_seen_write(sp, db.db_version);
+    dc.db = &db;
+    fprintf(g_human, "QuantumScan %s  DB v%llu (%u entries, signer %s)  scanner %s\n", qs_version_string(),
+            (unsigned long long)db.db_version, db.n, db.signer, wcscmp(o.impl, L"c") == 0 ? "scalar-c" : "scalar-masm");
+
+    int worst = 0;
+    uint32_t total = (uint32_t)(argc - first);
+    for (int i = first; i < argc; i++) {
+        int c = process_file(&o, worker, argv[i], &dc, (uint32_t)(i - first + 1), total);
+        if (c > worst) worst = c;
+    }
+    static const char *const meaning[] = {
+        "analysis complete, no SUPPORTED finding in scope (this is NOT a statement that no crypto exists)",
+        "analysis complete, at least one SUPPORTED finding", "partial analysis for at least one input",
+        "analysis failed or input unsupported for at least one input"};
+    fprintf(g_human, "exit %d: %s\nnot performed in this version: instruction decoding, reachability, DER key walk, "
+                     ".NET IL, runtime observation, non-ASCII strings, signature validity\n",
+            worst, meaning[worst]);
+    qs_sigdb_free(&db);
+    free(dbb);
+    return worst;
+}

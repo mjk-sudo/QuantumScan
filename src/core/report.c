@@ -249,7 +249,7 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     qs_json_obj_end(j);
 }
 
-static void run_meta(qs_json *j, const qs_report_run *r) {
+void qs_report_write_run_metadata(qs_json *j, const qs_report_run *r) {
     qs_json_obj_begin(j);
     qs_json_kstr(j, "input_path", r->input_path_utf8);
     qs_json_kstr(j, "started_utc", r->started_utc);
@@ -270,7 +270,7 @@ qs_rc qs_report_write(qs_json *j, const qs_model *m, const qs_report_info *in, i
     canonical(j, m, in);
     if (!canonical_only) {
         qs_json_key(j, "run_metadata");
-        run_meta(j, &in->run);
+        qs_report_write_run_metadata(j, &in->run);
     }
     qs_json_obj_end(j);
     return j->err;
