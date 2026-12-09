@@ -126,8 +126,11 @@ static int number(P *p, qs_jv_node *nd) {
     if (t[i] == '0' && i + 1 < n && t[i + 1] >= '0' && t[i + 1] <= '9') return -1; /* leading zero */
     uint64_t v = 0;
     while (i < n && t[i] >= '0' && t[i] <= '9') {
-        if (v > (UINT64_MAX - 9) / 10) return -1;
-        v = v * 10 + (uint64_t)(t[i] - '0');
+        uint64_t d = (uint64_t)(t[i] - '0');
+        /* exact: v * 10 + d <= UINT64_MAX (T10 fuzz find: the old (MAX - 9) / 10 bound
+         * refused 18446744073709551610..615, which hostile PE headers legitimately carry) */
+        if (v > (UINT64_MAX - d) / 10) return -1;
+        v = v * 10 + d;
         i++;
     }
     if (i < n && (t[i] == '.' || t[i] == 'e' || t[i] == 'E')) return -1; /* integers only */
@@ -145,7 +148,6 @@ static int lit(P *p, const char *w) {
 }
 
 static int value(P *p, uint32_t *out, int depth) {
-    if (depth > MAX_DEPTH) return -1;
     ws(p);
     if (p->i >= p->d->len) return -1;
     uint32_t idx;
@@ -157,6 +159,7 @@ static int value(P *p, uint32_t *out, int depth) {
     uint8_t type;
     uint32_t soff = 0, slen = 0;
     if (c == '{' || c == '[') {
+        if (depth >= MAX_DEPTH) return -1; /* at most MAX_DEPTH nested containers (root = depth 0) */
         type = c == '{' ? QS_JV_OBJ : QS_JV_ARR;
         p->d->v[idx].type = type;
         r = container(p, idx, c == '{', depth);

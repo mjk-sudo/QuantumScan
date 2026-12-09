@@ -443,9 +443,8 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
     } else if (w.exit_code != QS_WORKER_OK) {
         snprintf(why_buf, sizeof why_buf, "WORKER_EXIT_0x%08lX", w.exit_code);
         fail = why_buf;
-    } else if (w.out.overflow || n < 12 || memcmp(b, QS_PROTO_REPORT_MAGIC, 4) != 0 ||
-               (memcpy(&jl, b + 4, 4), jl > QS_PROTO_MAX_REPORT) || n != 12u + jl ||
-               memcmp(b + 8 + jl, QS_PROTO_END_MAGIC, 4) != 0) {
+    } else if (w.out.overflow || qs_proto_check_report_frame(b, n, &jl) != 0) {
+
         fail = "WORKER_PROTOCOL: bad frame";
         cr = QS_CR_WORKER_PROTOCOL;
     } else {

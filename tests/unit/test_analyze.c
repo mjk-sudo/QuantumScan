@@ -165,6 +165,32 @@ static void cert_context(void) {
     free(p);
 }
 
+/* T10 fuzz find (fuzz_pe): ImageBase = UINT64_MAX is a legal (hostile) header value; the
+ * report must still pass the controller's check, i.e. the strict reader takes 2^64 - 1. */
+static void max_u64_fields(void) {
+    QS_REQUIRE(setup());
+    size_t n;
+    uint8_t *p = read_corpus("pk_plain.bin", &n);
+    QS_REQUIRE(p && n > 0x40);
+    uint32_t lfanew;
+    memcpy(&lfanew, p + 0x3C, 4);
+    QS_REQUIRE((size_t)lfanew + 24 + 32 <= n);
+    memset(p + lfanew + 24 + 24, 0xFF, 8); /* PE32+ optional header: ImageBase at +24 */
+    qs_analysis a;
+    char *js = NULL;
+    size_t jl;
+    QS_REQUIRE(run(p, n, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+    QS_CHECK(strstr(js, "\"image_base\":18446744073709551615") != NULL);
+    qs_report_view v;
+    const char *why = NULL;
+    QS_CHECK(qs_report_check(js, jl, &v, &why) == 0);
+    if (why) fprintf(stdout, "    why: %s\n", why);
+    else qs_report_view_free(&v);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+}
+
 static void corpus(void) {
     QS_REQUIRE(setup());
     char pattern[MAX_PATH];
@@ -266,4 +292,4 @@ static void check_rejects(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(synthetic), QS_T(cert_context), QS_T(corpus), QS_T(check_rejects))
+QS_TEST_MAIN(QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects))

@@ -79,6 +79,19 @@ add_library(qs_core STATIC
 target_include_directories(qs_core PUBLIC include PRIVATE src)
 target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 
+# ---- T10: fuzz build (preset msvc-fuzz) builds the libFuzzer harnesses and nothing else ----
+if(QS_FUZZ)
+  target_compile_definitions(qs_flags INTERFACE QS_FUZZING)
+  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto)
+    add_executable(${_h} fuzz/${_h}.c)
+    target_link_libraries(${_h} PRIVATE qs_core)
+    target_include_directories(${_h} PRIVATE src src/app)
+  endforeach()
+  # fuzz_db compiles its own copy of the loader with the signature bypass (see sigdb.c)
+  target_sources(fuzz_db PRIVATE src/core/sigdb.c)
+  target_compile_definitions(fuzz_db PRIVATE QS_SIGDB_FUZZ_NOVERIFY)
+  return()
+endif()
 # ---- tests ------------------------------------------------------------------
 enable_testing()
 
@@ -119,6 +132,7 @@ qs_add_unit_test(test_strings tests/unit/test_strings.c)
 qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_sigdb tests/unit/test_sigdb.c)
+qs_add_unit_test(test_jsonv tests/unit/test_jsonv.c)
 qs_add_unit_test(test_analyze tests/unit/test_analyze.c)
 add_dependencies(test_analyze qs_testdata_pe)
 target_compile_definitions(test_analyze PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")

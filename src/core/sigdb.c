@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The signature bypass exists only for the fuzz harness and cannot reach a product build:
+ * CMake defines QS_FUZZING only when QS_FUZZ=ON, which builds nothing but fuzz targets. */
+#if defined(QS_SIGDB_FUZZ_NOVERIFY) && !defined(QS_FUZZING)
+#error "QS_SIGDB_FUZZ_NOVERIFY is for fuzz builds only"
+#endif
+
 static const uint8_t MAGIC[8] = {'Q', 'S', 'D', 'B', '\r', '\n', 0x1A, '\n'};
 
 const char *qs_sigdb_rc_name(qs_sigdb_rc rc) {
@@ -159,6 +165,10 @@ qs_sigdb_rc qs_sigdb_load(const uint8_t *data, uint64_t size, const qs_trusted_k
     }
     if (off != size) return QS_DB_BAD_LAYOUT; /* trailing bytes */
 
+#ifdef QS_SIGDB_FUZZ_NOVERIFY
+    /* fuzz_db only (T10): skip 2 and 3 so the record parser behind them is reachable */
+    (void)signed_len, (void)keys, (void)nkeys;
+#else
     /* 2. every signature must verify against a trusted key (all-must-verify policy) */
     for (uint32_t i = 0; i < nsig; i++) {
         if (s[i].alg != QS_SIGALG_ECDSA_P384_SHA384) return QS_DB_SIG_UNKNOWN_ALG;
@@ -178,6 +188,7 @@ qs_sigdb_rc qs_sigdb_load(const uint8_t *data, uint64_t size, const qs_trusted_k
     uint8_t h[32];
     if (qs_hash(QS_HASH_SHA256, data + QS_SIGDB_HEADER, plen, h, sizeof h) != QS_RC_OK) return QS_DB_CRYPTO;
     if (memcmp(h, data + 48, 32) != 0) return QS_DB_PAYLOAD_HASH;
+#endif
 
     /* 4. expiry, 5. rollback */
     if (now >= expiry) return QS_DB_EXPIRED;

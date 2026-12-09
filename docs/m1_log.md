@@ -541,3 +541,44 @@ UNRESOLVED only. kernel32: 30 evidence items, all BYTE_PATTERN with CODE_SIGNING
 ### Not done / open
 Multi-signature policy (all-must-verify) still awaits confirmation. No mutation run on
 analyze.c yet. Fuzz harnesses for jsonv / report_check belong to T10.
+## T10: fuzz harnesses (2026-12-09)
+
+What: three libFuzzer harnesses (`fuzz/`, preset msvc-fuzz = libFuzzer + ASan, RelWithDebInfo;
+that preset builds nothing but the harnesses):
+- `fuzz_pe`: whole per-file pipeline (qs_analyze: PE parse, tables, .pdata, security,
+  packing, MASM byte scan, classification, report). Invariants per input: MASM and C kernels
+  give byte-identical canonical JSON; our own report passes qs_report_check; recomputed exit
+  class == model exit class. DB built and signed in memory with a fresh key.
+- `fuzz_db`: signature-DB loader with the signature and payload-hash checks bypassed
+  (QS_SIGDB_FUZZ_NOVERIFY; sigdb.c #errors unless QS_FUZZING, which only the fuzz preset
+  defines). Checked: a DB with a flipped signature byte reaches the same 88 features as the
+  valid one. Invariants: patterns inside the owned copy, valid kind/length, ids increasing,
+  scanning the DB's own bytes never fails.
+- `fuzz_worker_proto`: the controller's frame check (now shared: qs_proto_check_report_frame
+  in proto.h) + qs_report_check + the controller's wrap. Invariants: canonical span inside
+  the text and re-parses; exit class 0..3; wrapped report re-parses.
+Seeds (tools/fuzz_seeds.py, from build outputs, not committed): pe 100 test PEs, db 8
+(m1.qsdb / m1.unsigned + flips + cut), proto 12. Runner: scripts/fuzz.ps1. CI (scripts/ci.cmd)
+now also builds msvc-fuzz and runs each harness for 30 s.
+
+### Crash found and fixed (smoke run, < 1 s into fuzz_pe)
+`crash-e5589c68...` (4008 bytes): a PE with ImageBase = 0xFFFFFFFFFFFFFFFF. The worker's
+report was valid JSON, but the strict reader refused it ("not strict JSON"): its overflow
+bound `v > (UINT64_MAX - 9) / 10` rejected 18446744073709551610..615. In the product that
+file would have ended as FAILED / WORKER_PROTOCOL (fail-safe, but wrong). Fix: exact bound
+`v > (UINT64_MAX - d) / 10`. Regressions: tests/unit/test_jsonv.c (integer bounds both
+sides, strictness, depth, width, node budget, truncations) and test_analyze max_u64_fields
+(pk_plain.bin with ImageBase patched to 2^64-1); both FAIL before the fix and pass after.
+Writing test_jsonv also showed the depth limit allowed 65 nested containers against the
+documented 64; now exactly 64. The reproducer passes; it is kept out of git (build output).
+
+### Campaign: 1800 s per harness, run in parallel (part of it alongside a CI run)
+```
+fuzz_pe            172,775 execs    95/s   ft 2798 -> 4999   corpus 948    0 crashes   peak 818 MB
+fuzz_db        108,207,796 execs 60082/s   ft  244 ->  250   corpus 109    0 crashes   peak 502 MB
+fuzz_worker_proto 46,384,126 execs 25754/s ft 1104 -> 1227   corpus 2762   0 crashes   peak 554 MB
+```
+"Done N runs in 1801 second(s)" for each. fuzz_pe is slow by design (two full analyses and
+two reports per input). fuzz_db's coverage plateaued early: the loader is small.
+
+### Tests: CI msvc-debug 20/20, msvc-release 19/19, msvc-asan 20/20, fuzz smoke 3 x 30 s, 0 crashes
