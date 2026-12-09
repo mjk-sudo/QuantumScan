@@ -178,5 +178,5 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | CPUID / XGETBV bit positions (Intel SDM Vol. 2A, Vol. 1 ch. 13) | M2 | Verify at M2 start |
 | CycloneDX target version and schema | M2 | Verify at M2 start |
 | Hybrid-image field semantics plus a real ARM64X/ARM64EC test image | T3 | Needs your approval (VS ARM64EC build tools, or a sourced binary) |
-| CNG ECDSA signature encoding | T9 | Experiment, then record here |
-| Multi-signature policy (all vs any) | T9 | Owner decision pending |
+| CNG ECDSA signature encoding | T9 | Closed: raw r‖s, verified by experiment (§8) |
+| Multi-signature policy (all vs any) | T9 | Implemented as all-must-verify; owner decision still pending at M1 exit |

@@ -1,0 +1,64 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 794125128
+INFO: Loaded 1 modules   (776 inline 8-bit counters): 776 [00007FF6E6F73000, 00007FF6E6F73308), 
+INFO:       75 files found in E:\QuantumScan\build\msvc-fuzz\corpus\fuzz_db
+INFO:        8 files found in E:\QuantumScan\build\msvc-fuzz\seeds\db
+INFO: seed corpus: files: 83 min: 1b max: 2899b total: 171174b rss: 41Mb
+#85	INITED ft: 244 corp: 58/127Kb exec/s: 0 rss: 44Mb
+#19306	NEW    ft: 245 corp: 59/130Kb lim: 3086 exec/s: 0 rss: 108Mb L: 2895/2899 MS: 1 ChangeBinInt-
+#51295	NEW    ft: 246 corp: 60/133Kb lim: 3394 exec/s: 0 rss: 221Mb L: 2895/2899 MS: 4 ChangeBit-ShuffleBytes-ChangeBinInt-ChangeBit-
+#131072	pulse  ft: 246 corp: 60/133Kb lim: 4182 exec/s: 65536 rss: 403Mb
+#262144	pulse  ft: 246 corp: 60/133Kb lim: 5490 exec/s: 65536 rss: 456Mb
+#386586	REDUCE ft: 246 corp: 60/133Kb lim: 6726 exec/s: 55226 rss: 477Mb L: 2796/2899 MS: 2 ChangeBit-EraseBytes-
+#524288	pulse  ft: 246 corp: 60/133Kb lim: 8094 exec/s: 58254 rss: 483Mb
+#1048576	pulse  ft: 246 corp: 60/133Kb lim: 13311 exec/s: 55188 rss: 496Mb
+#1200562	NEW    ft: 247 corp: 61/136Kb lim: 14832 exec/s: 54571 rss: 497Mb L: 2895/2899 MS: 5 ChangeBit-ChangeBit-ChangeBinInt-ChangeBinInt-CMP- DE: "XS\030k\000\000\000\000"-
+#2097152	pulse  ft: 247 corp: 61/136Kb lim: 16384 exec/s: 56679 rss: 498Mb
+#4058491	REDUCE ft: 247 corp: 61/136Kb lim: 16384 exec/s: 58818 rss: 498Mb L: 2788/2899 MS: 4 CrossOver-InsertByte-ChangeBinInt-EraseBytes-
+#4194304	pulse  ft: 247 corp: 61/136Kb lim: 16384 exec/s: 58254 rss: 498Mb
+#5994942	REDUCE ft: 247 corp: 61/136Kb lim: 16384 exec/s: 58773 rss: 499Mb L: 84/2899 MS: 1 EraseBytes-
+#7479028	REDUCE ft: 247 corp: 61/136Kb lim: 16384 exec/s: 59357 rss: 499Mb L: 2893/2899 MS: 1 EraseBytes-
+#8388608	pulse  ft: 247 corp: 61/136Kb lim: 16384 exec/s: 59493 rss: 499Mb
+#10457324	NEW    ft: 248 corp: 62/139Kb lim: 16384 exec/s: 60099 rss: 499Mb L: 2895/2899 MS: 1 CMP- DE: ")\000\000\000\000\000\000\000"-
+#16777216	pulse  ft: 248 corp: 62/139Kb lim: 16384 exec/s: 60349 rss: 500Mb
+#17155754	REDUCE ft: 248 corp: 62/138Kb lim: 16384 exec/s: 60407 rss: 500Mb L: 1656/2899 MS: 5 ShuffleBytes-InsertByte-CopyPart-EraseBytes-PersAutoDict- DE: ")\000\000\000\000\000\000\000"-
+#17179032	REDUCE ft: 248 corp: 62/137Kb lim: 16384 exec/s: 60277 rss: 500Mb L: 1634/2899 MS: 3 ChangeASCIIInt-InsertByte-EraseBytes-
+#17186080	REDUCE ft: 248 corp: 62/137Kb lim: 16384 exec/s: 60302 rss: 500Mb L: 1491/2899 MS: 3 ChangeBinInt-ShuffleBytes-EraseBytes-
+#17232187	REDUCE ft: 248 corp: 62/137Kb lim: 16384 exec/s: 60252 rss: 500Mb L: 1479/2899 MS: 2 ChangeBit-EraseBytes-
+#17234121	REDUCE ft: 248 corp: 62/137Kb lim: 16384 exec/s: 60259 rss: 500Mb L: 1075/2899 MS: 4 CMP-ChangeByte-PersAutoDict-EraseBytes- DE: "E\000C\000D\000H\000_\020P\0002\0005\0006\000"-")\000\000\000\000\000\000\000"-
+#17235754	REDUCE ft: 248 corp: 62/137Kb lim: 16384 exec/s: 60264 rss: 500Mb L: 689/2899 MS: 3 PersAutoDict-PersAutoDict-EraseBytes- DE: "E\000C\000D\000H\000_\020P\0002\0005\0006\000"-"E\000C\000D\000H\000_\020P\0002\0005\0006\000"-
+#17268715	REDUCE ft: 248 corp: 62/137Kb lim: 16384 exec/s: 60380 rss: 500Mb L: 683/2899 MS: 1 EraseBytes-
+#17272451	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60393 rss: 500Mb L: 439/2899 MS: 1 EraseBytes-
+#17297769	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60270 rss: 500Mb L: 356/2899 MS: 1 EraseBytes-
+#17299448	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60276 rss: 500Mb L: 276/2899 MS: 4 ChangeBit-PersAutoDict-InsertByte-EraseBytes- DE: ")\000\000\000\000\000\000\000"-
+#17309470	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60311 rss: 500Mb L: 242/2899 MS: 2 InsertByte-EraseBytes-
+#17335041	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60400 rss: 500Mb L: 211/2899 MS: 1 EraseBytes-
+#17365962	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60298 rss: 500Mb L: 182/2899 MS: 1 EraseBytes-
+#17416273	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60263 rss: 500Mb L: 160/2899 MS: 1 EraseBytes-
+#17429284	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60308 rss: 500Mb L: 118/2899 MS: 1 EraseBytes-
+#17505903	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60365 rss: 500Mb L: 107/2899 MS: 1 EraseBytes-
+#17644613	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60426 rss: 500Mb L: 105/2899 MS: 3 CrossOver-ChangeASCIIInt-EraseBytes-
+#17676997	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60331 rss: 500Mb L: 101/2899 MS: 3 ChangeASCIIInt-ChangeBinInt-EraseBytes-
+#18778842	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60382 rss: 500Mb L: 100/2899 MS: 3 ShuffleBytes-PersAutoDict-EraseBytes- DE: "XS\030k\000\000\000\000"-
+#18902185	REDUCE ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60390 rss: 500Mb L: 92/2899 MS: 2 ChangeByte-EraseBytes-
+#33554432	pulse  ft: 248 corp: 62/136Kb lim: 16384 exec/s: 60349 rss: 500Mb
+#34462198	NEW    ft: 249 corp: 63/139Kb lim: 16384 exec/s: 60354 rss: 500Mb L: 2895/2899 MS: 2 ChangeBinInt-ChangeByte-
+#40200050	REDUCE ft: 249 corp: 63/139Kb lim: 16384 exec/s: 60360 rss: 500Mb L: 2817/2899 MS: 2 ShuffleBytes-EraseBytes-
+#49879434	NEW    ft: 250 corp: 64/142Kb lim: 16384 exec/s: 60313 rss: 501Mb L: 2895/2899 MS: 4 ChangeByte-ChangeByte-ShuffleBytes-ShuffleBytes-
+#51904716	REDUCE ft: 250 corp: 64/142Kb lim: 16384 exec/s: 60284 rss: 502Mb L: 2807/2899 MS: 2 CrossOver-EraseBytes-
+#67108864	pulse  ft: 250 corp: 64/142Kb lim: 16384 exec/s: 60295 rss: 502Mb
+#73297791	REDUCE ft: 250 corp: 64/142Kb lim: 16384 exec/s: 60277 rss: 502Mb L: 84/2899 MS: 4 CopyPart-ShuffleBytes-ChangeByte-EraseBytes-
+#103016161	REDUCE ft: 250 corp: 64/141Kb lim: 16384 exec/s: 60102 rss: 502Mb L: 2247/2899 MS: 5 InsertRepeatedBytes-ShuffleBytes-PersAutoDict-CMP-EraseBytes- DE: ")\000\000\000\000\000\000\000"-"_\010\000\000\000\000\000\000"-
+#108207796	DONE   ft: 250 corp: 64/141Kb lim: 16384 exec/s: 60082 rss: 502Mb
+###### Recommended dictionary. ######
+"XS\030k\000\000\000\000" # Uses: 3619909
+")\000\000\000\000\000\000\000" # Uses: 2836037
+"E\000C\000D\000H\000_\020P\0002\0005\0006\000" # Uses: 2545077
+"_\010\000\000\000\000\000\000" # Uses: 110105
+###### End of recommended dictionary. ######
+Done 108207796 runs in 1801 second(s)
+stat::number_of_executed_units: 108207796
+stat::average_exec_per_sec:     60082
+stat::new_units_added:          34
+stat::slowest_unit_time_sec:    0
+stat::peak_rss_mb:              502

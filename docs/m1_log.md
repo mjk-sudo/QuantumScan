@@ -626,6 +626,28 @@ length (06 09 ...) that the M1 DB matches; none contains the UTF-16 CNG names; l
 only; library-embedded crypto needs M2 (OID content with context, constants, code references).
 No detection metrics are quoted (M1 plan).
 
-Never executed: the samples are only read. qs-worker.exe (debug and release) imports no
-CreateProcess*/LoadLibrary*/ShellExecute*/WinExec (qs-pedump --tables), and the T11 sandbox
-probe shows the worker cannot start a process.
+Never executed: the samples are only read. qs-worker.exe imports no CreateProcess*/
+ShellExecute*/WinExec (qs-pedump --tables), and the T11 sandbox probe shows the worker cannot
+start a process. [Corrected at M1 exit: the debug worker does import
+VCRUNTIME140D.dll!__vcrt_LoadLibraryExW, from the debug C runtime; the release worker imports
+no LoadLibrary*. No project code calls a loader. The original sentence said neither build did.]
+
+## M1 exit check (2026-12-09)
+
+Full write-up: docs/M1_REPORT.md. Fresh runs on this date:
+```
+scripts\ci.cmd: msvc-debug 20/20, msvc-release 19/19, msvc-asan 20/20,
+  fuzz smoke fuzz_pe/fuzz_db/fuzz_worker_proto exit=0 crashes=0; ALL PRESETS PASSED, exit 0
+test_guardpage: 4/4 in all three presets
+corpus/scripts/verify.py: 24/24 samples match their manifests (1388 imports by IAT slot,
+  18 of them by ordinal, 72 section RVAs checked); quantumscan exit code 0
+traceability (44 reports: 20 System32 copies + 24 corpus): evidence 551, findings 36,
+  untraceable 0; 2 PACKING_INDICATOR items are file-level (rule id + value, no byte location)
+imports (qs-pedump --tables): release qs-worker none of CreateProcess*/LoadLibrary*/
+  ShellExecute*/WinExec/CreateFileMapping*/MapViewOfFile*; debug qs-worker only
+  VCRUNTIME140D!__vcrt_LoadLibraryExW (debug CRT); CreateProcessW only in qs-worker-faulty
+  (QS_WORKER_FAULTS)
+```
+Fuzz campaign logs (1801 s each, 0 crashes) committed in docs/fuzz/m1_campaign/.
+All exit criteria met. Open with the owner: multi-signature policy (D10), whether 30 min of
+fuzzing per harness is enough.

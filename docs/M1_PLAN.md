@@ -223,17 +223,17 @@ counts of samples only.
 
 ## M1 exit criteria (from the brief, made checkable)
 
-- [ ] `scripts\ci.cmd` green on `msvc-debug` and `msvc-asan`.
-- [ ] Guard-page suite clean.
-- [ ] Each fuzz harness ≥ 30 min, zero crashes, logs committed.
-- [ ] Controlled corpus (mbedTLS, libsodium, wolfSSL + negatives) analyzed;
+- [x] `scripts\ci.cmd` green on `msvc-debug` and `msvc-asan`.
+- [x] Guard-page suite clean.
+- [x] Each fuzz harness ≥ 30 min, zero crashes, logs committed.
+- [x] Controlled corpus (mbedTLS, libsodium, wolfSSL + negatives) analyzed;
       structural evidence matches manifests; failed/packed/unsupported cases
       reported as such.
-- [ ] No sample ever executed.
-- [ ] Every evidence item traceable (rule id/version, DB hash/signer, tool
+- [x] No sample ever executed.
+- [x] Every evidence item traceable (rule id/version, DB hash/signer, tool
       version, input SHA-256).
-- [ ] `docs/SPEC.md`, `PROJECT_RULES.md`, `docs/sources.md`, `docs/m1_log.md` updated.
-- [ ] Milestone report: built / tested (real output) / not done / limitations.
+- [x] `docs/SPEC.md`, `PROJECT_RULES.md`, `docs/sources.md`, `docs/m1_log.md` updated.
+- [x] Milestone report: built / tested (real output) / not done / limitations.
 
 ## Permissions I will ask for during M1 (not yet granted)
 

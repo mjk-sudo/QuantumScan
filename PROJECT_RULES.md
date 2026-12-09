@@ -1,7 +1,7 @@
 # QuantumScan — project rules
 
 Static scanner for quantum-vulnerable public-key crypto in Windows x64 PE files.
-Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 (T0-T12 done (T10: 3 libFuzzer harnesses; T12: 24-sample corpus, downloads in E:\QuantumScan-downloads); quantumscan.exe + sandboxed worker; MASM kernels: scanner, histogram, text runs; D9/D10)**.
+Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 done (T0-T12, exit check 2026-12-09: `docs/M1_REPORT.md`)**. Next: M2, not started and not yet approved. Corpus downloads live in E:\QuantumScan-downloads (outside the repo).
 
 ## Hard rules
 - Never claim more than the evidence proves; scope every claim to its evidence class.
@@ -43,7 +43,7 @@ scripts\build.cmd msvc-debug test            :: configure + build + ctest
 scripts\build.cmd msvc-debug test "-DQS_X=ON" :: extra -D args MUST be quoted (cmd splits at '=')
 scripts\ci.cmd                               :: debug + release + asan, build + test
 ```
-- Presets: `msvc-debug`, `msvc-release` (RelWithDebInfo), `msvc-asan`, `msvc-fuzz` (T10; not yet exercised).
+- Presets: `msvc-debug`, `msvc-release` (RelWithDebInfo), `msvc-asan`, `msvc-fuzz` (libFuzzer + ASan harnesses only; run with `scripts\fuzz.ps1`).
 - build.cmd exit codes: 0 ok, 64 usage, 70 VS not found, 71 wrong link.exe, 72 wrong cl.exe, otherwise the failing step's code.
 - `-D` options are cached per preset. If you pass `"-DQS_SELFTEST_FAIL=ON"`, reset it with `"-DQS_SELFTEST_FAIL=OFF"`.
 - New unit test: add `tests/unit/test_<name>.c` ending in `QS_TEST_MAIN(QS_T(fn), ...)` and register it with `qs_add_unit_test` in CMakeLists.txt.

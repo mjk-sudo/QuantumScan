@@ -1,0 +1,18 @@
+﻿fuzz_pe exit=0 crashes=0 last: #172775	DONE   ft: 4999 corp: 715/5424Kb lim: 53760 exec/s: 95 rss: 818Mb
+    stat::number_of_executed_units: 172775
+    stat::average_exec_per_sec:     95
+    stat::new_units_added:          2588
+    stat::slowest_unit_time_sec:    0
+    stat::peak_rss_mb:              818
+fuzz_db exit=0 crashes=0 last: #108207796	DONE   ft: 250 corp: 64/141Kb lim: 16384 exec/s: 60082 rss: 502Mb
+    stat::number_of_executed_units: 108207796
+    stat::average_exec_per_sec:     60082
+    stat::new_units_added:          34
+    stat::slowest_unit_time_sec:    0
+    stat::peak_rss_mb:              502
+fuzz_worker_proto exit=0 crashes=0 last: #46384126	DONE   ft: 1227 corp: 228/378Kb lim: 65536 exec/s: 25754 rss: 554Mb
+    stat::number_of_executed_units: 46384126
+    stat::average_exec_per_sec:     25754
+    stat::new_units_added:          3469
+    stat::slowest_unit_time_sec:    0
+    stat::peak_rss_mb:              554

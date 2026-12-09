@@ -1,7 +1,8 @@
 # QuantumScan — Specification (v0.2, approved for M1 with required changes applied)
 
 Status: v0.1 reviewed and approved for M1 subject to the changes recorded in
-this version. Nothing in this document is implemented yet. Verified facts and
+this version. M1 is implemented (status, real test output and deviations from this
+spec: `docs/M1_REPORT.md`). Verified facts and
 their citations live in `docs/sources.md` (T0, 2026-12-07).
 Items marked **TODO-VERIFY** have not been checked against a primary source and
 must not be coded as fact until they are.
@@ -257,7 +258,8 @@ Vol. 1 ch. 13 (XCR0) before coding constants.
   and multi-signature support stay so ML-DSA can be added later. ML-DSA in CNG
   is **CONFLICTED** (docs say Windows 11 24H2+, but SDK 10.0.26100 bcrypt.h
   has no define; docs/sources.md §7). The ECDSA signature encoding in CNG
-  (raw r‖s vs DER) is **TODO-VERIFY**, settled by experiment in T9.
+  (raw r‖s vs DER) was settled by experiment in T9: raw r‖s, 96 bytes
+  (docs/sources.md §8).
 - **Tooling:** `qsdb-tool` with `build` (from a source manifest with
   citations), `sign`, `verify`, `inspect`. Private signing keys are never
   committed; dev keys live outside the repo, are named `*-DEV-ONLY*`, and the
@@ -324,7 +326,8 @@ that maps them as an image.
 
 ## 11. Milestones
 
-M1 (P0) — foundation (task list in `docs/M1_PLAN.md`).
+M1 (P0) — foundation (task list in `docs/M1_PLAN.md`). Done 2026-12-09; exit check and
+milestone report in `docs/M1_REPORT.md`.
 M2 (P1) — RSA/P-256 vertical slice, CBOM, MASM scanner + DER walker.
 M3 (P2) — MASM decoder, Zydis oracle, recursive descent, RIP resolver.
 M4+ (P3) — not started.
@@ -343,3 +346,4 @@ M4+ (P3) — not started.
 | D8 | UNWIND_INFO version 2: decode the layout as observed from dumpbin's behaviour, labelled tool-derived (not documented) in reports and sources.md | 2026-12-08 |
 | D9 | Course requirement (COAL): assembly is compulsory. Core routines move to MASM x64 now, not M2/M3: byte scanner, entropy histogram, string extraction, then the DER walker. Each keeps a C twin as test oracle and C stays for PE parsing, model and report. Due within 2 weeks with a viva: assembly must be readable and commented; a working demo takes priority over breadth | 2026-12-08 |
 | D10 | T9: DB source manifest is TAB-separated text (db/m1_db.tsv), not JSON (no JSON parser needed in C; same fields incl. required citation). Multi-signature policy implemented as all-must-verify, pending owner confirmation. Dev public-key embedding moves to T11 (controller), via qsdb-tool pubkey-header | 2026-12-08 |
+| D11 | M1 exit check run 2026-12-09 (docs/M1_REPORT.md). Fuzz campaign logs committed under docs/fuzz/m1_campaign; fuzz seeds are generated from build outputs by tools/fuzz_seeds.py instead of checked in (§10 said "checked in"). Python oracle venv (D2) not created in M1: dumpbin and MSVC MAP files served as the oracles | 2026-12-09 |
