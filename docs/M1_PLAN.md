@@ -249,3 +249,4 @@ counts of samples only.
 - T9: multi-signature policy — require **all** present signatures to verify
   (my proposal) or **at least one trusted**?
 - T10: is 30 min per fuzz harness enough for M1 exit, or do you want longer?
+  Answered: 30 min is enough (SPEC D13).

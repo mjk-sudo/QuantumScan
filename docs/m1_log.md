@@ -654,3 +654,6 @@ fuzzing per harness is enough.
 
 Decision (2026-12-09, owner: "Yes, all must verify"): multi-signature policy confirmed as
 all-must-verify (SPEC D12). Already implemented in T9; test_sigdb multi_sig covers it (7/7 pass).
+
+Decision (2026-12-09, owner: "30 min is enough"): 30 min of fuzzing per harness suffices for
+the M1 exit (SPEC D13). M1 has no open owner questions left.
