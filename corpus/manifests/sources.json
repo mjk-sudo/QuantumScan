@@ -1,0 +1,26 @@
+[
+  {
+    "name": "mbedtls",
+    "version": "3.6.8",
+    "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2",
+    "size": 5558127,
+    "sha256": "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b",
+    "verified_by": "sha256 matches (GitHub release notes, tag mbedtls-3.6.8)"
+  },
+  {
+    "name": "libsodium",
+    "version": "1.0.22",
+    "url": "https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22.tar.gz",
+    "size": 2008529,
+    "sha256": "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349",
+    "verified_by": "minisign Ed25519 OK (trusted comment: timestamp:1775774745\tfile:libsodium-1.0.22.tar.gz\thashed); modified copy refused"
+  },
+  {
+    "name": "wolfssl",
+    "version": "5.9.4",
+    "url": "https://www.wolfssl.com/wolfssl-5.9.4.zip",
+    "size": 36334939,
+    "sha256": "9cd0d69d208d025b16836c177658cc0deebc2a85c4b60898c9bc546bc6cbdf18",
+    "verified_by": "sha256 matches (https://www.wolfssl.com/download/)"
+  }
+]

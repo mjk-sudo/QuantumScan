@@ -582,3 +582,50 @@ fuzz_worker_proto 46,384,126 execs 25754/s ft 1104 -> 1227   corpus 2762   0 cra
 two reports per input). fuzz_db's coverage plateaued early: the loader is small.
 
 ### Tests: CI msvc-debug 20/20, msvc-release 19/19, msvc-asan 20/20, fuzz smoke 3 x 30 s, 0 crashes
+## T12: controlled corpus and ground truth (2026-12-09)
+
+Downloads (user approved: "Yes, download all three"; stored in E:\QuantumScan-downloads\<lib>\,
+outside the repo; corpus/scripts/fetch.py, pins in corpus/manifests/sources.json):
+```
+mbedtls 3.6.8    5558127 B  sha256 bc54b818...9595b  == SHA-256 in the GitHub release notes
+libsodium 1.0.22 2008529 B  sha256 adbdd8f1...b3349  minisign Ed25519 OK against the key on
+                                                       doc.libsodium.org; a 1-bit-modified copy refused
+wolfssl 5.9.4   36334939 B  sha256 9cd0d69d...cdf18  == SHA-256 on www.wolfssl.com/download/
+```
+(The Ed25519/minisign verifier is pure Python, RFC 8032 5.1.7; curve constants derived from
+their definitions. Unpacking refuses absolute paths, "..", links and devices.)
+
+Build (corpus/scripts/build.cmd -> build.py; nothing built is ever executed): each library
+compiled from its own source list (libsodium and wolfSSL: their own vcxproj, incl. wolfSSL's
+ml64 .asm commands; mbedTLS: library/*.c) at /Od, /O1, /O2 into a static lib; 2 drivers per
+library (corpus/drivers/: RSA and ECC/X25519 paths) + 2 crypto-free negative controls, linked
+with /MAP /DEBUG /OPT:REF. 24 samples in 0.8 min. Static only (DLL builds: not done).
+wolfSSL's IDE/WIN settings have no RSA key generation, so its RSA driver decodes/encrypts/
+verifies instead. Splits by library: mbedtls dev, libsodium tuning, wolfssl final, negatives dev.
+
+Ground truth (corpus/scripts/truth.py, MSVC MAP files only; no pefile/lief, not our scanner):
+image base, entry RVA, per-segment section RVA, imports (DLL, name, IAT slot RVA), linked
+functions per library object -> corpus/manifests/<id>.json (24, committed).
+
+Verification (corpus/scripts/verify.py build\msvc-debug), samples scanned by quantumscan.exe
+(sandboxed worker) and parsed by qs-pedump:
+```
+24/24 samples match their manifests (1388 imports by IAT slot, 18 of them by ordinal,
+72 section RVAs checked); quantumscan exit code 0
+```
+All 24 COMPLETE; sha256/size, image base, entry RVA, section RVAs, imports and the driver's
+marker string all match. First run failed 6/24: ws2_32 imports recv/closesocket/
+WSAGetLastError are ordinal imports (ord 3/16/111) with no name in the PE; the scanner was
+right, the comparison was by name. Now matched by IAT slot (names checked where the PE has them).
+
+What the M1 DB found: nothing, in all 24 (exit 0 = "complete, no SUPPORTED finding", NOT "no
+crypto"). Checked why, on the O2 builds: mbedTLS and wolfSSL each contain the rsaEncryption
+OID content octets (2A864886F70D010101) once but never the full DER encoding with tag and
+length (06 09 ...) that the M1 DB matches; none contains the UTF-16 CNG names; libsodium
+(Ed25519/X25519) holds neither. So the M1 DB covers Windows CNG identifiers and full DER OIDs
+only; library-embedded crypto needs M2 (OID content with context, constants, code references).
+No detection metrics are quoted (M1 plan).
+
+Never executed: the samples are only read. qs-worker.exe (debug and release) imports no
+CreateProcess*/LoadLibrary*/ShellExecute*/WinExec (qs-pedump --tables), and the T11 sandbox
+probe shows the worker cannot start a process.
