@@ -20,6 +20,7 @@
 #define QS_TF_PDATA_UNSORTED      0x0100u /* BeginAddress not ascending */
 #define QS_TF_PDATA_OVERLAP       0x0200u /* an entry starts before the previous one ends */
 #define QS_TF_PDATA_SIZE_REMAINDER 0x0400u /* Size not a multiple of 12 */
+#define QS_TF_PDATA_ZERO_FILL     0x0800u /* records in a section's zero fill: all zero, counted in n_zero_fill, not stored */
 
 /* Entry flags. */
 #define QS_RF_NOT_EXEC            0x0001u /* BeginAddress not in an executable section */
@@ -62,6 +63,7 @@ typedef struct qs_pe_pdata {
     qs_rf_entry *v;
     uint32_t n;
     uint32_t n_v1, n_v2, n_unsupported_version, n_chained, n_malformed_unwind; /* summary counts */
+    uint32_t n_zero_fill; /* records skipped because they lie wholly in zero fill (QS_TF_PDATA_ZERO_FILL) */
 } qs_pe_pdata;
 
 #ifdef __cplusplus

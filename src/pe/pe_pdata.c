@@ -207,6 +207,21 @@ qs_rc qs_pe_pdata_parse(qs_buf f, const qs_pe *pe, const qs_pe_pdata_limits *lim
     for (uint32_t i = 0; i < count; i++) {
         uint8_t r[RF_SIZE];
         uint64_t a = (uint64_t)ti->dir_rva + (uint64_t)i * RF_SIZE;
+        /* Records wholly inside a section's zero fill are all zero (begin = end = 0): no function.
+         * Skip the whole run at once and count it, instead of storing each one. */
+        qs_location zl;
+        if (a + RF_SIZE <= UINT64_C(0x100000000) && qs_pe_rva_to_loc(pe, (uint32_t)a, &zl) == QS_RC_OK &&
+            (zl.validity & QS_LOC_IN_ZERO_FILL)) {
+            const qs_pe_section *zs = &pe->sections[zl.section_id];
+            uint64_t run = ((uint64_t)zs->va + zs->vext - a) / RF_SIZE; /* whole records left in the zero fill */
+            if (run > count - i) run = count - i;
+            if (run > 0) {
+                out->n_zero_fill += (uint32_t)run;
+                ti->flags |= QS_TF_PDATA_ZERO_FILL;
+                i += (uint32_t)run - 1;
+                continue;
+            }
+        }
         if (a + RF_SIZE > UINT64_C(0x100000000) || qs_pe_read_image(pe, f, (uint32_t)a, RF_SIZE, r) != QS_RC_OK) {
             ti->status = QS_TBL_MALFORMED;
             ti->reason = (uint16_t)(i == 0 ? QS_TR_DIR_UNMAPPED : QS_TR_DESC_TRUNCATED);
@@ -310,8 +325,9 @@ static void put_flags(FILE *fp, uint32_t f, const uint32_t *bits, const char *co
 
 void qs_pe_pdata_dump(void *fpv, const qs_pe_pdata *p) {
     FILE *fp = (FILE *)fpv;
-    static const uint32_t tb[] = {QS_TF_DIR_SIZE_ZERO, QS_TF_PDATA_UNSORTED, QS_TF_PDATA_OVERLAP, QS_TF_PDATA_SIZE_REMAINDER};
-    static const char *const tn[] = {"DIR_SIZE_ZERO", "UNSORTED", "OVERLAP", "SIZE_REMAINDER"};
+    static const uint32_t tb[] = {QS_TF_DIR_SIZE_ZERO, QS_TF_PDATA_UNSORTED, QS_TF_PDATA_OVERLAP, QS_TF_PDATA_SIZE_REMAINDER,
+                                  QS_TF_PDATA_ZERO_FILL};
+    static const char *const tn[] = {"DIR_SIZE_ZERO", "UNSORTED", "OVERLAP", "SIZE_REMAINDER", "ZERO_FILL"};
     static const uint32_t eb[] = {QS_RF_NOT_EXEC, QS_RF_CHAINED, QS_RF_HAS_HANDLER, QS_RF_CODES_UNSUPPORTED,
                                   QS_RF_CODES_OVERRUN, QS_RF_PARENT_NOT_IN_TABLE, QS_RF_V2_TOOL_DERIVED};
     static const char *const en[] = {"NOT_EXEC", "CHAINED", "HANDLER", "CODES_UNSUPPORTED", "CODES_OVERRUN",
@@ -321,6 +337,7 @@ void qs_pe_pdata_dump(void *fpv, const qs_pe_pdata *p) {
     put_flags(fp, p->info.flags, tb, tn, sizeof tb / sizeof tb[0]);
     fprintf(fp, " entries=%u v1=%u v2=%u unsupported_version=%u chained=%u malformed_unwind=%u\n", p->n, p->n_v1, p->n_v2,
             p->n_unsupported_version, p->n_chained, p->n_malformed_unwind);
+    if (p->n_zero_fill) fprintf(fp, "zero_fill_records=%u\n", p->n_zero_fill); /* only when present: older expectations unchanged */
     for (uint32_t i = 0; i < p->n; i++) {
         const qs_rf_entry *e = &p->v[i];
         fprintf(fp, "rf 0x%X 0x%X 0x%X status=%s reason=%s uw=%s uw_reason=%s", e->begin, e->end, e->unwind_rva,

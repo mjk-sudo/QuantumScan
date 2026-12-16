@@ -165,6 +165,62 @@ static void budgets_and_find(void) {
     qs_input_free(&in);
 }
 
+/* A RUNTIME_FUNCTION array that lies in a section's zero fill (virtual size > raw size) is all
+ * zero records (begin = end = 0): skipped and counted, not stored (efficiency: a small file used
+ * to make the parser keep up to max_functions all-zero records). pd_edge_zf's .rdata has 0x100
+ * bytes of zero fill. Case 2 makes that section's virtual size 256 MiB. */
+static void zero_fill_records(void) {
+    qs_input in;
+    QS_REQUIRE(load_case("pd_edge_zf", &in) == 0);
+    qs_buf b = qs_input_buf(&in);
+    int zs = -1;
+    for (uint32_t i = 0; i < g_pe.num_sections; i++)
+        if (g_pe.sections[i].vext > g_pe.sections[i].backed && g_pe.sections[i].backed > 0) zs = (int)i;
+    QS_REQUIRE(zs >= 0);
+    qs_pe_section s = g_pe.sections[zs];
+    uint32_t lfanew, k = (s.vext - s.backed) / 12;
+    memcpy(&lfanew, b.ptr + 0x3C, 4);
+    uint16_t opt;
+    memcpy(&opt, b.ptr + lfanew + 20, 2);
+    for (int c = 0; c < 2; c++) {
+        uint8_t *p = (uint8_t *)malloc(b.len);
+        QS_REQUIRE(p);
+        memcpy(p, b.ptr, b.len);
+        uint32_t va = s.va + s.backed, size = k * 12;
+        if (c == 1) {
+            uint32_t vs = 0x10000000;
+            memcpy(p + lfanew + 24 + opt + (uint32_t)zs * 40 + 8, &vs, 4); /* VirtualSize */
+            size = 0xFFFFFFF0u;
+        }
+        memcpy(p + lfanew + 24 + 112 + 3 * 8, &va, 4); /* data directory 3 (EXCEPTION) */
+        memcpy(p + lfanew + 24 + 112 + 3 * 8 + 4, &size, 4);
+        qs_input m;
+        QS_REQUIRE(qs_input_from_memory(p, b.len, 0, &m) == QS_RC_OK);
+        static qs_pe pe2;
+        QS_REQUIRE(qs_pe_parse(qs_input_buf(&m), &pe2) == QS_RC_OK && pe2.outcome == QS_PE_VALID);
+        qs_pe_pdata pd;
+        DWORD t0 = GetTickCount();
+        QS_REQUIRE(qs_pe_pdata_parse(qs_input_buf(&m), &pe2, NULL, &pd) == QS_RC_OK);
+        DWORD ms = GetTickCount() - t0;
+        fprintf(stdout, "    case %d: entries %u, zero-fill records %u, status %u, %lu ms\n", c, pd.n, pd.n_zero_fill,
+                pd.info.status, (unsigned long)ms);
+        QS_CHECK_EQ_U64(pd.n, 0);
+        QS_CHECK(pd.info.flags & QS_TF_PDATA_ZERO_FILL);
+        if (c == 0) {
+            QS_CHECK_EQ_U64(pd.n_zero_fill, k);
+            QS_CHECK_EQ_U64(pd.info.status, QS_TBL_ANALYZED);
+        } else {
+            QS_CHECK_EQ_U64(pd.n_zero_fill, qs_pe_pdata_limits_default().max_functions);
+            QS_CHECK_EQ_U64(pd.info.status, QS_TBL_PARTIAL);
+            QS_CHECK(ms < 1000);
+        }
+        qs_pe_pdata_free(&pd);
+        qs_input_free(&m);
+        free(p);
+    }
+    qs_input_free(&in);
+}
+
 static void bad_args(void) {
     qs_input in;
     qs_pe_pdata p;
@@ -270,4 +326,4 @@ static void mutations(void) {
     qs_gp_free(&r);
 }
 
-QS_TEST_MAIN(QS_T(expected_dumps), QS_T(budgets_and_find), QS_T(bad_args), QS_T(mutations))
+QS_TEST_MAIN(QS_T(expected_dumps), QS_T(budgets_and_find), QS_T(zero_fill_records), QS_T(bad_args), QS_T(mutations))

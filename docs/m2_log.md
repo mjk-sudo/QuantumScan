@@ -32,3 +32,25 @@ library links its whole OID table; that is why these stay UNRESOLVED.
 System32 copies (20): new OID-value evidence only in bcryptprimitives.dll (7) and cryptsp.dll
 (1); combase, kernel32, kernelbase, ntdll, oleaut32, shell32, user32, winhttp, ws2_32, dpapi,
 cmd and notepad: no hypothesis, as before.
+
+## pdata zero-fill records skipped, 2026-12-17
+
+Why: found in the CI re-run. A section can be larger in memory than in the file; the image
+reader returns zeros there. A small file can point its exception directory into that zero fill
+and make the pdata parser store up to max_functions (1,048,576) all-zero records: about 56 MB
+and seconds per file.
+
+What: a run of RUNTIME_FUNCTION records wholly inside a section's zero fill is skipped in one
+step and counted (`n_zero_fill`, table flag `ZERO_FILL`). Those records are all zero
+(begin = end = 0), so they describe no function; records after the run are read as before.
+`qs_pe_pdata_dump` prints the flag and `zero_fill_records=N` only when present, so all existing
+expectation files are unchanged.
+
+Test (test_pe_pdata zero_fill_records, 5/5 pass), from pd_edge_zf (0x100 bytes of zero fill):
+```
+new code: case 0: entries 0, zero-fill records 21, status ANALYZED, 0 ms
+          case 1 (VirtualSize 256 MiB): entries 0, zero-fill records 1048576, PARTIAL, 0 ms
+old code: case 0: entries 21 ...; case 1: entries 1048576, 281 ms -> 4 check failures
+```
+The two fuzz_pe inputs that ran out of memory in CI, replayed with the ASan fuzz build:
+4,894 ms before, 5 ms and 6 ms after. Debug ctest 21/21.
