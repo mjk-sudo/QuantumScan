@@ -809,3 +809,22 @@ A second smoke run, one harness at a time, failed the same way (ASan out of memo
 peak RSS). The out-of-memory inputs were moved out of build\msvc-fuzz\smoke\artifacts so they
 are not counted again. No fuzz harness or product source changed in this step; the last
 passing fuzz smoke is the D9b run above. Fuzz smoke must be re-run when memory is free.
+
+Re-run on 2026-12-17 after other applications were closed (free commit 1,896 MB):
+```
+msvc-debug 21/21, msvc-release 20/20, msvc-asan 21/21 passed
+fuzz_db            exit=0 crashes=0  1,970,152 runs  peak 479 MB
+fuzz_worker_proto  exit=0 crashes=0    765,372 runs  peak 434 MB
+fuzz_der           exit=0 crashes=0    890,188 runs  peak 417 MB
+fuzz_pe            exit=1  ASan out of memory at run 162 (56 MB realloc, pe_pdata.c grow)
+fuzz_pe alone, 30 s (free commit 1,881 MB):  exit=0 crashes=0  1,442 runs  peak 581 MB
+```
+So the fuzz smoke passes when fuzz_pe is not competing for memory. The 4 harnesses run in
+parallel need about 1.7-2 GB together, close to all the free commit on this machine.
+
+Where the 56 MB comes from: a section can be larger in memory than in the file, and
+qs_pe_read_image returns zeros for that part. A small file can point its exception directory
+there, and the pdata parser then keeps up to max_functions (1,048,576) all-zero records, each
+MALFORMED (begin >= end). That is the designed budget (pe_pdata.c), so the memory is bounded,
+but a 53 KB file can make the parser use about 56 MB. Not changed here; a possible later
+tightening is to stop on records that are only zero-fill.

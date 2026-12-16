@@ -273,4 +273,6 @@ truncation flag (the model's per-array budget, 1,048,576, is never reached under
 match limit).
 CI after this change: debug 21/21, release 20/20, asan 21/21. The fuzz smoke step failed
 with AddressSanitizer out-of-memory errors because the machine had almost no free memory
-(75 MB free commit); the saved inputs replay cleanly. It still has to be re-run.
+(75 MB free commit); the saved inputs replay cleanly. Re-run on 2026-12-17 with apps closed:
+all unit tests pass; fuzz_db, fuzz_worker_proto and fuzz_der pass; fuzz_pe ran out of memory
+while all 4 ran together and passed alone (30 s, 1,442 runs, 0 crashes).
