@@ -207,6 +207,16 @@ static int cmd_build(int argc, wchar_t **argv) {
         } else if (strcmp(f[1], "oid") == 0) {
             kind = QS_PK_OID_DER;
             pl = qs_oid_der(f[5], pat, sizeof pat);
+        } else if (strcmp(f[1], "oidval") == 0) {
+            /* the same encoder as "oid", minus the 2-byte tag and short-form length */
+            kind = QS_PK_OID_VALUE;
+            uint8_t der[QS_SCAN_MAX_PATTERN_LEN];
+            size_t dl = qs_oid_der(f[5], der, sizeof der);
+            if (dl < 3 || der[1] >= 0x80 || der[1] != dl - 2) err = 1;
+            else {
+                pl = dl - 2;
+                memcpy(pat, der + 2, pl);
+            }
         } else if (strcmp(f[1], "hex") == 0) {
             kind = QS_PK_BYTES;
             size_t hl = strlen(f[5]);

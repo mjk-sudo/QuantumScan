@@ -17,6 +17,8 @@
  *                       PACKING coverage reason follows the packing outcome
  *   match_budget        exactly QS_ANALYZE_MAX_MATCHES matches: complete; one more: PARTIAL
  *   failed_input        no input: FAILED with the caller's reason, else IO_ERROR
+ *   oid_value           a bare OID value (no 06/len header) is IMPLEMENTATION evidence; the same
+ *                       bytes inside a full DER OID are counted once, as OID_DER
  */
 #include "qs_test.h"
 #include "qs/analyze.h"
@@ -54,6 +56,7 @@ static int setup(void) {
     qs_dbb_pattern(&b, 10, QS_PK_ANSI, QS_STR_WEAK, QS_ALG_RSA, QS_PATF_WHOLE_STRING, P_RSA, 3, "src-a", 5);
     qs_dbb_pattern(&b, 20, QS_PK_UTF16LE, QS_STR_MODERATE, QS_ALG_ECDH, QS_PATF_WHOLE_STRING, P_ECDH, 8, "src-b", 5);
     qs_dbb_pattern(&b, 30, QS_PK_OID_DER, QS_STR_STRONG, QS_ALG_RSA, 0, P_OID, sizeof P_OID, "src-c", 5);
+    qs_dbb_pattern(&b, 50, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_RSA, 0, P_OID + 2, sizeof P_OID - 2, "src-e", 5);
     int ok = qs_dbb_seal(&b) == QS_RC_OK;
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
@@ -131,6 +134,7 @@ static void synthetic(void) {
     QS_REQUIRE(run(p, n + sizeof tail, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
     QS_CHECK_EQ_U64(a.result, QS_FILE_COMPLETE);
     QS_CHECK_EQ_U64(a.n_whole_rejected, 1); /* xRSAx */
+    QS_CHECK_EQ_U64(a.n_oid_value_in_der, 1); /* the OID's value bytes inside its own DER encoding */
 
     const qs_hypothesis *ecdh = find_hyp(&a.m, QS_ALG_ECDH, QS_AC_API_DEPENDENCY);
     const qs_hypothesis *rsa_api = find_hyp(&a.m, QS_ALG_RSA, QS_AC_API_DEPENDENCY);
@@ -581,6 +585,37 @@ static void failed_input(void) {
     qs_analysis_free(&a);
 }
 
+static void oid_value(void) {
+    QS_REQUIRE(setup());
+    size_t n;
+    uint8_t *p = read_corpus("pk_plain.bin", &n);
+    QS_REQUIRE(p);
+    /* bare value; then 06 08 + value (length byte does not match the 9-byte value): still bare */
+    static const uint8_t tail[] = {0x11, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x22,
+                                   0x06, 0x08, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x33};
+    memcpy(p + n, tail, sizeof tail);
+    qs_analysis a;
+    char *js = NULL;
+    size_t jl;
+    QS_REQUIRE(run(p, n + sizeof tail, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+    QS_CHECK_EQ_U64(a.n_oid_value_in_der, 0);
+    const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION);
+    QS_REQUIRE(h);
+    QS_CHECK_EQ_U64(h->n_ev, 2);
+    QS_CHECK_EQ_U64(h->outcome, QS_OUT_UNRESOLVED);
+    QS_CHECK_EQ_U64(h->strength, QS_STR_WEAK);
+    QS_CHECK(find_hyp(&a.m, QS_ALG_RSA, QS_AC_API_DEPENDENCY) == NULL);
+    QS_CHECK(strstr(js, "OID 2A 86 48 86 F7 0D 01 01 01") != NULL);
+    QS_CHECK_EQ_U64(qs_report_exit_class(&a.m, a.result), 0);
+    qs_report_view v;
+    const char *why = NULL;
+    QS_CHECK(qs_report_check(js, jl, &v, &why) == 0);
+    if (!why) qs_report_view_free(&v);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+}
+
 static void check_rejects(void) {
     QS_REQUIRE(setup());
     size_t n;
@@ -618,4 +653,4 @@ static void check_rejects(void) {
 
 QS_TEST_MAIN(QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
-             QS_T(match_budget), QS_T(failed_input))
+             QS_T(match_budget), QS_T(failed_input), QS_T(oid_value))

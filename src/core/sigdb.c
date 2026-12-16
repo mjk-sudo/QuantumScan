@@ -26,7 +26,7 @@ const char *qs_sigdb_rc_name(qs_sigdb_rc rc) {
 }
 
 const char *qs_pat_kind_name(uint32_t k) {
-    static const char *const t[] = {"UNKNOWN", "ANSI", "UTF16LE", "OID_DER", "BYTES"};
+    static const char *const t[] = {"UNKNOWN", "ANSI", "UTF16LE", "OID_DER", "BYTES", "OID_VALUE"};
     return k < QS_PK_COUNT_ ? t[k] : "UNKNOWN";
 }
 
@@ -108,6 +108,10 @@ static qs_sigdb_rc parse_records(qs_sigdb *db, qs_buf pay) {
         if (e->kind == QS_PK_UTF16LE && (e->pattern_len & 1)) rc = QS_DB_BAD_RECORD;
         if (e->kind == QS_PK_OID_DER &&
             (e->pattern_len < 3 || e->pattern[0] != 0x06 || e->pattern[1] != e->pattern_len - 2u))
+            rc = QS_DB_BAD_RECORD;
+        /* policy: a bare OID value is at least 5 bytes (shorter ones occur by chance) and ends
+         * on a byte with bit 7 clear (the last byte of the last arc) */
+        if (e->kind == QS_PK_OID_VALUE && (e->pattern_len < 5 || (e->pattern[e->pattern_len - 1] & 0x80)))
             rc = QS_DB_BAD_RECORD;
         db->pats[k] = (qs_pattern){e->pattern, e->pattern_len, e->id};
         idx[k] = k;

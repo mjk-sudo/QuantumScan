@@ -57,7 +57,7 @@ static void label(const qs_db_entry *e, char *out, size_t cap) {
         for (uint32_t j = 0; j < e->pattern_len && n + 1 < cap; j += step) out[n++] = (char)e->pattern[j];
         out[n] = 0;
     } else {
-        int w = snprintf(out, cap, "DER");
+        int w = snprintf(out, cap, e->kind == QS_PK_OID_VALUE ? "OID" : "DER");
         n = w > 0 ? (size_t)w : 0;
         for (uint32_t j = 0; j < e->pattern_len && n + 4 < cap; j++) {
             w = snprintf(out + n, cap - n, " %02X", e->pattern[j]);
@@ -112,6 +112,13 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if ((e->flags & QS_PATF_WHOLE_STRING) &&
                 !is_whole(f, out[i].offset, out[i].len, e->kind == QS_PK_UTF16LE ? 2u : 1u)) {
                 a->n_whole_rejected++;
+                continue;
+            }
+            /* A bare OID value right after its own DER header (06, length) is the full DER OID,
+             * which the OID_DER pattern already reports: count those bytes once. */
+            if (e->kind == QS_PK_OID_VALUE && out[i].offset >= 2 && f.ptr[out[i].offset - 2] == 0x06 &&
+                f.ptr[out[i].offset - 1] == out[i].len) {
+                a->n_oid_value_in_der++;
                 continue;
             }
             if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }

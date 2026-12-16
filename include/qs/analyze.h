@@ -47,6 +47,7 @@ typedef struct qs_analysis {
     uint64_t input_size;
     uint8_t input_sha256[32];
     uint32_t n_matches, n_whole_rejected;
+    uint32_t n_oid_value_in_der; /* OID_VALUE matches inside a full DER OID (06 len value): counted once, as OID_DER */
 } qs_analysis;
 
 /* in may be NULL when the input could not be read (then reason says why). Never fails on

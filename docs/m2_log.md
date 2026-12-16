@@ -1,0 +1,34 @@
+# Work log after M1 (owner go-ahead 2026-12-17, SPEC D15)
+
+Real output only. Each entry: what, why, how checked.
+
+## Bare OID values (SPEC D16), 2026-12-17
+
+Why: the T12 corpus showed that statically linked libraries (mbedTLS 3.6.8, wolfSSL 5.9.4)
+store OIDs as bare content bytes, so the M1 DB (full DER only) found nothing in them.
+
+What: pattern kind `QS_PK_OID_VALUE` (5); DB kind `oidval` encoded by qsdb-tool from the
+dotted OID (same encoder as `oid`, minus the 2 header bytes); loader policy >= 5 bytes and last
+byte bit 7 clear; analysis skips a value preceded by its own 06/len header (counted in
+`n_oid_value_in_der`); evidence text "OID xx ..". 13 DB entries (ids 300-330), all WEAK, from the
+OIDs already in the DB; X25519/Ed25519 left out (3 bytes).
+
+Tests: test_sigdb 8/8 (3 new refusals: < 5 bytes, open last arc, whole-string; 1 load test),
+test_analyze 13/13 (oid_value: bare value -> UNRESOLVED IMPLEMENTATION RSA, WEAK, exit class 0;
+a header with a wrong length byte does not hide it; synthetic: the value inside its DER OID is
+counted once). Debug ctest 21/21.
+
+Corpus (corpus/scripts/verify.py, structure checks unchanged: 24/24 match, exit 0):
+```
+mbedtls ecc/rsa x O1/O2/Od (6)  UNRESOLVED IMPLEMENTATION ECDH, ECDSA, EC_UNSPECIFIED, RSA
+wolfssl ecc/rsa x O1/O2/Od (6)  UNRESOLVED IMPLEMENTATION ECDSA, EC_UNSPECIFIED, RSA
+libsodium kx/sign (6)           none (libsodium holds no OIDs)
+negative controls (6)           none
+```
+Before: none of the 24 had any hypothesis. Counts only: 4 independent library programs with
+OIDs, far below n = 30, so no rates. The RSA-only programs also show EC hypotheses because each
+library links its whole OID table; that is why these stay UNRESOLVED.
+
+System32 copies (20): new OID-value evidence only in bcryptprimitives.dll (7) and cryptsp.dll
+(1); combase, kernel32, kernelbase, ntdll, oleaut32, shell32, user32, winhttp, ws2_32, dpapi,
+cmd and notepad: no hypothesis, as before.

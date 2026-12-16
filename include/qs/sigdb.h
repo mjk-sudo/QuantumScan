@@ -55,6 +55,8 @@ typedef enum qs_pat_kind {
     QS_PK_UTF16LE = 2, /* string encoded as UTF-16LE, no terminator */
     QS_PK_OID_DER = 3, /* full DER encoding of an OBJECT IDENTIFIER (tag 06, length, content) */
     QS_PK_BYTES = 4,
+    QS_PK_OID_VALUE = 5, /* content bytes of a DER OBJECT IDENTIFIER, without tag and length: how C
+                            libraries (mbedTLS, wolfSSL) store OIDs in their tables. >= 5 bytes. */
     QS_PK_COUNT_
 } qs_pat_kind;
 

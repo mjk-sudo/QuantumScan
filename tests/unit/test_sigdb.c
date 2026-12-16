@@ -127,6 +127,21 @@ static qs_sigdb_rc load(const qs_db_builder *b, uint64_t now, uint64_t last_seen
     return rc;
 }
 
+/* A bare OID value (the 9 content bytes of rsaEncryption) loads as OID_VALUE. */
+static void oid_value_ok(void) {
+    keys();
+    qs_db_builder b;
+    qs_dbb_init(&b, T_VERSION, T_CREATED, T_EXPIRY);
+    qs_dbb_pattern(&b, 1, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_RSA, 0, P_OID + 2, sizeof P_OID - 2, "s", 1);
+    finish1(&b, 0);
+    qs_sigdb db;
+    QS_REQUIRE(qs_sigdb_load(b.buf, b.len, g_keys, 2, T_NOW, 0, &db) == QS_DB_OK);
+    QS_CHECK_EQ_U64(db.entries[0].kind, QS_PK_OID_VALUE);
+    QS_CHECK_STR_EQ(qs_pat_kind_name(db.entries[0].kind), "OID_VALUE");
+    qs_sigdb_free(&db);
+    qs_dbb_free(&b);
+}
+
 static void good(void) {
     qs_db_builder b;
     good_db(&b);
@@ -337,6 +352,15 @@ static void r_whole_oid(qs_db_builder *b) {
 static void r_odd_utf16(qs_db_builder *b) { qs_dbb_pattern(b, 1, QS_PK_UTF16LE, QS_STR_WEAK, QS_ALG_RSA, 0, P_ECDH, 7, "s", 1); }
 static void r_bad_oid(qs_db_builder *b) { qs_dbb_pattern(b, 1, QS_PK_OID_DER, QS_STR_WEAK, QS_ALG_RSA, 0, P_OID, 10, "s", 1); }
 static void r_type(qs_db_builder *b) { qs_dbb_record(b, 9, P_RSA, 3); }
+/* OID_VALUE policy: >= 5 bytes, last byte bit 7 clear, never whole-string */
+static void r_oidval_short(qs_db_builder *b) { qs_dbb_pattern(b, 1, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_X25519, 0, P_OID + 2, 4, "s", 1); }
+static void r_oidval_open(qs_db_builder *b) {
+    static const uint8_t v[] = {0x2A, 0x86, 0x48, 0x86, 0xF7}; /* ends inside an arc */
+    qs_dbb_pattern(b, 1, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_RSA, 0, v, sizeof v, "s", 1);
+}
+static void r_oidval_whole(qs_db_builder *b) {
+    qs_dbb_pattern(b, 1, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_RSA, QS_PATF_WHOLE_STRING, P_OID + 2, sizeof P_OID - 2, "s", 1);
+}
 static void r_reserved(qs_db_builder *b) {
     qs_dbb_pattern(b, 1, QS_PK_ANSI, QS_STR_WEAK, QS_ALG_RSA, 0, P_RSA, 3, "s", 1);
     b->buf[QS_SIGDB_HEADER + 2] = 1;
@@ -357,7 +381,8 @@ static void records(void) {
         {"whole-string OID", r_whole_oid, QS_DB_BAD_RECORD}, {"odd UTF-16", r_odd_utf16, QS_DB_BAD_RECORD},
         {"OID length", r_bad_oid, QS_DB_BAD_RECORD},       {"unknown record type", r_type, QS_DB_BAD_RECORD},
         {"reserved != 0", r_reserved, QS_DB_BAD_RECORD},   {"value length", r_len_mismatch, QS_DB_BAD_RECORD},
-        {"empty payload", r_empty, QS_DB_BAD_RECORD}};
+        {"empty payload", r_empty, QS_DB_BAD_RECORD},      {"OID value < 5 bytes", r_oidval_short, QS_DB_BAD_RECORD},
+        {"OID value open arc", r_oidval_open, QS_DB_BAD_RECORD}, {"whole-string OID value", r_oidval_whole, QS_DB_BAD_RECORD}};
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
         qs_db_builder b;
         qs_dbb_init(&b, T_VERSION, T_CREATED, T_EXPIRY);
@@ -372,4 +397,4 @@ static void records(void) {
 }
 
 QS_TEST_MAIN(QS_T(ecdsa_encoding), QS_T(oid_der), QS_T(good), QS_T(truncation_and_flips), QS_T(refusals),
-             QS_T(multi_sig), QS_T(records))
+             QS_T(multi_sig), QS_T(records), QS_T(oid_value_ok))
