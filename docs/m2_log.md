@@ -54,3 +54,26 @@ old code: case 0: entries 21 ...; case 1: entries 1048576, 281 ms -> 4 check fai
 ```
 The two fuzz_pe inputs that ran out of memory in CI, replayed with the ASan fuzz build:
 4,894 ms before, 5 ms and 6 ms after. Debug ctest 21/21.
+
+## Scanner speed: first-byte bitmap in the MASM kernel, 2026-12-17
+
+Measured first with a new developer tool, `qs-bench-scan` (tools/bench; times the whole-file scan
+per kernel on real files with the real signed DB and checks the kernels give identical matches).
+Release build, 39-pattern DB, best of 5, six System32 copies (21.36 MB):
+```
+before: masm 12.8 MB/s, c 3.1 MB/s (shell32.dll 8.31 MB: masm 653.73 ms)
+after:  masm 331.2 MB/s, c 5.5 MB/s (shell32.dll: masm 27.77 ms); matches identical on all 6
+```
+(The C kernel did not change; 3.1 vs 5.5 MB/s is run-to-run variation.)
+
+What: `scan_seg.asm` builds a 256-bit bitmap of pattern first bytes on the stack (32 bytes,
+`.allocstack 32`) and tests one bit per offset (`bt`); offsets whose byte starts no pattern
+skip the pattern loop. No ABI or output change. The C twin stays the plain reference.
+
+Tests: test_scan 9/9 (936,046 matches on 300 random inputs, naive vs C vs MASM: 0
+disagreements; 2,100 guard-page runs: 0 mismatches). Mutation check, 7 mutants of the new
+code: 6 caught. Survivor: leaving the bitmap's last QWORD uncleared; stack garbage there can
+only add 1-bits, which make the kernel check more offsets, never fewer, so no output can change
+(a missing bit would; those mutants are caught). Debug ctest 21/21; corpus 24/24.
+
+Assembly now 537 lines in 4 MASM files out of 5,885 lines in src/ (about 9%).

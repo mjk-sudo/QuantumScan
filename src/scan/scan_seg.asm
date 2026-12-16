@@ -22,6 +22,13 @@
 ; Output writes only happen while total < cap.  tests/unit/test_scan.c checks
 ; this with guard pages placed directly before and after the input.
 ;
+; Speed: before the loops the kernel builds a 256-bit "first byte" bitmap on
+; the stack, one bit per byte value that starts at least one pattern.  At each
+; offset ONE bit test decides whether any pattern can start there; most offsets
+; fail it and skip the whole pattern loop.  The result is unchanged: a pattern
+; can only match where its first byte is, and the bitmap holds every first byte.
+; (Release build, 39-pattern DB, 21 MB of System32 DLLs: see docs/m2_log.md.)
+;
 ; This is the product path (QS_IMPL_SCALAR_ASM).  qs_scan_seg_c in scan.c is
 ; its C twin; the tests require both to give identical results on random and
 ; hand-made inputs, and compare both with a third, naive matcher.
@@ -63,6 +70,7 @@ QS_SEG_JOB ENDS
 ;   r13  pattern bytes         r14  pattern length
 ;   r15d total matches         esi  cap        rdi  out base
 ;   rax, rdx  scratch
+;   [rsp .. rsp+31]  first-byte bitmap: bit b set <=> some pattern starts with b
 ; rbx, rsi, rdi, r12-r15 are non-volatile in the Windows x64 ABI, so they are
 ; saved in the prologue; the FRAME / .pushreg directives emit the unwind data
 ; Windows needs to walk this frame during exception handling.
@@ -84,6 +92,8 @@ qs_scan_seg_asm PROC FRAME
     .pushreg r14
     push    r15
     .pushreg r15
+    sub     rsp, 32                         ; 32 bytes = 256 bits for the bitmap
+    .allocstack 32
     .endprolog
 
     ; load the job fields we need into registers
@@ -95,10 +105,42 @@ qs_scan_seg_asm PROC FRAME
     mov     esi, [rcx].QS_SEG_JOB.j_cap
     xor     r15d, r15d                      ; total = 0
 
+; ---- build the first-byte bitmap (4 QWORDs at [rsp]) ---------------------------
+    xor     eax, eax
+    mov     [rsp], rax                      ; clear all 256 bits
+    mov     [rsp + 8], rax
+    mov     [rsp + 16], rax
+    mov     [rsp + 24], rax
+    mov     rbx, [rcx].QS_SEG_JOB.j_pats
+    mov     r12d, [rcx].QS_SEG_JOB.j_npats
+bm_loop:
+    test    r12d, r12d
+    jz      bm_done
+    mov     r13, [rbx].QS_PATTERN.p_bytes
+    movzx   eax, byte ptr [r13]             ; first byte b (p.len >= 1, so it exists)
+    mov     edx, eax
+    shr     edx, 6                          ; which QWORD: b / 64
+    mov     r14, [rsp + rdx*8]
+    bts     r14, rax                        ; set bit b mod 64 (BTS on a register uses the count mod 64)
+    mov     [rsp + rdx*8], r14
+    add     rbx, SIZEOF QS_PATTERN
+    dec     r12d
+    jmp     bm_loop
+bm_done:
+
 ; ---- outer loop: every start offset in the segment ---------------------------
 pos_loop:
     cmp     r10, r11
     jae     finished                        ; pos >= seg_hi: segment done
+
+    ; filter: can any pattern start with input[pos]?  One bit test.
+    movzx   eax, byte ptr [r8 + r10]        ; b = input[pos]  (pos < seg_hi <= len)
+    mov     edx, eax
+    shr     edx, 6
+    mov     rdx, [rsp + rdx*8]              ; the QWORD that holds bit b
+    bt      rdx, rax                        ; CF = bit (b mod 64)
+    jnc     next_pos                        ; no pattern starts with b: skip all patterns
+
     mov     rbx, [rcx].QS_SEG_JOB.j_pats    ; restart at the first pattern
     mov     r12d, [rcx].QS_SEG_JOB.j_npats
 
@@ -158,7 +200,8 @@ finished:
     mov     [rcx].QS_SEG_JOB.j_total, r15d
     mov     eax, r15d                       ; return value: total
 
-    ; epilogue: restore non-volatile registers in reverse order
+    ; epilogue: free the bitmap, restore non-volatile registers in reverse order
+    add     rsp, 32
     pop     r15
     pop     r14
     pop     r13

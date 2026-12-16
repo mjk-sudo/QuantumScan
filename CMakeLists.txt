@@ -217,6 +217,8 @@ if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
 endif()
 add_executable(qs-pedump tools/pedump/qs_pedump.c)
 target_link_libraries(qs-pedump PRIVATE qs_core)
+add_executable(qs-bench-scan tools/bench/qs_bench_scan.c) # developer benchmark (not shipped)
+target_link_libraries(qs-bench-scan PRIVATE qs_core)
 
 if(QS_SELFTEST_FAIL)
   qs_add_unit_test(test_must_fail tests/unit/test_must_fail.c)
