@@ -1,7 +1,7 @@
 # QuantumScan — project rules
 
 Static scanner for quantum-vulnerable public-key crypto in Windows x64 PE files.
-Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 done (T0-T12, exit check 2026-12-09: `docs/M1_REPORT.md`)**. After M1: DER walker (D9b/D14: `src/core/der_header.asm`, `qs-pedump --der`). Next: M2, not started and not yet approved. Corpus downloads live in E:\QuantumScan-downloads (outside the repo).
+Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 done (T0-T12, exit check 2026-12-09: `docs/M1_REPORT.md`)**. After M1: DER walker (D9b/D14: `src/core/der_header.asm`, `qs-pedump --der`). Since 2026-12-17 work past M1 is owner-approved (SPEC D15; log: `docs/m2_log.md`): bare OID values (D16), pdata zero-fill skip, MASM first-byte filter (scanner 12.8 -> 331 MB/s, measured with `qs-bench-scan`). Blocked on a download approval: CycloneDX CBOM (schema version TODO-VERIFY), ITU-T X.690. Corpus downloads live in E:\QuantumScan-downloads (outside the repo).
 
 ## Hard rules
 - Never claim more than the evidence proves; scope every claim to its evidence class.
@@ -47,6 +47,8 @@ scripts\ci.cmd                               :: debug + release + asan, build + 
 - build.cmd exit codes: 0 ok, 64 usage, 70 VS not found, 71 wrong link.exe, 72 wrong cl.exe, otherwise the failing step's code.
 - `-D` options are cached per preset. If you pass `"-DQS_SELFTEST_FAIL=ON"`, reset it with `"-DQS_SELFTEST_FAIL=OFF"`.
 - New unit test: add `tests/unit/test_<name>.c` ending in `QS_TEST_MAIN(QS_T(fn), ...)` and register it with `qs_add_unit_test` in CMakeLists.txt.
+- Scanner benchmark: `build\msvc-release\qs-bench-scan.exe DB PUBFILE SIGNER [--reps N] FILE...` (Release build; DB from the Debug build dir; checks kernels give identical matches).
+- Build with `CMAKE_BUILD_PARALLEL_LEVEL=2` when memory is short (LNK1102 / ASan out-of-memory seen with ~600 MB free).
 - Report viewer: `tools/viewer/report-viewer.html` (offline; CSP blocks all network; insert report values with textContent only, never innerHTML).
 - PE test corpus: `tools/make_test_pe.py` runs at build time into `build/<preset>/testdata/pe`. Expectations are hand-written there; never derive them from the parser's output.
 - PE parser oracle: `python -I tools\xcheck_dumpbin.py --pedump build\msvc-debug\qs-pedump.exe --dumpbin <MSVC bin>\dumpbin.exe FILE...` (dumpbin crashes on some NumberOfRvaAndSizes edge cases; those are reported as NO-ORACLE).

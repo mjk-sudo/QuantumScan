@@ -77,3 +77,23 @@ only add 1-bits, which make the kernel check more offsets, never fewer, so no ou
 (a missing bit would; those mutants are caught). Debug ctest 21/21; corpus 24/24.
 
 Assembly now 537 lines in 4 MASM files out of 5,885 lines in src/ (about 9%).
+
+## CI after these changes, 2026-12-17 (free commit 12.9 GB)
+
+`CMAKE_BUILD_PARALLEL_LEVEL=2 scripts\ci.cmd`, exit 0:
+```
+msvc-debug 21/21, msvc-release 20/20, msvc-asan 21/21
+fuzz_pe            exit=0 crashes=0      6,568 runs (30 s)   peak 293 MB  (1,442 before the pdata fix)
+fuzz_db            exit=0 crashes=0  1,207,489 runs          peak 587 MB  ft 313 (246 before OID_VALUE)
+fuzz_worker_proto  exit=0 crashes=0    905,718 runs          peak 384 MB
+fuzz_der           exit=0 crashes=0    975,125 runs          peak 418 MB
+```
+Whole sandboxed scans (Debug build, worker start included): shell32.dll 94 ms, kernelbase.dll
+78 ms, ntdll.dll 47 ms.
+
+Not done, and why:
+- CycloneDX CBOM (M2): the target version is TODO-VERIFY and output must be validated against
+  the official schema, which needs a download the owner has not approved.
+- libsodium (X25519/Ed25519) stays undetected: it holds no OIDs; its identifying constants live
+  in code (M3 decoder) and would need a primary source (RFC 7748/8032) fetched first.
+- AVX2 kernel: not needed after the bitmap filter (331 MB/s); its CPUID bits are still TODO-VERIFY.

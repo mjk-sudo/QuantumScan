@@ -2,7 +2,7 @@
 
 Status: v0.1 reviewed and approved for M1 subject to the changes recorded in
 this version. M1 is implemented (status, real test output and deviations from this
-spec: `docs/M1_REPORT.md`). Verified facts and
+spec: `docs/M1_REPORT.md`). Work after M1 (owner go-ahead D15): `docs/m2_log.md`. Verified facts and
 their citations live in `docs/sources.md` (T0, 2026-12-07).
 Items marked **TODO-VERIFY** have not been checked against a primary source and
 must not be coded as fact until they are.
