@@ -237,6 +237,7 @@ file, so they carry a rule id and value but no byte location.
 scripts\ci.cmd                                                     :: build + all tests + fuzz smoke
 build\msvc-debug\quantumscan.exe <file.exe|file.dll> ...           :: scan (exit code per SPEC §3.2)
 build\msvc-debug\quantumscan.exe --json-dir <dir> <files>          :: also write per-file JSON reports
+start tools\viewer\report-viewer.html                              :: view those reports (offline, read-only)
 python -I corpus\scripts\verify.py build\msvc-debug                :: corpus vs MAP ground truth
 powershell -File scripts\fuzz.ps1 -Seconds 1800                    :: fuzz campaign
 ```
@@ -258,3 +259,7 @@ ITU-T X.690 states are TODO-VERIFY; the walker refuses or flags those cases inst
 
 Also found and fixed: `scripts\build.cmd` could print "[build] OK" after a failed build,
 because `cmake --build` can return -1 and `if errorlevel 1` misses negative codes.
+
+Also added after the exit: `tools/viewer/report-viewer.html`, an offline, read-only page that
+shows the JSON reports (findings, evidence, a map of where the evidence is in the file,
+coverage). It is a viewer only; the scanner stays a command-line program.

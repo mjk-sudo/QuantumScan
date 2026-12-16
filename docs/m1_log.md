@@ -720,3 +720,28 @@ build.cmd printed "[build] OK". Reproduced: `cmake --build` returned errorlevel 
 "[build] FAILED (exit 1)", exit 1; a normal build still exits 0. The M1 exit CI log is no
 longer available, so I cannot re-check that run for a hidden failure of this kind; its
 test counts and fuzz results were read from the test runs themselves.
+
+## Report viewer (2026-12-16)
+
+What: `tools/viewer/report-viewer.html`, one self-contained, read-only HTML page that opens the
+JSON reports written by `quantumscan --json-dir`. Opened by double-click; no server, no install.
+It shows per file: the exit-class meaning, hashes and DB signer, the scope statement, a map of
+the file to scale (sections, overlay, a tick per located evidence item; code-signing-context
+evidence drawn apart), findings with their evidence and dimensions, coverage, and the analyses
+not performed. Not part of the scanner; it changes nothing in reports or exit codes.
+Safety: Content-Security-Policy `default-src 'none'` (no fetch, no images, no external
+scripts); every report value goes into the page as text (textContent), never as HTML.
+
+Checked in the built-in browser (served from a scratch folder on 127.0.0.1, since the pane
+does not run scripts in local files), report contents built from real reports and passed to
+the page's loader, and once through the file input and a drop event:
+```
+fetch to the same server: blocked by CSP ("violates ... connect-src 'none'")
+4 reports loaded; "not json" -> "junk.json: not valid JSON."; schema "other" -> refused
+injection report (<img onerror>, <script>, <svg onload> in path, evidence text, algorithm,
+  section name): window.PWNED unset, 0 img/script/svg elements, shown as literal text
+FAILED report (input null, pe null): "The file was not read, so it has no hash or size.",
+  no map, no "null" anywhere
+375 px wide: document width 379 == viewport 379 (no sideways overflow)
+```
+Not checked: the real Windows file dialog itself, and browsers other than the built-in one.

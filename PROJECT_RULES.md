@@ -47,6 +47,7 @@ scripts\ci.cmd                               :: debug + release + asan, build + 
 - build.cmd exit codes: 0 ok, 64 usage, 70 VS not found, 71 wrong link.exe, 72 wrong cl.exe, otherwise the failing step's code.
 - `-D` options are cached per preset. If you pass `"-DQS_SELFTEST_FAIL=ON"`, reset it with `"-DQS_SELFTEST_FAIL=OFF"`.
 - New unit test: add `tests/unit/test_<name>.c` ending in `QS_TEST_MAIN(QS_T(fn), ...)` and register it with `qs_add_unit_test` in CMakeLists.txt.
+- Report viewer: `tools/viewer/report-viewer.html` (offline; CSP blocks all network; insert report values with textContent only, never innerHTML).
 - PE test corpus: `tools/make_test_pe.py` runs at build time into `build/<preset>/testdata/pe`. Expectations are hand-written there; never derive them from the parser's output.
 - PE parser oracle: `python -I tools\xcheck_dumpbin.py --pedump build\msvc-debug\qs-pedump.exe --dumpbin <MSVC bin>\dumpbin.exe FILE...` (dumpbin crashes on some NumberOfRvaAndSizes edge cases; those are reported as NO-ORACLE).
 - Tables oracle: same arguments with `tools\xcheck_tables_dumpbin.py` (uses `qs-pedump --tables`). Run it on *copies* of system DLLs, never on files in place of use. Totals in its summary line are computed by the script; quote them, don't add them up by hand.
