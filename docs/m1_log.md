@@ -657,3 +657,66 @@ all-must-verify (SPEC D12). Already implemented in T9; test_sigdb multi_sig cove
 
 Decision (2026-12-09, owner: "30 min is enough"): 30 min of fuzzing per harness suffices for
 the M1 exit (SPEC D13). M1 has no open owner questions left.
+
+## D9b: DER walker, MASM x64 header kernel (2026-12-16)
+
+What: `src/core/der_header.asm` (`qs_der_header_asm`, 162 lines, leaf, no stack) decodes one
+DER TLV header: tag byte, short/long length, value bounds. C twin `qs_der_header_c` is the
+oracle. `src/core/der.c` walks one element and everything nested in it (C, on top of either
+kernel): each child is decoded with its parent's end as the limit, so it cannot reach past the
+parent; depth cap 64, node budget from the caller. `qs-pedump --der HEXOFFSET FILE` prints the
+tree (structure only; OID content in hex). Nothing in the scanner's findings uses it yet (M2).
+Sources: S13 (Microsoft Learn DER pages, sources.md §7a). Rules S13 does not state (indefinite
+length, minimal length, multi-byte tags, class values; ITU-T X.690) are TODO-VERIFY and the
+walker's behaviour there is policy (§9): refuse 11111 tags, 0x80 and > 4 length bytes; flag
+non-minimal lengths. X.690 was not downloaded (it would need your OK).
+
+### Tests: test_der 7/7 (msvc-debug)
+```
+hand: 26 hand-written cases (every result code, both length forms, S13's "30 81 9F" example)
+exhaustive_small: 67305984 (buffer, pos) pairs, 190960 decoded OK   (every 1-3 byte buffer, asm == C)
+random_diff: 2,000,000 random headers, every reachable result code hit, asm == C
+guard: 210 guarded decodes, no fault (header flush against a NOACCESS page, both sides)
+walk_alg_id / walk_errors: AlgorithmIdentifier{rsaEncryption, NULL}, child past parent,
+  bad header inside, depth limit, node budget, pos at end
+walk_random: 200000 random walks, 76942 complete; asm walk == C walk; every child inside its parent
+```
+Mutation check (8 one-line mutants of der_header.asm, rebuilt and run one at a time): 8/8
+killed. Mutants 4 (length-byte bound jae -> ja, an over-read) and 8 (pos == len -> BAD_POS)
+made the full run so slow (millions of failure lines) that I stopped it; re-run with only the
+`hand` cases, both fail normally (exit 1).
+
+### CI (scripts\ci.cmd, after the build.cmd fix below)
+```
+msvc-debug 21/21, msvc-release 20/20, msvc-asan 21/21; fuzz smoke 4 x 30 s:
+fuzz_pe / fuzz_db / fuzz_worker_proto / fuzz_der exit=0 crashes=0; ALL PRESETS PASSED, exit 0;
+no "FAILED:" or "build stopped" line anywhere in the log
+```
+
+### Real data: Authenticode bCertificate of System32 copies (read as data)
+```
+kernel32 @CA008: der status=COMPLETE nodes=1260 maxdepth=33
+bcrypt @2A008:   der status=COMPLETE nodes=1261 maxdepth=33
+ntdll @265008:   der status=COMPLETE nodes=1260 maxdepth=33
+crypt32 @177008: der status=COMPLETE nodes=1261 maxdepth=33
+```
+(offset = cert off + 8-byte WIN_CERTIFICATE header, sources.md §4). With depth 32 the walk
+stopped at DEPTH_LIMIT, so qs-pedump uses the cap, 64.
+
+### Fuzzing: fuzz_der (libFuzzer + ASan; input copied flush against a guard page, since ASan
+does not instrument MASM). Invariants: asm == C per header for the first 256 offsets and for the
+whole walk; every node inside the buffer and its parent; depth = parent + 1.
+```
+fuzz_der 28,148,747 execs 15629/s  ft 130 -> 267  corpus 73  0 crashes  "Done 28148747 runs in 1801 second(s)"
+```
+Log: docs/fuzz/d9b_der/. Seeds (tools/fuzz_seeds.py, not committed): 6 hand-made elements and
+the bCertificate blobs of 6 System32 copies. ft counts only instrumented C code, not the MASM.
+
+### CI defect found and fixed: build.cmd could report OK on a failed build
+While the campaign held fuzz_der.exe open, CI's msvc-fuzz relink failed (LNK1104), yet
+build.cmd printed "[build] OK". Reproduced: `cmake --build` returned errorlevel -1, and
+`if errorlevel 1` is false for negative values. Fix: every check also tests
+`if not errorlevel 0`, and a failure exit code is forced to >= 1. Same failure after the fix:
+"[build] FAILED (exit 1)", exit 1; a normal build still exits 0. The M1 exit CI log is no
+longer available, so I cannot re-check that run for a hidden failure of this kind; its
+test counts and fuzz results were read from the test runs themselves.

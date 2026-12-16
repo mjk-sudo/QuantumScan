@@ -24,6 +24,7 @@ Sources:
 - **S9** RFC 8410 (X25519/X448/Ed25519/Ed448).
 - **S10** NIST CSRC "Example Values": SHA256.pdf and SHA384.pdf. Text extracted with stdlib zlib (`tools/t0/pdftext.py`).
 - **S12** Microsoft, "Windows API sets", learn.microsoft.com/en-us/windows/win32/apiindex/windows-apisets (ms.date 2026-09-03, updated 2026-09-10).
+- **S13** Microsoft Learn, Certificate Enrollment API DER overview pages (learn.microsoft.com/en-us/windows/win32/seccertenroll/…): "About Encoded Tag Bytes", "About Encoded Length and Value Bytes", "About DER Transfer Syntax", "About SEQUENCE" (each updated 2025-03-12), "About OBJECT IDENTIFIER" (updated 2025-07-24). Read 2026-12-16.
 - **S11** Microsoft Learn: BCRYPT_ECCKEY_BLOB (updated 2024-02-22), BCryptVerifySignature and BCryptSignHash (updated 2025-07-22), CNG Algorithm Identifiers (updated 2026-05-30).
 
 ---
@@ -140,6 +141,20 @@ Dotted forms marked "derived" are computed from the arcs quoted in the RFC's own
 
 Note: in the DB, short strings such as `L"RSA"` and `L"DH"` are allowed only as NUL-terminated whole-string matches at WEAK strength (SPEC §5.2).
 
+## 7a. DER encoding (for the DER walker, D9)
+
+| Fact | Status | Source |
+|---|---|---|
+| DER is Tag, Length, Value; a constructed type's Value is itself made of triplets | VERIFIED | S13 DER Transfer Syntax |
+| Tag byte: bits 7-6 class (four classes), bit 5 primitive/constructed, bits 4-0 tag number | VERIFIED | S13 Encoded Tag Bytes |
+| Multi-byte tags exist ("multiple bytes are permitted") but their encoding is not described | PARTIAL: the walker refuses tag-number bits 11111 (policy, §9) | S13 Encoded Tag Bytes |
+| Numeric values of the class bits (which pattern is UNIVERSAL, CONTEXT, …) | **TODO-VERIFY**: S13 does not give them. The walker reports raw tag bytes and never names a class | — |
+| Universal tag bytes: BOOLEAN 01, INTEGER 02, BIT STRING 03, OCTET STRING 04, NULL 05, OBJECT IDENTIFIER 06, UTF8String 0C, PrintableString 13, TeletexString 14, IA5String 16, BMPString 1E, SEQUENCE / SEQUENCE OF 30, SET / SET OF 31 | VERIFIED | S13 Encoded Tag Bytes (table) |
+| Length: Value < 128 bytes => one length byte (short form). Otherwise bit 7 of the first length byte is 1 and bits 6-0 give the number of length bytes that follow (long form), e.g. `30 81 9F` | VERIFIED | S13 Encoded Length and Value Bytes, About SEQUENCE |
+| Maximum number of long-form length bytes; whether 0x80 (indefinite) is allowed in DER; whether the minimal length encoding is required | **TODO-VERIFY** (ITU-T X.690, not read: a PDF download, not approved). The walker's behaviour here is policy (§9), not fact | — |
+| OID content: first byte 40·X + Y; nodes ≤ 127 one byte, larger nodes on several bytes with bit 7 set | PARTIAL: S13's wording for multi-byte nodes is ambiguous. The walker does not decode OIDs; tools print the content bytes in hex | S13 About OBJECT IDENTIFIER |
+| Real Authenticode blobs (bCertificate of 4 System32 copies) walk COMPLETE: 1260-1261 elements, depth 0-33, every child inside its parent | Observed (D9b, qs-pedump --der) | [bin] |
+
 ## 8. CNG (DB signature) and hashing
 
 | Fact | Status | Source |
@@ -168,6 +183,7 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | Packing indicators | Structural heuristics, not facts: HIGH_ENTROPY_EXEC (executable section with >= 512 raw bytes and Shannon entropy >= 7200 milli-bits/byte), WX_SECTION, EP_NOT_FIRST_EXEC, EP_IN_WRITABLE, EP_OUTSIDE_SECTIONS, FEW_IMPORTS (<= 4 imported functions), TLS_CALLBACKS (any; walk capped at 64), EXEC_NO_RAW. All thresholds are TODO-VERIFY (to be tuned on the T12 corpus with n and Wilson intervals). Outcome: PACKER_SIGNATURE (DB-supplied, cited) => CONFIRMED; else an executable section with no backed bytes => OPAQUE; else >= 2 distinct indicator kinds => SUSPECTED; else NOT_INDICATED. No packer names are built in, so CONFIRMED is impossible until the DB carries cited signatures. NOT_INDICATED is not "not packed" |
 | Classification (T11) | R1001 API_DEPENDENCY: whole-string (NUL on both sides) CNG algorithm identifiers outside the Authenticode certificate table, grouped per algorithm; SUPPORTED if any evidence is MODERATE or stronger, else UNRESOLVED. The claim is only "the file contains this identifier as a whole string". R1002 IMPLEMENTATION: DER OIDs outside the certificate table, grouped per algorithm; always UNRESOLVED in M1 (no DER walk, no code references). Matches inside the certificate table are CODE_SIGNING_CONTEXT evidence and never form a hypothesis. Reachability is always NO_REFERENCE_FOUND (never "unreachable") and runtime NOT_TESTED. Match budget 200000 per file (beyond: BYTE_SCAN PARTIAL) |
 | Signature DB | Load order per SPEC §7. Multi-signature: ALL signatures must verify; an unknown sig_alg or signer refuses the DB (owner-confirmed, SPEC D12). Records: ids strictly increasing; identical pattern bytes under any kind = DUPLICATE; every record needs a non-empty source citation. Entry strength: 2-3 char CNG names WEAK + whole-string; other CNG names MODERATE + whole-string; DER OIDs MODERATE, 5-byte OIDs WEAK. A DB match is evidence of a reference, never of use |
+| DER walker (D9b) | Tag-number bits 11111 => refused (HIGH_TAG), never guessed. First length byte 0x80 => refused (NO_LEN_BYTES). More than 4 length bytes => refused (LEN_TOO_LONG; inputs are < 4 GiB). A long form that was not needed (value < 128) or starts with 0x00 => accepted and flagged NONMINIMAL, not refused, because the DER minimal-length rule is not yet verified. Children are decoded with the parent's end as their limit, so a child can never reach past its parent. Depth capped at 64, node count capped by the caller |
 | Strings | ANSI: bytes 0x09, 0x20-0x7E. UTF-16LE: units 0x0009, 0x0020-0x007E at both byte parities. Maximal runs of >= min_chars (default 4). TERMINATED = next char position is 0; STARTS_AFTER_NUL = preceded by a 0 byte / whole 0 unit, or at offset 0 (odd-parity offset 1 does not count). Whole-string matches need both. Non-ASCII text is not extracted in M1 (coverage limit) |
 
 ## 10. Still open (not needed until later tasks)
@@ -175,6 +191,7 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | Item | Needed by | Plan |
 |---|---|---|
 | Packer names / signatures (e.g. UPX section names from UPX source) | T9 DB | T7 ships no built-in names; structural indicators are stated policy (§9). Name signatures enter only via the signed DB, each with a citation |
+| ITU-T X.690 DER rules (indefinite length, minimal length, multi-byte tags, class bit values) | Before the walker drives any classification (M2) | Ask before downloading the X.690 PDF |
 | CPUID / XGETBV bit positions (Intel SDM Vol. 2A, Vol. 1 ch. 13) | M2 | Verify at M2 start |
 | CycloneDX target version and schema | M2 | Verify at M2 start |
 | Hybrid-image field semantics plus a real ARM64X/ARM64EC test image | T3 | Needs your approval (VS ARM64EC build tools, or a sourced binary) |

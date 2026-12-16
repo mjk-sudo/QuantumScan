@@ -1,7 +1,7 @@
 # QuantumScan — project rules
 
 Static scanner for quantum-vulnerable public-key crypto in Windows x64 PE files.
-Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 done (T0-T12, exit check 2026-12-09: `docs/M1_REPORT.md`)**. Next: M2, not started and not yet approved. Corpus downloads live in E:\QuantumScan-downloads (outside the repo).
+Spec: `docs/SPEC.md` (v0.2). Plan: `docs/M1_PLAN.md`. Current milestone: **M1 done (T0-T12, exit check 2026-12-09: `docs/M1_REPORT.md`)**. After M1: DER walker (D9b/D14: `src/core/der_header.asm`, `qs-pedump --der`). Next: M2, not started and not yet approved. Corpus downloads live in E:\QuantumScan-downloads (outside the repo).
 
 ## Hard rules
 - Never claim more than the evidence proves; scope every claim to its evidence class.

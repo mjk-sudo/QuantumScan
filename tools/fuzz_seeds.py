@@ -6,20 +6,23 @@ Usage: python -I fuzz_seeds.py DEBUG_BUILD_DIR OUT_DIR
   OUT/db     DEBUG/m1.qsdb and m1.unsigned, plus a few structural variants
   OUT/proto  worker report frames ("QSR1" len json "QEND") around the canonical part of
              every JSON report in DEBUG/test_out, plus a few broken frames
-
-Nothing here is downloaded or executed. Seeds are build outputs; they are not committed.
+  OUT/der    hand-made DER elements + bCertificate (PKCS#7) blobs of the System32 copies
+Nothing here is downloaded, and no sample is executed (qs-pedump only reads them). Seeds are
+build outputs; they are not committed.
 """
 import glob
 import json
+import re
 import os
 import shutil
 import struct
+import subprocess
 import sys
 
 
 def main():
     dbg, out = sys.argv[1], sys.argv[2]
-    for sub in ("pe", "db", "proto"):
+    for sub in ("pe", "db", "proto", "der"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
     n_pe = 0
@@ -57,7 +60,24 @@ def main():
                        ("len_huge", b"QSR1\xff\xff\xff\xff{}QEND"), ("no_end", b"QSR1\x02\x00\x00\x00{}")):
         open(os.path.join(out, "proto", name), "wb").write(data)
         n_pr += 1
-    print(f"seeds: pe {n_pe}, db {n_db}, proto {n_pr}")
+    # DER: hand-made elements, plus the bCertificate bytes (PKCS#7) of the debug build's
+    # System32 copies, located by qs-pedump --security (read as data, never loaded).
+    n_der = 0
+    alg_rsa = bytes.fromhex("300D06092A864886F70D0101010500")  # docs/sources.md §7 (S5)
+    for name, data in (("alg_rsa", alg_rsa), ("null", b"\x05\x00"), ("long", b"\x04\x81\x80" + b"\x00" * 128),
+                       ("indef", b"\x30\x80\x05\x00\x00\x00"), ("hightag", b"\x1f\x81\x00\x00"),
+                       ("nested", b"\x30\x08\x30\x06\x30\x04\x30\x02\x30\x00")):
+        open(os.path.join(out, "der", name), "wb").write(data)
+        n_der += 1
+    pedump = os.path.join(dbg, "qs-pedump.exe")
+    for f in sorted(glob.glob(os.path.join(dbg, "xcheck_copies", "*")))[:8]:
+        r = subprocess.run([pedump, "--security", f], capture_output=True, text=True)
+        for m in re.finditer(r"^cert off=0x([0-9A-F]+) len=0x([0-9A-F]+)", r.stdout, re.M):
+            off, ln = int(m.group(1), 16), int(m.group(2), 16)
+            blob = open(f, "rb").read()[off + 8: off + ln]  # skip the 8-byte WIN_CERTIFICATE header
+            open(os.path.join(out, "der", os.path.basename(f) + ".p7"), "wb").write(blob[:65536])
+            n_der += 1
+    print(f"seeds: pe {n_pe}, db {n_db}, proto {n_pr}, der {n_der}")
 
 
 if __name__ == "__main__":

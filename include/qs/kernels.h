@@ -3,6 +3,7 @@
  *
  *   src/core/histogram.asm  qs_byte_histogram_asm  - byte counts for entropy (pe_packing.c)
  *   src/core/textrun.asm    qs_next_run_asm        - next maximal text run (strings.c)
+ *   src/core/der_header.asm qs_der_header_asm      - one DER TLV header (der.c; declared in qs/der.h)
  */
 #ifndef QS_KERNELS_H
 #define QS_KERNELS_H

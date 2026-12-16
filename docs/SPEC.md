@@ -349,3 +349,4 @@ M4+ (P3) — not started.
 | D11 | M1 exit check run 2026-12-09 (docs/M1_REPORT.md). Fuzz campaign logs committed under docs/fuzz/m1_campaign; fuzz seeds are generated from build outputs by tools/fuzz_seeds.py instead of checked in (§10 said "checked in"). Python oracle venv (D2) not created in M1: dumpbin and MSVC MAP files served as the oracles | 2026-12-09 |
 | D12 | Multi-signature DB policy confirmed by the owner: every signature present must verify; an unknown sig_alg or signer refuses the DB | 2026-12-09 |
 | D13 | Fuzzing: 30 min per harness (libFuzzer + ASan, zero crashes) is enough for the M1 exit, as confirmed by the owner | 2026-12-09 |
+| D14 | DER walker built under D9 (after the M1 exit): MASM header kernel + C twin + C tree walker + `qs-pedump --der`. Encoding facts from Microsoft Learn (S13); X.690-only rules are TODO-VERIFY and handled by stated policy. Not yet used by classification (M2) | 2026-12-16 |

@@ -12,6 +12,9 @@
 #include "qs/pe_security.h"
 #include "qs/pe_packing.h"
 #include "qs/strings.h"
+#include "qs/der.h"
+
+#include <stdlib.h>
 
 /* Section names are hostile bytes: print printable ASCII, escape everything else. */
 static void print_name(const char *n) {
@@ -121,7 +124,53 @@ static int dump_strings(const qs_input *in) {
     return 0;
 }
 
+/* --der: walk one DER element at a file offset (MASM header kernel). Prints structure only:
+ * offsets, tags, lengths and flags. Value bytes are printed only for OBJECT IDENTIFIER
+ * (an identifier, never key material). */
+static int dump_der(const qs_input *in, uint64_t off) {
+    enum { MAXN = 4096, MAXD = 64 };
+    static qs_der_node n[MAXN];
+    const uint8_t *p = qs_input_buf(in).ptr;
+    uint64_t len = qs_input_buf(in).len;
+    qs_der_walk_result r = qs_der_walk(p, len, off, n, MAXN, MAXD, QS_DER_IMPL_ASM);
+    for (uint32_t i = 0; i < r.count; i++) {
+        const char *name = qs_der_tag_name(n[i].tag);
+        printf("%*s%llX: tag=%02X %s len=%llX%s%s", (int)(2 * n[i].depth), "",
+               (unsigned long long)n[i].offset, n[i].tag, name ? name : "-",
+               (unsigned long long)n[i].value_len, (n[i].flags & QS_DER_F_LONG_FORM) ? " LONG" : "",
+               (n[i].flags & QS_DER_F_NONMINIMAL) ? " NONMINIMAL" : "");
+        if (n[i].tag == 0x06 && n[i].value_len <= 64) {
+            printf(" content=");
+            for (uint64_t k = 0; k < n[i].value_len; k++) printf("%02X", p[n[i].value_off + k]);
+        }
+        putchar('\n');
+    }
+    static const char *const S[] = {"COMPLETE", "ERROR", "DEPTH_LIMIT", "NODE_LIMIT"};
+    printf("der status=%s nodes=%u", S[r.status], r.count);
+    if (r.status == QS_DER_WALK_ERROR) printf(" error=%s", qs_der_result_name(r.error));
+    if (r.status != QS_DER_WALK_COMPLETE) printf(" at=%llX", (unsigned long long)r.error_offset);
+    putchar('\n');
+    return 0;
+}
+
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 4 && wcscmp(argv[1], L"--der") == 0) {
+        wchar_t *e = NULL;
+        unsigned long long off = wcstoull(argv[2], &e, 16);
+        if (e == argv[2] || *e != 0) {
+            fputs("qs-pedump: --der needs a hex file offset\n", stderr);
+            return 64;
+        }
+        qs_input in;
+        qs_rc lrc = qs_input_load_file(argv[3], 0, &in);
+        if (lrc != QS_RC_OK) {
+            fprintf(stderr, "qs-pedump: load failed: %s\n", qs_rc_name(lrc));
+            return 2;
+        }
+        int r = dump_der(&in, off);
+        qs_input_free(&in);
+        return r;
+    }
     int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings, 5 packing */
     if (argc == 3) {
         if (wcscmp(argv[1], L"--tables") == 0) mode = 1;
@@ -131,7 +180,8 @@ int wmain(int argc, wchar_t **argv) {
         else if (wcscmp(argv[1], L"--packing") == 0) mode = 5;
     }
     if (argc != 2 && mode == 0) {
-        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing] FILE\n", stderr);
+        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing] FILE\n"
+              "       qs-pedump --der HEXOFFSET FILE\n", stderr);
         return 64;
     }
     int tables = mode == 1;

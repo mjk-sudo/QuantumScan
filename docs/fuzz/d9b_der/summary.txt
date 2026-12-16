@@ -1,0 +1,7 @@
+fuzz_der exit=0 crashes=0 last: #28148747	DONE   ft: 267 corp: 73/327Kb lim: 65536 exec/s: 15629 rss: 500Mb
+    stat::number_of_executed_units: 28148747
+    stat::average_exec_per_sec:     15629
+    stat::new_units_added:          893
+    stat::slowest_unit_time_sec:    0
+    stat::peak_rss_mb:              500
+FUZZ_EXIT=0

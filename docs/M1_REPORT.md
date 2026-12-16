@@ -240,3 +240,21 @@ build\msvc-debug\quantumscan.exe --json-dir <dir> <files>          :: also write
 python -I corpus\scripts\verify.py build\msvc-debug                :: corpus vs MAP ground truth
 powershell -File scripts\fuzz.ps1 -Seconds 1800                    :: fuzz campaign
 ```
+
+## 8. Addendum after the M1 exit (2026-12-16): DER walker in MASM
+
+The item "DER walker in MASM: not started" in §5 is now done (D9b, SPEC D14; details and real
+output in `docs/m1_log.md`, section D9b):
+- `src/core/der_header.asm`: decodes one DER Tag-Length-Value header, with a C twin.
+- `src/core/der.c`: walks a whole DER structure on top of it; `qs-pedump --der OFFSET FILE`
+  prints the tree. It decodes the real Authenticode signatures of 4 System32 copies completely
+  (about 1,260 elements each, 33 levels deep).
+- Tests: test_der 7/7; asm == C on every 1-3 byte input (67,305,984 cases); 8/8 mutants of the
+  assembly caught; fuzz_der 30 min (28,148,747 inputs), 0 crashes.
+- Assembly is now 4 routines, 494 lines: about 9% of the product source in `src/` (5,644 lines).
+
+Not changed: the scanner's findings do not use the walker yet (M2). DER rules that only
+ITU-T X.690 states are TODO-VERIFY; the walker refuses or flags those cases instead.
+
+Also found and fixed: `scripts\build.cmd` could print "[build] OK" after a failed build,
+because `cmake --build` can return -1 and `if errorlevel 1` misses negative codes.

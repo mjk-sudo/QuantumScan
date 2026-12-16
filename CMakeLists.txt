@@ -65,6 +65,8 @@ add_library(qs_core STATIC
   src/core/report_check.c
   src/core/histogram.asm     # MASM x64: byte histogram (entropy)
   src/core/textrun.asm       # MASM x64: text-run search (strings)
+  src/core/der.c
+  src/core/der_header.asm    # MASM x64: DER TLV header decoder (DER walker)
   src/core/model.c
   src/core/json.c
   src/core/report.c
@@ -82,7 +84,7 @@ target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 # ---- T10: fuzz build (preset msvc-fuzz) builds the libFuzzer harnesses and nothing else ----
 if(QS_FUZZ)
   target_compile_definitions(qs_flags INTERFACE QS_FUZZING)
-  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto)
+  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der)
     add_executable(${_h} fuzz/${_h}.c)
     target_link_libraries(${_h} PRIVATE qs_core)
     target_include_directories(${_h} PRIVATE src src/app)
@@ -90,6 +92,7 @@ if(QS_FUZZ)
   # fuzz_db compiles its own copy of the loader with the signature bypass (see sigdb.c)
   target_sources(fuzz_db PRIVATE src/core/sigdb.c)
   target_compile_definitions(fuzz_db PRIVATE QS_SIGDB_FUZZ_NOVERIFY)
+  target_include_directories(fuzz_der PRIVATE tests) # guardpage.h
   return()
 endif()
 # ---- tests ------------------------------------------------------------------
@@ -131,6 +134,7 @@ target_compile_definitions(test_pe_pdata PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_T
 qs_add_unit_test(test_strings tests/unit/test_strings.c)
 qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
+qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_sigdb tests/unit/test_sigdb.c)
 qs_add_unit_test(test_jsonv tests/unit/test_jsonv.c)
 qs_add_unit_test(test_analyze tests/unit/test_analyze.c)
