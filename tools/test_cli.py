@@ -17,6 +17,9 @@ BUILD, TESTDATA, SCHEMA, VALIDATOR = sys.argv[1:5]
 QS = os.path.join(BUILD, "quantumscan.exe")
 DB = os.path.join(BUILD, "m1.qsdb")
 FAULTY = os.path.join(BUILD, "qs-worker-faulty.exe")
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CBOM_VALIDATOR = os.path.join(REPO, "tools", "validate_cbom.py")
+CBOM_SCHEMAS = os.path.join(REPO, "schemas", "cyclonedx-1.6.2")
 
 failures = 0
 checks = 0
@@ -160,6 +163,33 @@ def main():
         check("json-dir: one report per input", len(names) == 4, str(names))
         v = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, jd], capture_output=True, text=True)
         check("reports validate against schema", v.returncode == 0, v.stdout[-500:])
+
+        # --- CBOMs: one per input, valid CycloneDX 1.6, same findings as the reports ---
+        cd = os.path.join(work, "cbom")
+        os.mkdir(cd)
+        jd2 = os.path.join(work, "json2")
+        os.mkdir(jd2)
+        rc2, _, _ = run(["--db", DB, "--json-dir", jd2, "--cbom-dir", cd, plain, found, partial, notpe], state)
+        check("cbom-dir: exit code unchanged", rc2 == rc, f"rc={rc2} vs {rc}")
+        cnames = sorted(os.listdir(cd))
+        check("cbom-dir: one CBOM per input", len(cnames) == 4 and all(n.endswith(".cdx.json") for n in cnames),
+              str(cnames))
+        v = subprocess.run([sys.executable, "-I", CBOM_VALIDATOR, CBOM_SCHEMAS, cd], capture_output=True, text=True)
+        check("CBOMs validate against CycloneDX 1.6", v.returncode == 0, v.stdout[-500:])
+        same = True
+        supported_seen = False
+        for n in sorted(os.listdir(jd2)):
+            with open(os.path.join(jd2, n), encoding="ascii") as f:
+                rep = json.load(f)["canonical"]
+            with open(os.path.join(cd, n[:-5] + ".cdx.json"), encoding="ascii") as f:
+                bom = json.load(f)
+            rf = sorted((x["algorithm"], x["outcome"]) for x in rep["findings"])
+            cf = sorted((c["name"], {p["name"]: p["value"] for p in c["properties"]}["quantumscan:outcome"])
+                        for c in bom["components"])
+            same = same and rf == cf
+            supported_seen = supported_seen or ("SUPPORTED" in [o for _, o in cf])
+        check("CBOM components match report findings", same)
+        check("ecdh sample CBOM has a SUPPORTED component", supported_seen)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"{checks - failures}/{checks} checks passed")

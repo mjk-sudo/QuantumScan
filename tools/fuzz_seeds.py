@@ -7,6 +7,7 @@ Usage: python -I fuzz_seeds.py DEBUG_BUILD_DIR OUT_DIR
   OUT/proto  worker report frames ("QSR1" len json "QEND") around the canonical part of
              every JSON report in DEBUG/test_out, plus a few broken frames
   OUT/der    hand-made DER elements + bCertificate (PKCS#7) blobs of the System32 copies
+  OUT/cbom   full reports (schema, canonical, run_metadata) for the CBOM builder
 Nothing here is downloaded, and no sample is executed (qs-pedump only reads them). Seeds are
 build outputs; they are not committed.
 """
@@ -22,7 +23,7 @@ import sys
 
 def main():
     dbg, out = sys.argv[1], sys.argv[2]
-    for sub in ("pe", "db", "proto", "der"):
+    for sub in ("pe", "db", "proto", "der", "cbom"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
     n_pe = 0
@@ -56,6 +57,11 @@ def main():
         open(os.path.join(out, "proto", base + ".frame"), "wb").write(frame)
         open(os.path.join(out, "proto", base + ".json"), "wb").write(body)
         n_pr += 2
+        full = json.dumps({"schema": doc["schema"], "canonical": doc["canonical"],
+                           "run_metadata": {"input_path": "C:\\samples\\" + base + ".dll",
+                                            "finished_utc": "2026-12-17T00:00:00Z"}},
+                          separators=(",", ":")).encode("ascii")
+        open(os.path.join(out, "cbom", base + ".report.json"), "wb").write(full)
     for name, data in (("empty", b""), ("magic_only", b"QSR1"),
                        ("len_huge", b"QSR1\xff\xff\xff\xff{}QEND"), ("no_end", b"QSR1\x02\x00\x00\x00{}")):
         open(os.path.join(out, "proto", name), "wb").write(data)
@@ -77,7 +83,7 @@ def main():
             blob = open(f, "rb").read()[off + 8: off + ln]  # skip the 8-byte WIN_CERTIFICATE header
             open(os.path.join(out, "der", os.path.basename(f) + ".p7"), "wb").write(blob[:65536])
             n_der += 1
-    print(f"seeds: pe {n_pe}, db {n_db}, proto {n_pr}, der {n_der}")
+    print(f"seeds: pe {n_pe}, db {n_db}, proto {n_pr}, der {n_der}, cbom {len(os.listdir(os.path.join(out, 'cbom')))}")
 
 
 if __name__ == "__main__":

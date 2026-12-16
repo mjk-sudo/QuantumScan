@@ -1,0 +1,393 @@
+/* See cbom.h. Every value copied from the report is type-checked here; strings are re-emitted
+ * exactly as the report spelled them (the report writer escapes to ASCII, and jsonv has checked
+ * the escapes), so nothing from the scanned file is reinterpreted. */
+#include "qs/cbom.h"
+#include "qs/jsonv.h"
+#include "qs/report.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* Algorithm token (report schema enum) -> CycloneDX primitive, and whether NIST IR 8547
+ * (October 2026) lists the family as quantum-vulnerable. Sources: docs/sources.md §11.
+ * RSA and EC_UNSPECIFIED stay "unknown": the evidence does not say signature or key transport. */
+static const struct alg_map {
+    const char *alg, *primitive, *ir8547;
+} ALGS[] = {
+    {"RSA", "unknown", "NIST IR 8547 (Oct 2026) Table 2 (RSA) and Table 4 (RSA)"},
+    {"FFDH", "key-agree", "NIST IR 8547 (Oct 2026) Table 4 (Finite Field DH and MQV)"},
+    {"ECDH", "key-agree", "NIST IR 8547 (Oct 2026) Table 4 (Elliptic Curve DH and MQV)"},
+    {"ECDSA", "signature", "NIST IR 8547 (Oct 2026) Table 2 (ECDSA)"},
+    {"EC_UNSPECIFIED", "unknown", "NIST IR 8547 (Oct 2026) Table 2 (ECDSA) and Table 4 (Elliptic Curve DH and MQV)"},
+    {"X25519", "key-agree", NULL}, /* not named in IR 8547 */
+    {"ED25519", "signature", NULL}, /* IR 8547 names EdDSA, not Ed25519: not asserted */
+    {"DSA", "signature", NULL},     /* not named in IR 8547 */
+};
+
+static const char *const OUTCOME_TEXT[][2] = {
+    {"SUPPORTED", "SUPPORTED: the evidence meets the rule for this finding."},
+    {"UNRESOLVED", "UNRESOLVED: evidence was found, but it does not establish that the program uses this algorithm."},
+    {"CONFLICTED", "CONFLICTED: the evidence disagrees with itself; no conclusion is drawn."},
+};
+
+typedef struct ctx {
+    const qs_jv *d;
+    qs_json *j;
+} ctx;
+
+static int is_type(const qs_jv *d, uint32_t n, int t) { return n != 0 && d->v[n].type == t; }
+
+/* Re-emits a string node with its original quotes and escapes. */
+static void raw_str(ctx *c, uint32_t n) { qs_json_raw(c->j, c->d->text + c->d->v[n].off - 1, c->d->v[n].len + 2); }
+
+static void kraw_str(ctx *c, const char *key, uint32_t n) {
+    if (!is_type(c->d, n, QS_JV_STR)) return;
+    qs_json_key(c->j, key);
+    raw_str(c, n);
+}
+
+static void prop(ctx *c, const char *name, const char *value) {
+    qs_json_obj_begin(c->j);
+    qs_json_kstr(c->j, "name", name);
+    qs_json_kstr(c->j, "value", value);
+    qs_json_obj_end(c->j);
+}
+
+static void prop_node(ctx *c, const char *name, uint32_t n) {
+    if (is_type(c->d, n, QS_JV_STR)) {
+        qs_json_obj_begin(c->j);
+        qs_json_kstr(c->j, "name", name);
+        qs_json_key(c->j, "value");
+        raw_str(c, n);
+        qs_json_obj_end(c->j);
+    } else if (is_type(c->d, n, QS_JV_INT)) {
+        char b[32];
+        snprintf(b, sizeof b, "%s%llu", c->d->v[n].neg ? "-" : "", (unsigned long long)c->d->v[n].u);
+        prop(c, name, b);
+    } else if (is_type(c->d, n, QS_JV_TRUE) || is_type(c->d, n, QS_JV_FALSE)) {
+        prop(c, name, c->d->v[n].type == QS_JV_TRUE ? "true" : "false");
+    }
+}
+
+static void prop_u64(ctx *c, const char *name, uint64_t v) {
+    char b[32];
+    snprintf(b, sizeof b, "%llu", (unsigned long long)v);
+    prop(c, name, b);
+}
+
+/* Decodes a jsonv string (escapes as checked by jsonv) into bytes; returns the length. */
+static size_t unescape(const qs_jv *d, uint32_t n, char *out, size_t cap) {
+    const char *s = d->text + d->v[n].off;
+    size_t len = d->v[n].len, o = 0;
+    for (size_t i = 0; i < len && o + 1 < cap; i++) {
+        char ch = s[i];
+        if (ch == '\\' && i + 1 < len) {
+            char e = s[++i];
+            if (e == 'u' && i + 4 < len) {
+                unsigned v = 0;
+                for (int k = 1; k <= 4; k++) {
+                    char h = s[i + k];
+                    v = v * 16 + (unsigned)(h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : 0);
+                }
+                i += 4;
+                ch = v <= 0xFF ? (char)v : '?';
+            } else {
+                ch = e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e == 'b' ? '\b' : e == 'f' ? '\f' : e;
+            }
+        }
+        out[o++] = ch;
+    }
+    out[o] = 0;
+    return o;
+}
+
+static int is_hex64(const qs_jv *d, uint32_t n) {
+    if (!is_type(d, n, QS_JV_STR) || d->v[n].len != 64) return 0;
+    for (uint32_t i = 0; i < 64; i++) {
+        char h = d->text[d->v[n].off + i];
+        if (!((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f'))) return 0;
+    }
+    return 1;
+}
+
+/* Evidence item with the given id, or 0. */
+static uint32_t find_evidence(const qs_jv *d, uint32_t ev_arr, uint64_t id) {
+    for (uint32_t x = ev_arr ? d->v[ev_arr].first : 0; x; x = d->v[x].next) {
+        uint32_t i = qs_jv_get(d, x, "id");
+        if (is_type(d, i, QS_JV_INT) && !d->v[i].neg && d->v[i].u == id) return x;
+    }
+    return 0;
+}
+
+static void occurrence(ctx *c, uint32_t e, const char *file_name) {
+    const qs_jv *d = c->d;
+    qs_json_obj_begin(c->j);
+    qs_json_kstr(c->j, "location", file_name);
+    uint32_t loc = qs_jv_get(d, e, "location"), fo = loc ? qs_jv_get(d, loc, "file_offset") : 0;
+    if (is_type(d, fo, QS_JV_INT) && !d->v[fo].neg) qs_json_ku64(c->j, "offset", d->v[fo].u);
+    uint32_t text = qs_jv_get(d, e, "text"), kind = qs_jv_get(d, e, "kind");
+    /* KEY_MATERIAL never carries text (report_check principle 10); repeated here */
+    if (!qs_jv_str_is(d, kind, "KEY_MATERIAL")) kraw_str(c, "symbol", text);
+    /* additionalContext: enum-only fields, so the string is plain ASCII with nothing to escape */
+    char ctxt[200] = "", k[24] = "?", st[16] = "?";
+    if (is_type(d, kind, QS_JV_STR)) qs_jv_str_copy(d, kind, k, sizeof k);
+    uint32_t sn = qs_jv_get(d, e, "strength");
+    if (is_type(d, sn, QS_JV_STR)) qs_jv_str_copy(d, sn, st, sizeof st);
+    uint32_t rule = qs_jv_get(d, e, "rule"), rid = rule ? qs_jv_get(d, rule, "id") : 0;
+    unsigned long long rv = is_type(d, rid, QS_JV_INT) ? (unsigned long long)d->v[rid].u : 0ull;
+    int w = snprintf(ctxt, sizeof ctxt, "evidence kind=%s strength=%s rule=%llu", k, st, rv);
+    uint32_t fl = qs_jv_get(d, e, "flags");
+    for (uint32_t f = is_type(d, fl, QS_JV_ARR) ? d->v[fl].first : 0; f && w > 0 && (size_t)w < sizeof ctxt; f = d->v[f].next) {
+        char fv[24];
+        if (!is_type(d, f, QS_JV_STR)) continue;
+        qs_jv_str_copy(d, f, fv, sizeof fv);
+        w += snprintf(ctxt + w, sizeof ctxt - (size_t)w, " %s", fv);
+    }
+    qs_json_kstr(c->j, "additionalContext", ctxt);
+    qs_json_obj_end(c->j);
+}
+
+static void component(ctx *c, uint32_t f, uint32_t ev_arr, const char *file_name) {
+    const qs_jv *d = c->d;
+    uint32_t id = qs_jv_get(d, f, "id"), alg = qs_jv_get(d, f, "algorithm"), oc = qs_jv_get(d, f, "outcome");
+    char ref[48], a[24], o[16] = "", ac[24] = "?", desc[400];
+    unsigned long long fid = is_type(d, id, QS_JV_INT) ? (unsigned long long)d->v[id].u : 0ull;
+    snprintf(ref, sizeof ref, "qs-finding-%llu", fid);
+    qs_jv_str_copy(d, alg, a, sizeof a);
+    qs_jv_str_copy(d, oc, o, sizeof o);
+    uint32_t acn = qs_jv_get(d, f, "asset_class");
+    if (is_type(d, acn, QS_JV_STR)) qs_jv_str_copy(d, acn, ac, sizeof ac);
+    const struct alg_map *m = NULL;
+    for (size_t i = 0; i < sizeof ALGS / sizeof ALGS[0]; i++)
+        if (strcmp(ALGS[i].alg, a) == 0) m = &ALGS[i];
+    const char *otext = "outcome not recognised";
+    for (size_t i = 0; i < sizeof OUTCOME_TEXT / sizeof OUTCOME_TEXT[0]; i++)
+        if (strcmp(OUTCOME_TEXT[i][0], o) == 0) otext = OUTCOME_TEXT[i][1];
+    snprintf(desc, sizeof desc, "%s finding (%s). %s", a, ac, otext);
+
+    qs_json_obj_begin(c->j);
+    qs_json_kstr(c->j, "type", "cryptographic-asset");
+    qs_json_kstr(c->j, "bom-ref", ref);
+    qs_json_key(c->j, "name");
+    raw_str(c, alg);
+    qs_json_kstr(c->j, "description", desc);
+    qs_json_key(c->j, "cryptoProperties");
+    qs_json_obj_begin(c->j);
+    qs_json_kstr(c->j, "assetType", "algorithm");
+    qs_json_key(c->j, "algorithmProperties");
+    qs_json_obj_begin(c->j);
+    qs_json_kstr(c->j, "primitive", m ? m->primitive : "unknown");
+    /* the file is a PE32+ x64 image (the only kind the scanner analyses); only an
+     * IMPLEMENTATION finding is code inside it */
+    if (strcmp(ac, "IMPLEMENTATION") == 0) qs_json_kstr(c->j, "implementationPlatform", "x86_64");
+    if (m && m->ir8547) qs_json_ku64(c->j, "nistQuantumSecurityLevel", 0);
+    qs_json_obj_end(c->j);
+    qs_json_obj_end(c->j);
+
+    uint32_t evs = qs_jv_get(d, f, "evidence");
+    uint32_t nev = is_type(d, evs, QS_JV_ARR) ? d->v[evs].count : 0, shown = 0, missing = 0;
+    if (nev) {
+        qs_json_key(c->j, "evidence");
+        qs_json_obj_begin(c->j);
+        qs_json_key(c->j, "occurrences");
+        qs_json_arr_begin(c->j);
+        for (uint32_t e = d->v[evs].first; e && shown < QS_CBOM_MAX_OCCURRENCES; e = d->v[e].next) {
+            uint32_t x = is_type(d, e, QS_JV_INT) ? find_evidence(d, ev_arr, d->v[e].u) : 0;
+            if (x == 0) {
+                missing++;
+                continue;
+            }
+            occurrence(c, x, file_name);
+            shown++;
+        }
+        qs_json_arr_end(c->j);
+        qs_json_obj_end(c->j);
+    }
+
+    qs_json_key(c->j, "properties");
+    qs_json_arr_begin(c->j);
+    prop_node(c, "quantumscan:finding_id", id);
+    prop_node(c, "quantumscan:outcome", oc);
+    prop_node(c, "quantumscan:asset_class", acn);
+    prop_node(c, "quantumscan:strength", qs_jv_get(d, f, "strength"));
+    prop_node(c, "quantumscan:reachability", qs_jv_get(d, f, "reachability"));
+    prop_node(c, "quantumscan:runtime", qs_jv_get(d, f, "runtime"));
+    uint32_t rule = qs_jv_get(d, f, "rule");
+    if (is_type(d, rule, QS_JV_OBJ)) {
+        prop_node(c, "quantumscan:rule_id", qs_jv_get(d, rule, "id"));
+        prop_node(c, "quantumscan:rule_version", qs_jv_get(d, rule, "version"));
+    }
+    prop_u64(c, "quantumscan:evidence_count", nev);
+    if (nev > shown) prop_u64(c, "quantumscan:occurrences_not_listed", nev - shown);
+    if (missing) prop_u64(c, "quantumscan:evidence_ids_not_found", missing);
+    if (m && m->ir8547) prop(c, "quantumscan:quantum_vulnerable_source", m->ir8547);
+    else prop(c, "quantumscan:quantum_vulnerable_source", "not asserted: family not named in NIST IR 8547");
+    qs_json_arr_end(c->j);
+    qs_json_obj_end(c->j);
+}
+
+int qs_cbom_from_report(const char *report, size_t len, const char *serial, qs_json *out, const char **why) {
+    static const char *dummy;
+    if (why == NULL) why = &dummy;
+    *why = NULL;
+    qs_jv doc;
+    memset(&doc, 0, sizeof doc);
+    qs_json_init(out, 0, 1);
+    if (report == NULL || qs_jv_parse(&doc, report, len, 0) != 0) {
+        *why = "report is not strict JSON";
+        goto fail;
+    }
+    const qs_jv *d = &doc;
+    ctx c = {d, out};
+    if (d->v[0].type != QS_JV_OBJ || !qs_jv_str_is(d, qs_jv_get(d, 0, "schema"), QS_REPORT_SCHEMA)) {
+        *why = "not a QuantumScan report";
+        goto fail;
+    }
+    uint32_t can = qs_jv_get(d, 0, "canonical"), run = qs_jv_get(d, 0, "run_metadata");
+    if (!is_type(d, can, QS_JV_OBJ)) {
+        *why = "canonical missing";
+        goto fail;
+    }
+    uint32_t fi = qs_jv_get(d, can, "findings"), ev = qs_jv_get(d, can, "evidence");
+    if (!is_type(d, fi, QS_JV_ARR) || !is_type(d, ev, QS_JV_ARR)) {
+        *why = "findings or evidence missing";
+        goto fail;
+    }
+    if (serial && (strncmp(serial, "urn:uuid:", 9) != 0 || strlen(serial) != 45)) {
+        *why = "serial is not a uuid URN";
+        goto fail;
+    }
+
+    /* input file name: last path component of run_metadata.input_path, else "input" */
+    char path[1024], name[1024] = "input";
+    uint32_t ip = run ? qs_jv_get(d, run, "input_path") : 0;
+    if (is_type(d, ip, QS_JV_STR)) {
+        size_t pl = unescape(d, ip, path, sizeof path);
+        size_t b = pl;
+        while (b > 0 && path[b - 1] != '\\' && path[b - 1] != '/' && path[b - 1] != ':') b--;
+        if (b < pl) memcpy(name, path + b, pl - b + 1);
+    }
+
+    qs_json_obj_begin(out);
+    qs_json_kstr(out, "bomFormat", "CycloneDX");
+    qs_json_kstr(out, "specVersion", QS_CBOM_SPEC_VERSION);
+    if (serial) qs_json_kstr(out, "serialNumber", serial);
+    qs_json_ku64(out, "version", 1);
+
+    qs_json_key(out, "metadata");
+    qs_json_obj_begin(out);
+    kraw_str(&c, "timestamp", run ? qs_jv_get(d, run, "finished_utc") : 0);
+    uint32_t tool = qs_jv_get(d, can, "tool");
+    qs_json_key(out, "tools");
+    qs_json_obj_begin(out);
+    qs_json_key(out, "components");
+    qs_json_arr_begin(out);
+    qs_json_obj_begin(out);
+    qs_json_kstr(out, "type", "application");
+    qs_json_kstr(out, "name", "QuantumScan");
+    kraw_str(&c, "version", tool ? qs_jv_get(d, tool, "version") : 0);
+    qs_json_obj_end(out);
+    qs_json_arr_end(out);
+    qs_json_obj_end(out);
+
+    qs_json_key(out, "component");
+    qs_json_obj_begin(out);
+    qs_json_kstr(out, "type", "file");
+    qs_json_kstr(out, "bom-ref", "qs-input");
+    qs_json_kstr(out, "name", name);
+    uint32_t in = qs_jv_get(d, can, "input"), sha = in ? qs_jv_get(d, in, "sha256") : 0;
+    if (is_hex64(d, sha)) {
+        qs_json_key(out, "hashes");
+        qs_json_arr_begin(out);
+        qs_json_obj_begin(out);
+        qs_json_kstr(out, "alg", "SHA-256");
+        kraw_str(&c, "content", sha);
+        qs_json_obj_end(out);
+        qs_json_arr_end(out);
+    }
+    qs_json_obj_end(out);
+
+    qs_json_key(out, "properties");
+    qs_json_arr_begin(out);
+    prop_node(&c, "quantumscan:result", qs_jv_get(d, can, "result"));
+    prop_node(&c, "quantumscan:result_reason", qs_jv_get(d, can, "result_reason"));
+    uint32_t sum = qs_jv_get(d, can, "summary");
+    if (sum) prop_node(&c, "quantumscan:exit_class", qs_jv_get(d, sum, "exit_class"));
+    prop_node(&c, "quantumscan:input_size", in ? qs_jv_get(d, in, "size") : 0);
+    uint32_t db = qs_jv_get(d, can, "db");
+    if (db) {
+        prop_node(&c, "quantumscan:db_sha256", qs_jv_get(d, db, "sha256"));
+        prop_node(&c, "quantumscan:db_signer", qs_jv_get(d, db, "signer_id"));
+        prop_node(&c, "quantumscan:db_version", qs_jv_get(d, db, "version"));
+    }
+    uint32_t scope = qs_jv_get(d, can, "scope");
+    if (scope) {
+        uint32_t np = qs_jv_get(d, scope, "not_performed");
+        for (uint32_t s = is_type(d, np, QS_JV_ARR) ? d->v[np].first : 0; s; s = d->v[s].next)
+            prop_node(&c, "quantumscan:analysis_not_performed", s);
+        prop_node(&c, "quantumscan:scope_statement", qs_jv_get(d, scope, "statement"));
+    }
+    uint32_t cov = qs_jv_get(d, can, "coverage");
+    for (uint32_t s = is_type(d, cov, QS_JV_ARR) ? d->v[cov].first : 0; s; s = d->v[s].next) {
+        uint32_t st = qs_jv_get(d, s, "status");
+        if (!is_type(d, st, QS_JV_STR) || qs_jv_str_is(d, st, "ANALYZED")) continue;
+        char a[32] = "?", b[16] = "?", r[40] = "?", v[100];
+        uint32_t sg = qs_jv_get(d, s, "stage"), rs = qs_jv_get(d, s, "reason");
+        if (is_type(d, sg, QS_JV_STR)) qs_jv_str_copy(d, sg, a, sizeof a);
+        qs_jv_str_copy(d, st, b, sizeof b);
+        if (is_type(d, rs, QS_JV_STR)) qs_jv_str_copy(d, rs, r, sizeof r);
+        snprintf(v, sizeof v, "%s %s %s", a, b, r);
+        prop(&c, "quantumscan:coverage_not_analyzed", v);
+    }
+    qs_json_arr_end(out);
+    qs_json_obj_end(out); /* metadata */
+
+    qs_json_key(out, "components");
+    qs_json_arr_begin(out);
+    for (uint32_t f = d->v[fi].first; f; f = d->v[f].next)
+        if (is_type(d, f, QS_JV_OBJ) && is_type(d, qs_jv_get(d, f, "algorithm"), QS_JV_STR))
+            component(&c, f, ev, name);
+    qs_json_arr_end(out);
+
+    /* best effort: whether the inventory is complete is not known (SPEC principle: absence of a
+     * finding is not evidence of absence) */
+    qs_json_key(out, "compositions");
+    qs_json_arr_begin(out);
+    qs_json_obj_begin(out);
+    qs_json_kstr(out, "aggregate", "unknown");
+    qs_json_key(out, "assemblies");
+    qs_json_arr_begin(out);
+    qs_json_str(out, "qs-input");
+    qs_json_arr_end(out);
+    qs_json_obj_end(out);
+    qs_json_arr_end(out);
+    qs_json_obj_end(out);
+
+    if (qs_json_finish(out) != QS_RC_OK) {
+        *why = "CBOM too large or malformed";
+        goto fail;
+    }
+    qs_jv_free(&doc);
+    return 0;
+fail:
+    qs_jv_free(&doc);
+    qs_json_free(out);
+    return -1;
+}
+
+void qs_cbom_uuid_urn(const unsigned char rnd[16], char out[46]) {
+    unsigned char u[16];
+    memcpy(u, rnd, 16);
+    u[6] = (unsigned char)((u[6] & 0x0F) | 0x40); /* RFC 9562 §5.4: version 4 in octet 6 high nibble */
+    u[8] = (unsigned char)((u[8] & 0x3F) | 0x80); /* §4.1: variant bits 10 in octet 8 */
+    static const char hx[] = "0123456789abcdef";
+    char *p = out;
+    memcpy(p, "urn:uuid:", 9);
+    p += 9;
+    for (int i = 0; i < 16; i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) *p++ = '-';
+        *p++ = hx[u[i] >> 4];
+        *p++ = hx[u[i] & 15];
+    }
+    *p = 0;
+}

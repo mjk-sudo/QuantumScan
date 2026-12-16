@@ -4,6 +4,7 @@
  *     --db PATH         signed DB (default: m1.qsdb next to quantumscan.exe)
  *     --json-dir DIR    write one JSON report per input into DIR
  *     --jsonl           write JSON reports to stdout, one per line (human summary -> stderr)
+ *     --cbom-dir DIR    also write one CycloneDX 1.6 CBOM per input into DIR (cbom.h)
  *     --impl masm|c     scanner kernel (default masm); never changes the canonical report
  *     --timeout-ms N    wall-clock limit per file (default 120000)
  *     --mem-mb N        worker memory limit (default 4096)
@@ -21,6 +22,7 @@
  */
 #include <windows.h>
 #include <shlobj.h>
+#include <bcrypt.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +30,7 @@
 #include <wchar.h>
 
 #include "proto.h"
+#include "qs/cbom.h"
 #include "qs/input.h"
 #include "qs/json.h"
 #include "qs/model.h"
@@ -41,7 +44,7 @@
 #define EXIT_DB 65
 
 typedef struct opts {
-    const wchar_t *db, *json_dir, *worker, *fault, *state_dir;
+    const wchar_t *db, *json_dir, *worker, *fault, *state_dir, *cbom_dir;
     int jsonl;
     const wchar_t *impl;
     uint32_t timeout_ms;
@@ -504,13 +507,40 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
             cls = cls < 3 ? 3 : cls;
         }
     }
+    if (o->cbom_dir) {
+        /* built from the same report text that was just written: nothing new is concluded */
+        unsigned char rnd[16];
+        char serial[46];
+        qs_json cb;
+        const char *why = NULL;
+        int have_serial = BCryptGenRandom(NULL, rnd, sizeof rnd, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+        if (have_serial) qs_cbom_uuid_urn(rnd, serial);
+        if (qs_cbom_from_report(json, json_len, have_serial ? serial : NULL, &cb, &why) == 0) {
+            const wchar_t *base = wcsrchr(full, L'\\');
+            base = base ? base + 1 : full;
+            wchar_t out[MAX_PATH];
+            swprintf(out, MAX_PATH, L"%s\\%04u_%s.cdx.json", o->cbom_dir, index, base);
+            FILE *f = _wfopen(out, L"wb");
+            if (f) {
+                fwrite(cb.buf, 1, cb.len, f);
+                fclose(f);
+            } else {
+                fprintf(g_human, "  (could not write the CBOM)\n");
+                cls = cls < 3 ? 3 : cls;
+            }
+            qs_json_free(&cb);
+        } else {
+            fprintf(g_human, "  (CBOM not written: %s)\n", why ? why : "?");
+            cls = cls < 3 ? 3 : cls;
+        }
+    }
     free(json);
     return cls;
 }
 
 static int usage(void) {
-    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--impl masm|c] [--timeout-ms N]\n"
-          "                   [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
+    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--impl masm|c]\n"
+          "                   [--timeout-ms N] [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
           "exit: 0 complete, no SUPPORTED finding (NOT 'no crypto'); 1 SUPPORTED finding; 2 partial;\n"
           "      3 failed/unsupported; 64 usage; 65 signature DB refused\n",
           stderr);
@@ -518,7 +548,7 @@ static int usage(void) {
 }
 
 int wmain(int argc, wchar_t **argv) {
-    opts o = {NULL, NULL, NULL, NULL, NULL, 0, L"masm", 120000, 4096, 300};
+    opts o = {NULL, NULL, NULL, NULL, NULL, NULL, 0, L"masm", 120000, 4096, 300};
     g_human = stdout;
     int first = argc;
     for (int i = 1; i < argc; i++) {
@@ -528,6 +558,7 @@ int wmain(int argc, wchar_t **argv) {
         if (val == NULL) return usage();
         if (wcscmp(a, L"--db") == 0) o.db = val;
         else if (wcscmp(a, L"--json-dir") == 0) o.json_dir = val;
+        else if (wcscmp(a, L"--cbom-dir") == 0) o.cbom_dir = val;
         else if (wcscmp(a, L"--impl") == 0) o.impl = val;
         else if (wcscmp(a, L"--worker") == 0) o.worker = val;
         else if (wcscmp(a, L"--worker-fault") == 0) o.fault = val;

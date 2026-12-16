@@ -92,8 +92,87 @@ Whole sandboxed scans (Debug build, worker start included): shell32.dll 94 ms, k
 78 ms, ntdll.dll 47 ms.
 
 Not done, and why:
-- CycloneDX CBOM (M2): the target version is TODO-VERIFY and output must be validated against
-  the official schema, which needs a download the owner has not approved.
+- CycloneDX CBOM (M2): blocked at the time (no download approval); done the same day, below.
 - libsodium (X25519/Ed25519) stays undetected: it holds no OIDs; its identifying constants live
   in code (M3 decoder) and would need a primary source (RFC 7748/8032) fetched first.
 - AVX2 kernel: not needed after the bitmap filter (331 MB/s); its CPUID bits are still TODO-VERIFY.
+
+## 30-minute fuzz campaign after these changes (2026-12-17 02:27-02:57, all four in parallel)
+
+`scripts\fuzz.ps1 -Seconds 1800 -Work campaign_m2`, FUZZ_EXIT=0, no artifacts:
+```
+fuzz_pe            exit=0 crashes=0    172,155 runs   95/s   peak 790 MB  ft 4932
+fuzz_db            exit=0 crashes=0 42,267,733 runs          peak 507 MB  ft 323
+fuzz_worker_proto  exit=0 crashes=0 38,204,704 runs          peak 496 MB  ft 1223
+fuzz_der           exit=0 crashes=0 30,089,639 runs          peak 505 MB  ft 268
+```
+fuzz_pe ran 172,155 inputs in 30 min; the M1 campaign (before the pdata zero-fill fix) is in
+`docs/M1_REPORT.md`.
+
+## CycloneDX 1.6 CBOM output (SPEC D17), 2026-12-17
+
+Owner, 2026-12-17: "Continue working on next module dont wait for my permission... Make sure
+to give correct precise and accurate result..... dont ask for any single permission". Taken as
+approval to fetch the primary sources this needs (docs/sources.md S14-S16), each into its own
+folder under E:\QuantumScan-downloads and checked:
+- CycloneDX specification tag 1.6.2: bom-1.6, spdx and jsf schemas + LICENSE (Apache-2.0); every
+  file's git blob hash equals the one GitHub lists for the tag. Copied unmodified to
+  `schemas/cyclonedx-1.6.2/` so validation runs offline.
+- NIST IR 8547 final (October 2026): Tables 2 and 4 name the quantum-vulnerable families.
+- RFC 9562: UUID v4 layout for `serialNumber`.
+
+What was built:
+- `src/core/cbom.c` (`include/qs/cbom.h`): report -> CBOM. Strict parse; every field re-checked;
+  strings re-emitted with the report's own escapes. One cryptographic-asset component per
+  finding of any outcome, with outcome/strength/reachability/rule as `quantumscan:` properties and
+  an outcome sentence in the description (an UNRESOLVED finding says it "does not establish"
+  use). nistQuantumSecurityLevel 0 only for RSA, FFDH, ECDH, ECDSA and EC_UNSPECIFIED (named in
+  IR 8547); none for DSA/X25519/Ed25519. Up to 64 occurrences per component (file offset, matched
+  text as symbol; KEY_MATERIAL text never). compositions aggregate "unknown". No confidences.
+- `quantumscan --cbom-dir DIR`: one `NNNN_<file>.cdx.json` per input, random v4 serial
+  (BCryptGenRandom), built from the same report text that was written; exit codes unchanged.
+- `tools/validate_cbom.py`: official schema (offline, with format checking) plus our rules
+  (unique bom-refs, outcome present, level 0 only with an IR 8547 source, no "confidence", RFC
+  3339 timestamp, ASCII).
+
+Verification (real output):
+```
+test_cbom 5/5 (mapping, failed report, refusals incl. every 7th truncation, hostile types, uuid)
+test_cbom_schema: 3/3 CBOMs valid
+validator negative check: 9/9 deliberately broken CBOMs rejected
+  (bad primitive, bad serial, extra field, confidence, missing outcome, level 1, duplicate
+   bom-ref, bad hash, bad timestamp)
+test_cli 47/47 (5 new: one CBOM per input, valid, components == report findings, SUPPORTED seen,
+  exit code unchanged)
+corpus: 24/24 CBOMs valid; 0/24 differ from their report (findings, outcomes, evidence counts,
+  SHA-256); mbedTLS 6/6 and wolfSSL 6/6 have components, libsodium 0/6, negatives 0/6
+bcrypt.dll: ECDH SUPPORTED, ECDSA SUPPORTED, RSA/FFDH/DSA UNRESOLVED; kernel32 and notepad: none
+```
+The validator's first version passed a CBOM with timestamp "yesterday": jsonschema checks
+"date-time" only when an optional package is installed. The check is now done by the validator
+itself, and the docstring no longer claims the library does it.
+
+Fuzzing: new harness `fuzz_cbom` (input against a guard page; output must be strict ASCII JSON
+with bomFormat/specVersion, no more components than findings, one evidence_count each).
+
+```
+fuzz_cbom 10 min alone: exit=0 crashes=0 3,396,720 runs, 5,651/s, peak 499 MB, ft 2141
+```
+Mutation check of cbom.c: 14 deliberate bugs (KEY_MATERIAL text kept, DSA given a level, wrong
+primitive x2, occurrence cap off by one, missing-id count dropped, x86_64 on every finding,
+aggregate "complete", UUID version and variant bits, hash shape check, serial length check,
+basename, null written as a value): test_cbom caught 14/14.
+
+One mistake found and fixed on the way: test_cbom first wrote its CBOMs under test_out/, which
+test_report_schema walks, so they were checked as reports and failed. They now go to
+test_out_cbom/.
+
+Full CI after the CBOM work (`CMAKE_BUILD_PARALLEL_LEVEL=2 scripts\ci.cmd`), exit 0:
+```
+msvc-debug 23/23, msvc-release 22/22, msvc-asan 23/23
+fuzz_pe            exit=0 crashes=0      2,791 runs (30 s, five harnesses in parallel)
+fuzz_db            exit=0 crashes=0    812,577 runs
+fuzz_worker_proto  exit=0 crashes=0    489,489 runs
+fuzz_der           exit=0 crashes=0    478,743 runs
+fuzz_cbom          exit=0 crashes=0    153,905 runs
+```

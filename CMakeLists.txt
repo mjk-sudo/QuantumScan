@@ -70,6 +70,7 @@ add_library(qs_core STATIC
   src/core/model.c
   src/core/json.c
   src/core/report.c
+  src/core/cbom.c            # CycloneDX 1.6 CBOM from a report
   src/pe/pe.c
   src/pe/pe_tables.c
   src/pe/pe_pdata.c
@@ -84,7 +85,7 @@ target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 # ---- T10: fuzz build (preset msvc-fuzz) builds the libFuzzer harnesses and nothing else ----
 if(QS_FUZZ)
   target_compile_definitions(qs_flags INTERFACE QS_FUZZING)
-  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der)
+  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der fuzz_cbom)
     add_executable(${_h} fuzz/${_h}.c)
     target_link_libraries(${_h} PRIVATE qs_core)
     target_include_directories(${_h} PRIVATE src src/app)
@@ -93,6 +94,7 @@ if(QS_FUZZ)
   target_sources(fuzz_db PRIVATE src/core/sigdb.c)
   target_compile_definitions(fuzz_db PRIVATE QS_SIGDB_FUZZ_NOVERIFY)
   target_include_directories(fuzz_der PRIVATE tests) # guardpage.h
+  target_include_directories(fuzz_cbom PRIVATE tests)
   return()
 endif()
 # ---- tests ------------------------------------------------------------------
@@ -154,6 +156,14 @@ add_test(NAME test_report_schema
   COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/validate_reports.py"
           "${CMAKE_SOURCE_DIR}/schemas/report.schema.json" "${QS_TEST_OUT_DIR}")
 set_tests_properties(test_report_schema PROPERTIES FIXTURES_REQUIRED qs_reports)
+# CycloneDX 1.6 CBOM builder; its output is validated against the official 1.6.2 schema.
+qs_add_unit_test(test_cbom tests/unit/test_cbom.c)
+target_compile_definitions(test_cbom PRIVATE "QS_TEST_OUT_DIR=\"${CMAKE_BINARY_DIR}/test_out_cbom\"")
+set_tests_properties(test_cbom PROPERTIES FIXTURES_SETUP qs_cboms)
+add_test(NAME test_cbom_schema
+  COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/validate_cbom.py"
+          "${CMAKE_SOURCE_DIR}/schemas/cyclonedx-1.6.2" "${CMAKE_BINARY_DIR}/test_out_cbom/cbom")
+set_tests_properties(test_cbom_schema PROPERTIES FIXTURES_REQUIRED qs_cboms)
 
 # Developer tool: what the PE parser saw (cross-checked against dumpbin by tools/xcheck_dumpbin.py).
 # T9: signature DB tool (keygen / build / sign / verify / inspect / pubkey-header).
@@ -168,7 +178,7 @@ add_executable(qs-worker-faulty src/app/worker.c)
 target_compile_definitions(qs-worker-faulty PRIVATE QS_WORKER_FAULTS)
 target_link_libraries(qs-worker-faulty PRIVATE qs_core)
 add_executable(quantumscan src/app/controller.c)
-target_link_libraries(quantumscan PRIVATE qs_core shell32 ole32 advapi32)
+target_link_libraries(quantumscan PRIVATE qs_core shell32 ole32 advapi32 bcrypt)
 
 # Trusted DB key: the DEV-ONLY public key from `qsdb-tool keygen`, embedded only in Debug
 # builds (SPEC §7). Builds without it trust no key and refuse every DB (exit 65).

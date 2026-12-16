@@ -237,6 +237,8 @@ file, so they carry a rule id and value but no byte location.
 scripts\ci.cmd                                                     :: build + all tests + fuzz smoke
 build\msvc-debug\quantumscan.exe <file.exe|file.dll> ...           :: scan (exit code per SPEC §3.2)
 build\msvc-debug\quantumscan.exe --json-dir <dir> <files>          :: also write per-file JSON reports
+build\msvc-debug\quantumscan.exe --cbom-dir <dir> <files>          :: CycloneDX 1.6 CBOM per file (after M1, SPEC D17)
+python -I tools\validate_cbom.py schemas\cyclonedx-1.6.2 <dir>     :: check CBOMs against the official schema
 start tools\viewer\report-viewer.html                              :: view those reports (offline, read-only)
 python -I corpus\scripts\verify.py build\msvc-debug                :: corpus vs MAP ground truth
 powershell -File scripts\fuzz.ps1 -Seconds 1800                    :: fuzz campaign

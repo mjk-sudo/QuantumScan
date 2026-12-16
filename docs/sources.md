@@ -26,6 +26,9 @@ Sources:
 - **S12** Microsoft, "Windows API sets", learn.microsoft.com/en-us/windows/win32/apiindex/windows-apisets (ms.date 2026-09-03, updated 2026-09-10).
 - **S13** Microsoft Learn, Certificate Enrollment API DER overview pages (learn.microsoft.com/en-us/windows/win32/seccertenroll/…): "About Encoded Tag Bytes", "About Encoded Length and Value Bytes", "About DER Transfer Syntax", "About SEQUENCE" (each updated 2025-03-12), "About OBJECT IDENTIFIER" (updated 2025-07-24). Read 2026-12-16.
 - **S11** Microsoft Learn: BCRYPT_ECCKEY_BLOB (updated 2024-02-22), BCryptVerifySignature and BCryptSignHash (updated 2025-07-22), CNG Algorithm Identifiers (updated 2026-05-30).
+- **S14** CycloneDX specification, git tag `1.6.2` (github.com/CycloneDX/specification): `schema/bom-1.6.schema.json` (git blob b6c096a9…, SHA-256 18f57f74…b37d), `schema/spdx.schema.json` (blob 3406c45c…), `schema/jsf-0.82.schema.json` (blob f46bfb1e…), `LICENSE` Apache-2.0 (blob 0808751c…). Each file's git blob hash matched the hash GitHub lists for the tag. Copied unmodified to `schemas/cyclonedx-1.6.2/`. Fetched 2026-12-17.
+- **S15** NIST IR 8547, "Transition to Post-Quantum Cryptography Standards", final, October 2026 (doi 10.6028/NIST.IR.8547; supersedes the November 2024 draft). PDF SHA-256 3049cdfd…c280; text via pdftotext. Fetched 2026-12-17.
+- **S16** RFC 9562, "Universally Unique IDentifiers (UUIDs)", rfc-editor.org text, SHA-256 04187010…8042. Fetched 2026-12-17.
 
 ---
 
@@ -186,6 +189,19 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | DER walker (D9b) | Tag-number bits 11111 => refused (HIGH_TAG), never guessed. First length byte 0x80 => refused (NO_LEN_BYTES). More than 4 length bytes => refused (LEN_TOO_LONG; inputs are < 4 GiB). A long form that was not needed (value < 128) or starts with 0x00 => accepted and flagged NONMINIMAL, not refused, because the DER minimal-length rule is not yet verified. Children are decoded with the parent's end as their limit, so a child can never reach past its parent. Depth capped at 64, node count capped by the caller |
 | Strings | ANSI: bytes 0x09, 0x20-0x7E. UTF-16LE: units 0x0009, 0x0020-0x007E at both byte parities. Maximal runs of >= min_chars (default 4). TERMINATED = next char position is 0; STARTS_AFTER_NUL = preceded by a 0 byte / whole 0 unit, or at offset 0 (odd-parity offset 1 does not count). Whole-string matches need both. Non-ASCII text is not extracted in M1 (coverage limit) |
 
+## 11. CBOM output (CycloneDX 1.6)
+
+| Fact | Status | Source |
+|---|---|---|
+| Top level: `bomFormat` enum `CycloneDX`, `specVersion` string (example `1.6`), required both; `serialNumber` pattern `^urn:uuid:[0-9a-f]{8}-…-[0-9a-f]{12}$`; `version` integer >= 1 | VERIFIED | S14 bom-1.6.schema.json |
+| Component `type` enum includes `file` and `cryptographic-asset`; `cryptoProperties.assetType` enum algorithm / certificate / protocol / related-crypto-material; `additionalProperties: false` | VERIFIED | S14 |
+| `algorithmProperties.primitive` enum includes `signature`, `pke`, `key-agree`, `unknown`; `implementationPlatform` enum includes `x86_64`; `nistQuantumSecurityLevel` integer 0-6, "A value of 0 indicates that none of the categories are met" | VERIFIED | S14 |
+| `evidence.occurrences[]`: `location` (required), `offset`, `symbol`, `additionalContext`; `compositions[].aggregate` enum includes `unknown` ("may be complete or incomplete") | VERIFIED | S14 |
+| `hashes[]`: `alg` enum includes `SHA-256`; `content` 32/40/64/96/128 hex digits | VERIFIED | S14 |
+| Quantum-vulnerable families: Table 2 (signatures) lists ECDSA, EdDSA, RSA; Table 4 (key establishment) lists Finite Field DH and MQV, Elliptic Curve DH and MQV, RSA; deprecated after 2030, disallowed after 2035 (112-bit strength rows) | VERIFIED | S15 §4.1.1-4.1.2 |
+| DSA, X25519 and Ed25519 are not named in S15, so the CBOM asserts no level for them | POLICY | §9 rule: claim no more than the source |
+| UUID v4: octet 6 high nibble = 0100; octet 8 top two bits = 10 (variant of RFC 9562) | VERIFIED | S16 §5.4, §4.1 Table 1 |
+
 ## 10. Still open (not needed until later tasks)
 
 | Item | Needed by | Plan |
@@ -193,7 +209,7 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | Packer names / signatures (e.g. UPX section names from UPX source) | T9 DB | T7 ships no built-in names; structural indicators are stated policy (§9). Name signatures enter only via the signed DB, each with a citation |
 | ITU-T X.690 DER rules (indefinite length, minimal length, multi-byte tags, class bit values) | Before the walker drives any classification (M2) | Ask before downloading the X.690 PDF |
 | CPUID / XGETBV bit positions (Intel SDM Vol. 2A, Vol. 1 ch. 13) | M2 | Verify at M2 start |
-| CycloneDX target version and schema | M2 | Verify at M2 start |
+| CycloneDX target version and schema | M2 | Closed: 1.6 (tag 1.6.2), schema vendored, §11 |
 | Hybrid-image field semantics plus a real ARM64X/ARM64EC test image | T3 | Needs your approval (VS ARM64EC build tools, or a sourced binary) |
 | CNG ECDSA signature encoding | T9 | Closed: raw r‖s, verified by experiment (§8) |
 | Multi-signature policy (all vs any) | T9 | Closed: all-must-verify, owner-confirmed 2026-12-09 (SPEC D12) |
