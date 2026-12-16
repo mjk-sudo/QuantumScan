@@ -745,3 +745,67 @@ FAILED report (input null, pe null): "The file was not read, so it has no hash o
 375 px wide: document width 379 == viewport 379 (no sideways overflow)
 ```
 Not checked: the real Windows file dialog itself, and browsers other than the built-in one.
+
+## Mutation check of analyze.c (2026-12-16)
+
+30 one-line mutants of `src/core/analyze.c` (scratch script; each applied, rebuilt, run, then
+the file restored; `git diff src` empty afterwards). A mutant counts as caught if test_analyze
+fails; otherwise the whole tree is rebuilt and test_cli + test_model run too.
+
+First run, existing tests: 14 of 30 caught. 16 survived. They pointed at untested behavior:
+- the table status -> coverage mapping for PARTIAL and MALFORMED tables;
+- the whole-string rule: a non-zero byte before, a non-zero byte after, the 2-byte UTF-16 unit;
+- the match budget boundary (200,000);
+- code-signing context at the first and last byte of a certificate entry;
+- IN_PACKED_REGION (packed outcome, matching section);
+- BYTE_SCAN coverage when the budget runs out;
+- the PACKING coverage reason for each outcome;
+- the default FAILED reason "IO_ERROR".
+
+Added to tests/unit/test_analyze.c (12 tests, all pass):
+```
+coverage_from_expectations  103 table statuses from the hand-written .tables/.pdata/.security
+                            files: ABSENT 62, ANALYZED 27, MALFORMED 14 -> expected coverage
+security_budget             64 entries: security 1/0 (ANALYZED/NONE), result 1
+                            65 entries: security 2/8 (PARTIAL/BUDGET_EXHAUSTED), result 2
+whole_string_edges          xRSA, RSAx and UTF-16 "A"+ECDH rejected (3), whole ECDH kept
+signing_edges               match at 0x1614 (last byte of entry 0) signing, 0x1615 not;
+                            a BYTES pattern on the header itself (0x1600) signing, 0 hypotheses
+packed_region               pk_upx_like: match in .s1 IN_PACKED_REGION, in overlay not;
+                            PACKING PARTIAL/PACKED_SUSPECTED, pk_opaque PARTIAL/OPAQUE,
+                            pk_plain ANALYZED/NONE
+match_budget                200000 matches: result 1, byte scan 1/0, rsa evidence 200000
+                            200001 matches: result 2, byte scan 2/8, rsa evidence 200000
+failed_input                reason "NOT_FOUND" kept, exit class 3; no reason -> "IO_ERROR"
+```
+Second run, same 30 mutants: 27 caught. The 3 survivors cannot change any output with the
+current code:
+- `for (alg = 1` -> `= 0`: group 0 is always empty, because the DB loader refuses
+  algorithm 0 (sigdb.c).
+- packing hit `section < num_sections` -> `<=`: a hit's section is a loop index below
+  num_sections or 0xFFFF (pe_packing.c), never num_sections.
+- `m->truncated = 1` -> `0` after a hypothesis add returns TOO_LARGE: unreachable.
+  qs_analyze uses the default model budget (1,048,576 items per array). It stops at 200,000
+  matches and adds at most 2 hypotheses per algorithm, so add_hypothesis cannot fail.
+
+Build note: during the run, full rebuilds failed with LNK1102 "out of memory" and LNK1158
+(cvtres could not start). The machine had 595 MB of free commit, used by other open apps, not
+by the build. Rebuilding with 2 jobs (`-j 2`, or CMAKE_BUILD_PARALLEL_LEVEL=2 for ci.cmd) fixed
+it. The 4 affected mutants were re-run with clean builds; the numbers above are from clean builds.
+
+CI after adding the tests (`CMAKE_BUILD_PARALLEL_LEVEL=2 scripts\ci.cmd`):
+```
+msvc-debug   100% tests passed out of 21
+msvc-release 100% tests passed out of 20
+msvc-asan    100% tests passed out of 21
+msvc-fuzz    built OK; fuzz smoke: FAILED (all 4 harnesses), CI exit 1
+```
+The fuzz failures are AddressSanitizer "out of memory" errors, not defects in the code. Three
+harnesses failed on allocations of 0x68-0x7EAA bytes at 90-212 MB RSS, and fuzz_pe on a 56 MB
+realloc in pe_pdata.c. The machine's free commit was 595 MB, later 75 MB of 28,588 MB, held by
+other open applications (none of them started by this work). Each saved input, replayed alone:
+fuzz_pe, fuzz_db, fuzz_worker_proto and fuzz_der all exit 0 (the fuzz_pe input takes 4.9 s).
+A second smoke run, one harness at a time, failed the same way (ASan out of memory, 260-522 MB
+peak RSS). The out-of-memory inputs were moved out of build\msvc-fuzz\smoke\artifacts so they
+are not counted again. No fuzz harness or product source changed in this step; the last
+passing fuzz smoke is the D9b run above. Fuzz smoke must be re-run when memory is free.

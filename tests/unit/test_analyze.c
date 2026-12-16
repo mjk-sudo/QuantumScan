@@ -6,10 +6,22 @@
  *   corpus          every hand-made PE: never fails, MASM and C kernels give byte-identical
  *                   canonical JSON, and qs_report_check accepts it with the same exit class
  *   check_rejects   qs_report_check refuses tampered reports
+ * Added after a mutation run on analyze.c (docs/m1_log.md):
+ *   coverage_from_expectations  table/pdata/security status (hand-written .tables/.pdata/.security)
+ *                               -> the coverage record analyze emits
+ *   security_budget     64 certificate entries: SECURITY ANALYZED; 65: PARTIAL(BUDGET_EXHAUSTED)
+ *   whole_string_edges  one non-zero neighbour on either side rejects; UTF-16 checks a 2-byte unit
+ *   signing_edges       a match on the first or last byte of a certificate entry is code-signing
+ *                       context, the byte after it is not
+ *   packed_region       IN_PACKED_REGION only inside the high-entropy section of a packed file;
+ *                       PACKING coverage reason follows the packing outcome
+ *   match_budget        exactly QS_ANALYZE_MAX_MATCHES matches: complete; one more: PARTIAL
+ *   failed_input        no input: FAILED with the caller's reason, else IO_ERROR
  */
 #include "qs_test.h"
 #include "qs/analyze.h"
 #include "qs/input.h"
+#include "qs/pe_packing.h"
 #include "qs/report_check.h"
 #include "qs/sigdb.h"
 
@@ -22,12 +34,14 @@
 #define T_NOW 2000u
 static uint8_t g_priv[QS_P384_PRIV_BLOB], g_pub[QS_P384_PUB_BLOB];
 static qs_trusted_key g_key;
-static qs_sigdb g_db;
+static qs_sigdb g_db, g_db_hdr; /* g_db_hdr: one BYTES pattern = sec_basic.bin's first cert header */
+static const qs_sigdb *g_run_db = &g_db;
 static int g_ready;
 
 static const uint8_t P_RSA[] = {'R', 'S', 'A'};
 static const uint8_t P_ECDH[] = {'E', 0, 'C', 0, 'D', 0, 'H', 0};
 static const uint8_t P_OID[] = {0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01};
+static const uint8_t P_HDR[] = {0x15, 0, 0, 0, 0x00, 0x02, 0x02, 0x00}; /* dwLength 0x15, rev 0x200, type 2 */
 
 static int setup(void) {
     if (g_ready) return 1;
@@ -44,6 +58,13 @@ static int setup(void) {
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
     ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db) == QS_DB_OK;
+    qs_dbb_free(&b);
+    qs_dbb_init(&b, 1, 1000, 5000);
+    qs_dbb_pattern(&b, 40, QS_PK_BYTES, QS_STR_STRONG, QS_ALG_RSA, 0, P_HDR, sizeof P_HDR, "src-d", 5);
+    ok = ok && qs_dbb_seal(&b) == QS_RC_OK;
+    qs_dbb_sig_count(&b, 1);
+    ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
+    ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_hdr) == QS_DB_OK;
     qs_dbb_free(&b);
     g_ready = ok;
     return ok;
@@ -71,11 +92,11 @@ static int run(const uint8_t *bytes, size_t len, qs_impl_request req, qs_analysi
     qs_input in;
     if (qs_input_from_memory(bytes, len, 0, &in) != QS_RC_OK) return 0;
     memset(a, 0, sizeof *a);
-    qs_rc rc = qs_analyze(&in, NULL, &g_db, impl, a);
+    qs_rc rc = qs_analyze(&in, NULL, g_run_db, impl, a);
     qs_input_free(&in);
     if (rc != QS_RC_OK) return 0;
     qs_report_info info;
-    qs_analysis_info(a, &g_db, &info);
+    qs_analysis_info(a, g_run_db, &info);
     qs_json j;
     qs_json_init(&j, 0, 0);
     if (qs_report_write(&j, &a->m, &info, 1) != QS_RC_OK || qs_json_finish(&j) != QS_RC_OK) {
@@ -257,6 +278,309 @@ static int tampered_rejected(const char *js, size_t jl, const char *from, const 
     return r == -1;
 }
 
+static const qs_coverage *find_cov(const qs_model *m, uint16_t stage) {
+    for (uint32_t i = 0; i < m->n_cov; i++)
+        if (m->cov[i].stage == stage) return &m->cov[i];
+    return NULL;
+}
+
+static uint32_t count_whole_rsa_api(const qs_model *m) {
+    const qs_hypothesis *h = find_hyp(m, QS_ALG_RSA, QS_AC_API_DEPENDENCY);
+    return h ? h->n_ev : 0;
+}
+
+/* Expectation files are written by tools/make_test_pe.py by hand, never from the parser. Each
+ * "<table> status=X" line must turn into this coverage record (analyze.c cov_table):
+ *   ABSENT -> ANALYZED/ABSENT, ANALYZED -> ANALYZED/NONE, PARTIAL -> PARTIAL/BUDGET_EXHAUSTED,
+ *   MALFORMED -> PARTIAL/MALFORMED, UNSUPPORTED -> UNSUPPORTED/NOT_IMPLEMENTED. */
+static void coverage_from_expectations(void) {
+    QS_REQUIRE(setup());
+    static const char *const globs[] = {"*.tables", "*.pdata", "*.security"};
+    static const struct { const char *key; uint16_t stage; } K[] = {
+        {"imports", QS_STAGE_IMPORTS}, {"delay", QS_STAGE_DELAY_IMPORTS}, {"bound", QS_STAGE_BOUND_IMPORTS},
+        {"exports", QS_STAGE_EXPORTS}, {"pdata", QS_STAGE_PDATA}, {"security", QS_STAGE_SECURITY}};
+    static const struct { const char *st; uint8_t status; uint16_t reason; } S[] = {
+        {"ABSENT", QS_COV_ANALYZED, QS_CR_ABSENT}, {"ANALYZED", QS_COV_ANALYZED, QS_CR_NONE},
+        {"PARTIAL", QS_COV_PARTIAL, QS_CR_BUDGET_EXHAUSTED}, {"MALFORMED", QS_COV_PARTIAL, QS_CR_MALFORMED},
+        {"UNSUPPORTED", QS_COV_UNSUPPORTED, QS_CR_NOT_IMPLEMENTED}};
+    unsigned checked = 0, by_st[5] = {0};
+    for (int gi = 0; gi < 3; gi++) {
+        char pattern[MAX_PATH];
+        _snprintf_s(pattern, sizeof pattern, _TRUNCATE, "%s/%s", QS_PE_TESTDATA_DIR, globs[gi]);
+        WIN32_FIND_DATAA fd;
+        HANDLE h = FindFirstFileA(pattern, &fd);
+        QS_REQUIRE(h != INVALID_HANDLE_VALUE);
+        do {
+            size_t tn;
+            char *txt = (char *)read_corpus(fd.cFileName, &tn);
+            QS_REQUIRE(txt);
+            txt[tn] = 0;
+            char bin[MAX_PATH];
+            _snprintf_s(bin, sizeof bin, _TRUNCATE, "%s", fd.cFileName);
+            *strrchr(bin, '.') = 0;
+            strcat_s(bin, sizeof bin, ".bin");
+            size_t n;
+            uint8_t *p = read_corpus(bin, &n);
+            QS_REQUIRE(p);
+            qs_analysis a;
+            char *js = NULL;
+            size_t jl;
+            QS_REQUIRE(run(p, n, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+            for (char *line = txt; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL) {
+                char key[16], st[32];
+                if (sscanf_s(line, "%15s status=%31[A-Z_]", key, (unsigned)sizeof key, st, (unsigned)sizeof st) != 2)
+                    continue;
+                for (size_t k = 0; k < sizeof K / sizeof K[0]; k++) {
+                    if (strcmp(key, K[k].key) != 0) continue;
+                    size_t si = 0;
+                    while (si < 5 && strcmp(st, S[si].st) != 0) si++;
+                    QS_REQUIRE(si < 5);
+                    const qs_coverage *c = find_cov(&a.m, K[k].stage);
+                    if (!c || c->status != S[si].status || c->reason != S[si].reason)
+                        fprintf(stdout, "    %s: %s status=%s -> coverage %u/%u\n", bin, key, st,
+                                c ? c->status : 99u, c ? c->reason : 99u);
+                    QS_CHECK(c && c->status == S[si].status && c->reason == S[si].reason);
+                    checked++;
+                    by_st[si]++;
+                }
+            }
+            free(js);
+            qs_analysis_free(&a);
+            free(p);
+            free(txt);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    fprintf(stdout, "    %u table statuses checked: ABSENT %u, ANALYZED %u, PARTIAL %u, MALFORMED %u, UNSUPPORTED %u\n",
+            checked, by_st[0], by_st[1], by_st[2], by_st[3], by_st[4]);
+    QS_CHECK(checked >= 100);
+    QS_CHECK(by_st[3] > 0); /* MALFORMED reaches the mapping; PARTIAL is covered by security_budget */
+}
+
+/* One non-zero neighbour on either side is enough to reject; a UTF-16 neighbour is 2 bytes. */
+static void whole_string_edges(void) {
+    QS_REQUIRE(setup());
+    size_t n;
+    uint8_t *p = read_corpus("pk_plain.bin", &n);
+    QS_REQUIRE(p);
+    static const uint8_t tail[] = {0, 0, 'x', 'R', 'S', 'A', 0,      /* bad before (ANSI)  */
+                                   0, 'R', 'S', 'A', 'x', 0,         /* bad after (ANSI)   */
+                                   'A', 0, 'E', 0, 'C', 0, 'D', 0, 'H', 0, 0, 0, /* UTF-16 unit "A" before */
+                                   0, 0, 'E', 0, 'C', 0, 'D', 0, 'H', 0, 0, 0};  /* whole: accepted */
+    memcpy(p + n, tail, sizeof tail);
+    qs_analysis a;
+    char *js = NULL;
+    size_t jl;
+    QS_REQUIRE(run(p, n + sizeof tail, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+    QS_CHECK_EQ_U64(a.n_whole_rejected, 3);
+    QS_CHECK_EQ_U64(count_whole_rsa_api(&a.m), 0);
+    const qs_hypothesis *ecdh = find_hyp(&a.m, QS_ALG_ECDH, QS_AC_API_DEPENDENCY);
+    QS_CHECK(ecdh && ecdh->n_ev == 1);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+}
+
+/* sec_basic.bin: entry 0 = [0x1600, 0x1615), padding to 0x1618 (sec_basic.security). A match
+ * starting on 0x1614 (last byte of the entry) is code-signing context; one on 0x1615 is not. */
+static void signing_edges(void) {
+    QS_REQUIRE(setup());
+    for (int k = 0; k < 2; k++) {
+        size_t n;
+        uint8_t *p = read_corpus("sec_basic.bin", &n);
+        QS_REQUIRE(p && n >= 0x1628);
+        uint64_t at = k == 0 ? 0x1614 : 0x1615;
+        p[at - 1] = 0;
+        memcpy(p + at, "RSA", 3);
+        p[at + 3] = 0;
+        qs_analysis a;
+        char *js = NULL;
+        size_t jl;
+        QS_REQUIRE(run(p, n, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+        uint32_t found = 0;
+        for (uint32_t i = 0; i < a.m.n_ev; i++)
+            if (a.m.ev[i].kind == QS_EV_STRING_ANSI && a.m.ev[i].loc.file_offset == at) {
+                found++;
+                QS_CHECK_EQ_U64(!!(a.m.ev[i].flags & QS_EVF_CODE_SIGNING_CONTEXT), k == 0);
+            }
+        QS_CHECK_EQ_U64(found, 1);
+        QS_CHECK_EQ_U64(count_whole_rsa_api(&a.m), k == 0 ? 0 : 1);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+    /* A pattern whose bytes are the WIN_CERTIFICATE header itself matches on 0x1600, the entry's
+     * first byte: code-signing context, so no hypothesis. */
+    size_t n;
+    uint8_t *p = read_corpus("sec_basic.bin", &n);
+    QS_REQUIRE(p);
+    qs_analysis a;
+    char *js = NULL;
+    size_t jl;
+    g_run_db = &g_db_hdr;
+    int ok = run(p, n, QS_IMPL_SCALAR_ASM, &a, &js, &jl);
+    g_run_db = &g_db;
+    QS_REQUIRE(ok);
+    uint32_t found = 0;
+    for (uint32_t i = 0; i < a.m.n_ev; i++)
+        if (a.m.ev[i].kind == QS_EV_BYTE_PATTERN) {
+            found++;
+            QS_CHECK_EQ_U64(a.m.ev[i].loc.file_offset, 0x1600);
+            QS_CHECK(a.m.ev[i].flags & QS_EVF_CODE_SIGNING_CONTEXT);
+        }
+    QS_CHECK_EQ_U64(found, 1);
+    QS_CHECK_EQ_U64(a.m.n_hyp, 0);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+}
+
+/* pk_plain.bin is 0x600 bytes with an empty security slot. Append k minimal WIN_CERTIFICATE
+ * entries (dwLength 8 = header only) and point the slot at them. The parser keeps at most 64
+ * (pe_security.c default): 64 -> SECURITY ANALYZED, 65 -> PARTIAL(BUDGET_EXHAUSTED). */
+static void security_budget(void) {
+    QS_REQUIRE(setup());
+    static const uint8_t hdr[8] = {8, 0, 0, 0, 0x00, 0x02, 0x02, 0x00};
+    for (uint32_t k = 64; k <= 65; k++) {
+        size_t n;
+        uint8_t *p = read_corpus("pk_plain.bin", &n);
+        QS_REQUIRE(p && n == 0x600);
+        uint8_t *q = (uint8_t *)realloc(p, n + (size_t)k * 8);
+        QS_REQUIRE(q);
+        p = q;
+        for (uint32_t i = 0; i < k; i++) memcpy(p + n + (size_t)i * 8, hdr, 8);
+        uint32_t lfanew, off = (uint32_t)n, size = k * 8;
+        memcpy(&lfanew, p + 0x3C, 4);
+        memcpy(p + lfanew + 24 + 112 + 4 * 8, &off, 4); /* data directory 4 (SECURITY): file offset */
+        memcpy(p + lfanew + 24 + 112 + 4 * 8 + 4, &size, 4);
+        qs_analysis a;
+        char *js = NULL;
+        size_t jl;
+        QS_REQUIRE(run(p, n + (size_t)k * 8, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+        const qs_coverage *c = find_cov(&a.m, QS_STAGE_SECURITY);
+        QS_REQUIRE(c);
+        fprintf(stdout, "    %u entries: security %u/%u, result %u\n", k, c->status, c->reason, a.result);
+        if (k == 64) QS_CHECK(c->status == QS_COV_ANALYZED && c->reason == QS_CR_NONE);
+        else {
+            QS_CHECK(c->status == QS_COV_PARTIAL && c->reason == QS_CR_BUDGET_EXHAUSTED);
+            QS_CHECK_EQ_U64(a.result, QS_FILE_PARTIAL);
+        }
+        qs_report_view v;
+        const char *why = NULL;
+        QS_CHECK(qs_report_check(js, jl, &v, &why) == 0);
+        if (!why) qs_report_view_free(&v);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+}
+
+/* pk_upx_like.bin: SUSPECTED, HIGH_ENTROPY_EXEC in section 1 (.s1, file 0x400..0x5FF), file
+ * length 0x600 (qs-pedump --packing). A match inside .s1 is IN_PACKED_REGION; one in the
+ * appended overlay is not. PACKING coverage reason follows the outcome. */
+static void packed_region(void) {
+    QS_REQUIRE(setup());
+    size_t n;
+    uint8_t *p = read_corpus("pk_upx_like.bin", &n);
+    QS_REQUIRE(p && n == 0x600);
+    memcpy(p + 0x500, "\0RSA\0", 5);
+    memcpy(p + n, "\0RSA\0", 5);
+    qs_analysis a;
+    char *js = NULL;
+    size_t jl;
+    QS_REQUIRE(run(p, n + 5, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+    int entropy_hit = 0, in_sec = 0, in_ovl = 0;
+    for (uint32_t i = 0; i < a.m.n_ev; i++) {
+        const qs_evidence *e = &a.m.ev[i];
+        if (e->kind == QS_EV_PACKING_INDICATOR && e->subtype == QS_PI_HIGH_ENTROPY_EXEC) entropy_hit = 1;
+        if (e->kind == QS_EV_STRING_ANSI && e->loc.file_offset == 0x501) {
+            in_sec = 1;
+            QS_CHECK(e->flags & QS_EVF_IN_PACKED_REGION);
+        }
+        if (e->kind == QS_EV_STRING_ANSI && e->loc.file_offset == 0x601) {
+            in_ovl = 1;
+            QS_CHECK(!(e->flags & QS_EVF_IN_PACKED_REGION));
+        }
+    }
+    QS_REQUIRE(entropy_hit); /* the 5 written bytes did not lower .s1 below the threshold */
+    QS_CHECK(in_sec && in_ovl);
+    const qs_coverage *c = find_cov(&a.m, QS_STAGE_PACKING);
+    QS_CHECK(c && c->status == QS_COV_PARTIAL && c->reason == QS_CR_PACKED_SUSPECTED);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+
+    static const struct { const char *f; uint8_t status; uint16_t reason; } X[] = {
+        {"pk_opaque.bin", QS_COV_PARTIAL, QS_CR_OPAQUE}, {"pk_plain.bin", QS_COV_ANALYZED, QS_CR_NONE}};
+    for (int k = 0; k < 2; k++) {
+        p = read_corpus(X[k].f, &n);
+        QS_REQUIRE(p);
+        QS_REQUIRE(run(p, n, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+        c = find_cov(&a.m, QS_STAGE_PACKING);
+        QS_CHECK(c && c->status == X[k].status && c->reason == X[k].reason);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+}
+
+/* "\0RSA" repeated: every match is whole (0 on both sides), 4 bytes apart (<= 1024 per 4 KiB
+ * segment, far below the 4096-match output chunk). */
+static void match_budget(void) {
+    QS_REQUIRE(setup());
+    const qs_scan_impl *impl;
+    QS_REQUIRE(qs_select_impl(QS_IMPL_SCALAR_ASM, &impl) == QS_DONE);
+    for (uint32_t extra = 0; extra < 2; extra++) {
+        size_t n;
+        uint8_t *base = read_corpus("pk_plain.bin", &n);
+        QS_REQUIRE(base);
+        uint32_t k = QS_ANALYZE_MAX_MATCHES + extra;
+        size_t total = n + (size_t)k * 4 + 1;
+        uint8_t *p = (uint8_t *)malloc(total);
+        QS_REQUIRE(p);
+        memcpy(p, base, n);
+        for (uint32_t i = 0; i < k; i++) memcpy(p + n + (size_t)i * 4, "\0RSA", 4);
+        p[total - 1] = 0;
+        qs_input in;
+        QS_REQUIRE(qs_input_from_memory(p, total, 0, &in) == QS_RC_OK);
+        qs_analysis a;
+        QS_REQUIRE(qs_analyze(&in, NULL, &g_db, impl, &a) == QS_RC_OK);
+        qs_input_free(&in);
+        const qs_coverage *bs = find_cov(&a.m, QS_STAGE_BYTE_SCAN), *ss = find_cov(&a.m, QS_STAGE_STRINGS);
+        QS_REQUIRE(bs && ss);
+        fprintf(stdout, "    %u matches: result %u, byte scan %u/%u, rsa evidence %u\n", k, a.result, bs->status,
+                bs->reason, count_whole_rsa_api(&a.m));
+        if (extra == 0) {
+            QS_CHECK_EQ_U64(a.result, QS_FILE_COMPLETE);
+            QS_CHECK(bs->status == QS_COV_ANALYZED && ss->status == QS_COV_ANALYZED);
+            QS_CHECK_EQ_U64(count_whole_rsa_api(&a.m), k);
+        } else {
+            QS_CHECK_EQ_U64(a.result, QS_FILE_PARTIAL);
+            QS_CHECK(bs->status == QS_COV_PARTIAL && bs->reason == QS_CR_BUDGET_EXHAUSTED);
+            QS_CHECK(ss->status == QS_COV_PARTIAL && ss->reason == QS_CR_BUDGET_EXHAUSTED);
+            QS_CHECK_EQ_U64(count_whole_rsa_api(&a.m), QS_ANALYZE_MAX_MATCHES);
+        }
+        qs_analysis_free(&a);
+        free(p);
+        free(base);
+    }
+}
+
+static void failed_input(void) {
+    QS_REQUIRE(setup());
+    const qs_scan_impl *impl;
+    QS_REQUIRE(qs_select_impl(QS_IMPL_SCALAR_ASM, &impl) == QS_DONE);
+    qs_analysis a;
+    QS_REQUIRE(qs_analyze(NULL, "NOT_FOUND", &g_db, impl, &a) == QS_RC_OK);
+    QS_CHECK_EQ_U64(a.result, QS_FILE_FAILED);
+    QS_CHECK_STR_EQ(a.reason, "NOT_FOUND");
+    QS_CHECK_EQ_U64(qs_report_exit_class(&a.m, a.result), 3);
+    qs_analysis_free(&a);
+    QS_REQUIRE(qs_analyze(NULL, NULL, &g_db, impl, &a) == QS_RC_OK);
+    QS_CHECK_STR_EQ(a.reason, "IO_ERROR");
+    qs_analysis_free(&a);
+}
+
 static void check_rejects(void) {
     QS_REQUIRE(setup());
     size_t n;
@@ -292,4 +616,6 @@ static void check_rejects(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects))
+QS_TEST_MAIN(QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+             QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
+             QS_T(match_budget), QS_T(failed_input))

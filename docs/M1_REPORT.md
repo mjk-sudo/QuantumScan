@@ -197,7 +197,7 @@ file, so they carry a rule id and value but no byte location.
   scanner, the histogram and the text-run finder.
 - **AVX2 / SSE4.2 kernels:** not implemented. Only scalar MASM and C run, and the
   CPUID bit positions are still TODO-VERIFY (SPEC §6.1).
-- **Mutation testing of `analyze.c`:** not done.
+- **Mutation testing of `analyze.c`:** not done at the exit; done afterwards (§8).
 - **Corpus gaps:**
   - DLL builds of the corpus: not done.
   - OpenSSL: not built (it needs Perl and NASM, which are not approved).
@@ -263,3 +263,14 @@ because `cmake --build` can return -1 and `if errorlevel 1` misses negative code
 Also added after the exit: `tools/viewer/report-viewer.html`, an offline, read-only page that
 shows the JSON reports (findings, evidence, a map of where the evidence is in the file,
 coverage). It is a viewer only; the scanner stays a command-line program.
+
+Also done after the exit: mutation testing of `src/core/analyze.c` (details in `docs/m1_log.md`).
+30 one-line mutants: the existing tests caught 14. Seven new tests in test_analyze (12/12 pass)
+now catch 27. The other 3 cannot change any output with the current code, so no test can catch
+them: the algorithm loop starting at 0 (the DB loader refuses algorithm 0), a packing-hit
+section bound (hits are a section index or 0xFFFF, never `num_sections`), and the hypothesis
+truncation flag (the model's per-array budget, 1,048,576, is never reached under the 200,000
+match limit).
+CI after this change: debug 21/21, release 20/20, asan 21/21. The fuzz smoke step failed
+with AddressSanitizer out-of-memory errors because the machine had almost no free memory
+(75 MB free commit); the saved inputs replay cleanly. It still has to be re-run.
