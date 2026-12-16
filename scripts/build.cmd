@@ -80,16 +80,21 @@ echo [build] preset=%PRESET% action=%ACTION% VS=%VSCMD_VER% link=%FIRSTLINK%
 
 rem ---- Configure / build / test ---------------------------------------------
 pushd "%~dp0.."
+rem A failing step can leave a NEGATIVE errorlevel (cmake --build returned -1 when link.exe
+rem could not write its output), and "if errorlevel 1" is false for negative values: test both.
 cmake --preset %PRESET% %EXTRA%
 if errorlevel 1 goto :fail
+if not errorlevel 0 goto :fail
 cmake --build --preset %PRESET%
 if errorlevel 1 goto :fail
+if not errorlevel 0 goto :fail
 if /i "%ACTION%"=="test" (
   if /i "%PRESET%"=="msvc-fuzz" (
     echo [build] msvc-fuzz has no ctest preset; run fuzz harnesses directly
   ) else (
     ctest --preset %PRESET%
     if errorlevel 1 goto :fail
+    if not errorlevel 0 goto :fail
   )
 )
 popd
@@ -98,6 +103,8 @@ exit /b 0
 
 :fail
 set "RC=%ERRORLEVEL%"
+rem keep the exit code positive so callers testing "if errorlevel 1" see the failure
+if %RC% LSS 1 set "RC=1"
 popd
 echo [build] FAILED (exit %RC%) 1>&2
 exit /b %RC%
