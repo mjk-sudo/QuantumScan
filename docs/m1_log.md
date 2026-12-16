@@ -828,3 +828,14 @@ there, and the pdata parser then keeps up to max_functions (1,048,576) all-zero 
 MALFORMED (begin >= end). That is the designed budget (pe_pdata.c), so the memory is bounded,
 but a 53 KB file can make the parser use about 56 MB. Not changed here; a possible later
 tightening is to stop on records that are only zero-fill.
+
+## Corpus rebuilt by the owner (2026-12-16 23:37; checked 2026-12-17)
+
+The owner re-ran `corpus/scripts/build.py`. All 24 manifests changed in one line only: the
+sample's sha256. MSVC builds are not byte-reproducible (timestamps in the PE), so the bytes
+differ while the layout does not. `python -I corpus/scripts/verify.py build/msvc-debug`:
+```
+24/24 samples match their manifests (1388 imports by IAT slot, 18 of them by ordinal,
+72 section RVAs checked); quantumscan exit code 0
+```
+All 24 COMPLETE, no findings, as in T12.
