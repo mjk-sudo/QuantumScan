@@ -1,0 +1,82 @@
+/* Code analysis (M3, SPEC D20): recursive-descent decoding of x86-64 code and the references
+ * it makes, used for the "reachability" dimension (SPEC §2 principle 4).
+ *
+ * What it does:
+ *   - decodes code with the MASM decoder (or its C twin) starting from ROOTS:
+ *       entry roots: the entry point, exported code, TLS callbacks;
+ *       pdata roots: every function start listed in .pdata (x64 exception data);
+ *     following direct jumps, calls and conditional branches inside executable sections, and
+ *     stopping at RET, indirect JMP, INT3/HLT/UD*, invalid bytes or the section end;
+ *   - records every [rip + disp32] operand target (code -> data/code references);
+ *   - reads the base relocation table: every DIR64 slot holds an absolute pointer, recorded as
+ *     a data -> target reference.
+ * What a reference means (and does not):
+ *   - "reachable" = the referencing instruction was decoded from an ENTRY root by following
+ *     direct control flow only. It is a static, path-insensitive claim: POTENTIALLY reachable.
+ *   - a pdata-only or data-pointer reference shows the bytes are referenced, not that any path
+ *     reaches them. No reference found never means unreachable (indirect calls, jump tables
+ *     and data-driven dispatch are not resolved).
+ */
+#ifndef QS_CODE_H
+#define QS_CODE_H
+
+#include <stdint.h>
+
+#include "qs/bytes.h"
+#include "qs/pe.h"
+#include "qs/pe_pdata.h"
+#include "qs/pe_tables.h"
+#include "qs/status.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum { QS_CREF_CODE_RIP = 1, QS_CREF_DATA_PTR = 2 };
+
+typedef struct qs_code_ref {
+    uint32_t target_rva; /* referenced address */
+    uint32_t from_rva;   /* referencing instruction (CODE_RIP) or pointer slot (DATA_PTR) */
+    uint8_t kind;        /* QS_CREF_* */
+    uint8_t reachable;   /* CODE_RIP from code decoded from an entry root */
+    uint8_t ilen;        /* instruction length (CODE_RIP) */
+    uint8_t pad;
+} qs_code_ref;
+
+typedef struct qs_code_result {
+    qs_code_ref *refs; /* sorted by (target_rva, kind, reachable desc, from_rva) after analysis */
+    uint32_t n_refs, cap_refs;
+    uint64_t insns;            /* instructions decoded */
+    uint64_t insns_reachable;  /* ... of them from entry roots */
+    uint64_t code_bytes;       /* file-backed bytes of executable sections */
+    uint64_t decoded_bytes;    /* bytes covered by decoded instructions */
+    uint32_t roots_entry, roots_pdata;
+    uint32_t stop_invalid;     /* paths that ran into bytes the decoder rejected */
+    uint32_t indirect;         /* indirect JMP/CALL (targets not resolved) */
+    uint32_t relocs_dir64;     /* DIR64 relocation slots read */
+    uint32_t relocs_other;     /* relocation entries of other types (counted, not used) */
+    int reloc_status;          /* QS_TBL_*: ABSENT, ANALYZED, PARTIAL (budget) or MALFORMED */
+    int budget_hit;            /* instruction or reference budget reached */
+} qs_code_result;
+
+typedef struct qs_code_limits {
+    uint64_t max_insns;  /* default 40,000,000 */
+    uint32_t max_refs;   /* default 8,000,000 */
+    uint32_t max_relocs; /* default 4,000,000 */
+} qs_code_limits;
+
+qs_code_limits qs_code_limits_default(void);
+
+/* pe must be VALID for this file and machine AMD64 (0x8664); t and pd may be NULL.
+ * use_asm selects qs_x86_decode_asm (1) or its C twin (0). Returns OK, NO_MEMORY or BAD_ARG. */
+qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs_pe_pdata *pd, int use_asm,
+                      const qs_code_limits *lim, qs_code_result *out);
+void qs_code_free(qs_code_result *r);
+
+/* References whose target lies in [rva, rva + len): returns their count, *first = index. */
+uint32_t qs_code_refs_in(const qs_code_result *r, uint32_t rva, uint64_t len, uint32_t *first);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

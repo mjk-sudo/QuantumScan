@@ -26,10 +26,11 @@ int qs_report_exit_class(const qs_model *m, qs_file_result result) {
  * every negative answer conditional (principle 5). */
 static const char *const k_performed[] = {
     "PE_HEADERS", "IMPORTS", "DELAY_IMPORTS", "BOUND_IMPORTS", "EXPORTS", "PDATA", "SECURITY_DIRECTORY",
-    "OVERLAY", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "PACKING_INDICATORS"};
+    "OVERLAY", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "PACKING_INDICATORS", "X86_64_INSTRUCTION_DECODING",
+    "DIRECT_CONTROL_FLOW_FROM_ENTRY_EXPORTS_TLS_PDATA", "RIP_RELATIVE_REFERENCES", "BASE_RELOCATION_POINTERS"};
 static const char *const k_not_performed[] = {
-    "INSTRUCTION_DECODING", "CONTROL_FLOW_REACHABILITY", "DER_KEY_MATERIAL_WALK", "DOTNET_IL", "RUNTIME_OBSERVATION",
-    "NON_ASCII_STRINGS", "SIGNATURE_VALIDITY"};
+    "INDIRECT_CONTROL_FLOW_RESOLUTION", "DATA_FLOW_ANALYSIS", "DER_KEY_MATERIAL_WALK", "DOTNET_IL",
+    "RUNTIME_OBSERVATION", "NON_ASCII_STRINGS", "SIGNATURE_VALIDITY"};
 
 static void location(qs_json *j, const qs_location *l) {
     qs_json_key(j, "location");
@@ -159,7 +160,8 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     qs_json_arr_end(j);
     qs_json_kstr(j, "statement",
                  "Findings cover only the analyses performed. Absence of a finding is not evidence of absence of "
-                 "cryptography.");
+                 "cryptography. NO_REFERENCE_FOUND never means unreachable: indirect calls and jumps are not "
+                 "resolved.");
     qs_json_obj_end(j);
 
     pe_block(j, in->pe);

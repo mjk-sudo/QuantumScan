@@ -1,0 +1,120 @@
+"""Independent check of CODE_REFERENCE evidence (M3, SPEC D20), without the decoder.
+
+usage: python -I tools/check_refs.py REPORT_DIR FILE|DIR...
+       python -I tools/check_refs.py --scan QUANTUMSCAN DB OUT_DIR FILE|DIR...   (scans first; ctest)
+  REPORT_DIR holds the JSON reports quantumscan --json-dir wrote for FILE... (matched by sha256).
+
+For every CODE_REFERENCE evidence item in a report, from the raw bytes of the scanned file:
+  - subtype 1 (RIP-relative): the instruction is `length` bytes at the evidence's file offset; some
+    4-byte field inside it, read as a signed 32-bit value, must satisfy
+    rva + length + disp32 == target (the RVA in the evidence text);
+  - subtype 2 (DIR64 pointer): the 8 bytes at the evidence's file offset, minus ImageBase, == target.
+  - the REFERENCES relation from it must point at evidence whose [rva, rva+length) holds target.
+  - a hypothesis is POTENTIALLY_REACHABLE only if some reference to its evidence says
+    "an entry root", and NO_REFERENCE_FOUND only if none of its evidence is referenced.
+Exit 0 if every item checks out (and at least one was checked), else 1.
+"""
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+
+def image_base(data):
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    return struct.unpack_from("<Q", data, pe + 24 + 24)[0]
+
+
+def expand(args):
+    out = []
+    for a in args:
+        out += sorted(f for f in glob.glob(os.path.join(a, "*")) if os.path.isfile(f)) if os.path.isdir(a) else [a]
+    return out
+
+
+def main():
+    if sys.argv[1] == "--scan":
+        exe, db, rdir = sys.argv[2], sys.argv[3], sys.argv[4]
+        files = expand(sys.argv[5:])
+        shutil.rmtree(rdir, ignore_errors=True)
+        os.makedirs(rdir)
+        rc = subprocess.run([exe, "--db", db, "--json-dir", rdir] + files, capture_output=True).returncode
+        if rc not in (0, 1, 2):  # 3 = some file failed / unsupported: not expected for these inputs
+            print(f"scan exit {rc}")
+            sys.exit(1)
+    else:
+        rdir, files = sys.argv[1], expand(sys.argv[2:])
+    by_hash = {}
+    for f in files:
+        data = open(f, "rb").read()
+        by_hash[hashlib.sha256(data).hexdigest()] = (f, data)
+    checked = bad = 0
+    for rp in sorted(glob.glob(os.path.join(rdir, "*.json"))):
+        doc = json.load(open(rp, encoding="utf-8"))
+        c = doc.get("canonical", {})
+        h = c.get("input", {}).get("sha256")
+        if h not in by_hash:
+            continue
+        name, data = by_hash[h]
+        base = image_base(data)
+        ev = {e["id"]: e for e in c.get("evidence", [])}
+        rel_to = {}
+        for r in c.get("relations", []):
+            if r["kind"] == "REFERENCES":
+                rel_to.setdefault(r["from"], []).append(r["to"])
+
+        def fail(msg):
+            nonlocal bad
+            bad += 1
+            print(f"BAD {os.path.basename(name)}: {msg}")
+
+        referenced = {}  # evidence id -> set of "entry"/"other"
+        for e in ev.values():
+            if e["kind"] != "CODE_REFERENCE":
+                continue
+            checked += 1
+            m = re.search(r"RVA 0x([0-9A-F]+)", e.get("text", ""))
+            loc = e["location"]
+            if not m or "file_offset" not in loc or "rva" not in loc:
+                fail(f"evidence {e['id']} lacks target/location")
+                continue
+            tgt, off, rva, n = int(m.group(1), 16), loc["file_offset"], loc["rva"], e["length"]
+            if e["subtype"] == 1:
+                insn = data[off:off + n]
+                ok = len(insn) == n and any(
+                    rva + n + struct.unpack_from("<i", insn, k)[0] == tgt for k in range(1, n - 3))
+                if not ok:
+                    fail(f"evidence {e['id']}: no disp32 in {insn.hex()} at RVA {rva:#x} gives {tgt:#x}")
+            elif e["subtype"] == 2:
+                if n != 8 or struct.unpack_from("<Q", data, off)[0] - base != tgt:
+                    fail(f"evidence {e['id']}: pointer at {off:#x} is not ImageBase+{tgt:#x}")
+            else:
+                fail(f"evidence {e['id']}: subtype {e['subtype']}")
+            tos = rel_to.get(e["id"], [])
+            if len(tos) != 1:
+                fail(f"evidence {e['id']}: {len(tos)} REFERENCES relations")
+                continue
+            t = ev[tos[0]]
+            tr = t["location"].get("rva")
+            if tr is None or not (tr <= tgt < tr + t["length"]):
+                fail(f"evidence {e['id']}: target {tgt:#x} outside evidence {t['id']}")
+            referenced.setdefault(t["id"], set()).add("entry" if "an entry root" in e.get("text", "") else "other")
+        for hy in c.get("findings", []):
+            ids = hy.get("evidence", [])
+            kinds = set().union(*[referenced.get(i, set()) for i in ids]) if ids else set()
+            reach = hy.get("reachability")
+            if reach == "POTENTIALLY_REACHABLE" and "entry" not in kinds:
+                fail(f"finding {hy.get('id')}: POTENTIALLY_REACHABLE without an entry-root reference")
+            if reach == "NO_REFERENCE_FOUND" and kinds:
+                fail(f"finding {hy.get('id')}: NO_REFERENCE_FOUND but its evidence is referenced")
+    print(f"check_refs: {checked} references checked, {bad} bad")
+    sys.exit(0 if checked and not bad else 1)
+
+
+if __name__ == "__main__":
+    main()

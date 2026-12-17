@@ -61,7 +61,24 @@ if ($sec) {
     & (Join-Path $bin 'qs-pedump.exe') --der ('{0:X}' -f $off) C:\Windows\System32\bcrypt.dll | Select-Object -First 12
 }
 
-Step '7. Hostile input never crashes the controller: a file that is not a PE'
+if (Test-Path $samples) {
+    Step '7. MASM x86 decoder + reachability: which program USES the Curve25519 constants?'
+    New-Item -ItemType Directory -Force "$out\reach" | Out-Null
+    $kx = "$samples\libsodium-1.0.22-sodium_kx-O2.exe"; $sign = "$samples\libsodium-1.0.22-sodium_sign-O2.exe"
+    & $qs --db $db --json-dir "$out\reach" $kx $sign | Out-Null
+    python -I -c "import json,glob,sys
+for f in sorted(glob.glob(sys.argv[1]+'/*.json')):
+    c=json.load(open(f))['canonical']; print(f.split('_',1)[1][:-5])
+    print('   ', [l['label'] for l in c['coverage'] if l['stage']=='INSTRUCTIONS'][0][:96])
+    for d in c['findings']: print('    finding', d['algorithm'], d['outcome'], '-> reachability', d['reachability'])
+    for e in c['evidence']:
+        if e['kind']=='CODE_REFERENCE': print('      instruction at RVA', hex(e['location']['rva']), e['text'])" "$out\reach"
+    Write-Host 'Both files contain the constants; only the Ed25519 program has code that references them'
+    Write-Host '(the linker MAP agrees: the X25519 program links no function that uses them).'
+    python -I (Join-Path $root 'tools\check_refs.py') "$out\reach" $kx $sign
+}
+
+Step '8. Hostile input never crashes the controller: a file that is not a PE'
 $junk = Join-Path $out 'not_a_pe.bin'
 [IO.File]::WriteAllBytes($junk, [byte[]](1..64))
 Scan @($junk)

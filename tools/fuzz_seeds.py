@@ -23,7 +23,7 @@ import sys
 
 def main():
     dbg, out = sys.argv[1], sys.argv[2]
-    for sub in ("pe", "db", "proto", "der", "cbom"):
+    for sub in ("pe", "db", "proto", "der", "cbom", "x86"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
     n_pe = 0
@@ -83,7 +83,28 @@ def main():
             blob = open(f, "rb").read()[off + 8: off + ln]  # skip the 8-byte WIN_CERTIFICATE header
             open(os.path.join(out, "der", os.path.basename(f) + ".p7"), "wb").write(blob[:65536])
             n_der += 1
-    print(f"seeds: pe {n_pe}, db {n_db}, proto {n_pr}, der {n_der}, cbom {len(os.listdir(os.path.join(out, 'cbom')))}")
+    # x86: the decoder test vectors (tests/data/x86_vectors.txt: Zydis-checked instructions from real
+    # code), packed 64 per seed, plus 4 KB slices of the .text of the debug build's System32 copies.
+    n_x86 = 0
+    vec = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "data", "x86_vectors.txt")
+    if os.path.exists(vec):
+        insns = [bytes.fromhex(l.split()[0]) for l in open(vec, encoding="ascii") if l.strip() and not l.startswith("#")]
+        for i in range(0, len(insns), 64):
+            open(os.path.join(out, "x86", f"vec{i // 64:03d}"), "wb").write(b"".join(insns[i:i + 64]))
+            n_x86 += 1
+    for f in sorted(glob.glob(os.path.join(dbg, "xcheck_copies", "*")))[:4]:
+        r = subprocess.run([pedump, f], capture_output=True, text=True)
+        m = re.search(r"^section\.\d+=\.text,([0-9A-F]+),[0-9A-F]+,[0-9A-F]+,[0-9A-F]+,[0-9A-F]+ backed=([0-9A-F]+) "
+                      r"file_lo=([0-9A-F]+)", r.stdout, re.M)
+        if not m:
+            continue
+        off, ln = int(m.group(3), 16), int(m.group(2), 16)
+        blob = open(f, "rb").read()[off: off + ln]
+        for k in range(0, min(len(blob), 16 * 4096), 4096):
+            open(os.path.join(out, "x86", f"{os.path.basename(f)}.{k // 4096:02d}"), "wb").write(blob[k:k + 4096])
+            n_x86 += 1
+    print(f"seeds: pe {n_pe}, db {n_db}, proto {n_pr}, der {n_der}, cbom {len(os.listdir(os.path.join(out, 'cbom')))}, "
+          f"x86 {n_x86}")
 
 
 if __name__ == "__main__":

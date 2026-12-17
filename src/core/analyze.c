@@ -1,5 +1,6 @@
 /* T11 analysis pipeline. See analyze.h for the classification rules. */
 #include "qs/analyze.h"
+#include "qs/code.h"
 #include "qs/pe_packing.h"
 #include "qs/pe_pdata.h"
 #include "qs/pe_security.h"
@@ -86,8 +87,63 @@ static int group_add(group *g, uint32_t idx, uint8_t strength) {
     return 0;
 }
 
+/* M3 (SPEC D20): reachability of one hypothesis from the references to its evidence, adding up to
+ * QS_CODE_REFS_PER_EVIDENCE reference evidence items (+ REFERENCES relations) per evidence item.
+ *   POTENTIALLY_REACHABLE: an instruction decoded from an entry root references the evidence;
+ *   REFERENCED: only instructions decoded from .pdata starts, or relocated pointers, do;
+ *   NO_REFERENCE_FOUND: nothing found (never "unreachable"). */
+static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t *ev, uint32_t n, uint8_t *reach) {
+    *reach = (uint8_t)QS_REACH_NO_REFERENCE_FOUND;
+    if (code == NULL) return QS_RC_OK;
+    qs_model *m = &a->m;
+    for (uint32_t k = 0; k < n; k++) {
+        qs_evidence target = m->ev[ev[k]]; /* copy: adding evidence may move m->ev */
+        if (!(target.loc.validity & QS_LOC_HAS_RVA) || target.length == 0) continue;
+        uint32_t first, cnt = qs_code_refs_in(code, target.loc.rva, target.length, &first);
+        if (cnt == 0) continue;
+        uint32_t picked = 0;
+        for (int pass = 0; pass < 3 && picked < QS_CODE_REFS_PER_EVIDENCE; pass++)
+            for (uint32_t r = first; r < first + cnt && picked < QS_CODE_REFS_PER_EVIDENCE; r++) {
+                const qs_code_ref *cr = &code->refs[r];
+                int want = pass == 0 ? (cr->kind == QS_CREF_CODE_RIP && cr->reachable)
+                         : pass == 1 ? (cr->kind == QS_CREF_CODE_RIP && !cr->reachable)
+                                     : cr->kind == QS_CREF_DATA_PTR;
+                if (!want) continue;
+                if (cr->kind == QS_CREF_CODE_RIP && cr->reachable) *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
+                else if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
+                qs_evidence e;
+                memset(&e, 0, sizeof e);
+                e.kind = QS_EV_CODE_REFERENCE;
+                e.subtype = cr->kind;
+                /* strength stays 0 (NONE): a reference is context, not crypto evidence */
+                e.rule_id = QS_RULE_CODE_REFERENCE;
+                e.rule_version = 1;
+                e.length = cr->kind == QS_CREF_CODE_RIP ? cr->ilen : 8u;
+                if (qs_pe_rva_to_loc(&a->pe, cr->from_rva, &e.loc) != QS_RC_OK) continue;
+                char text[128];
+                if (cr->kind == QS_CREF_CODE_RIP)
+                    snprintf(text, sizeof text, "RIP-relative operand -> RVA 0x%X (code decoded from %s)",
+                             cr->target_rva, cr->reachable ? "an entry root" : ".pdata function starts only");
+                else
+                    snprintf(text, sizeof text, "pointer (DIR64 relocation) -> RVA 0x%X", cr->target_rva);
+                uint32_t idx;
+                qs_rc rc = qs_model_add_evidence(m, &e, text, &idx);
+                if (rc == QS_RC_OK) rc = qs_model_add_relation(m, idx, ev[k], QS_REL_REFERENCES);
+                if (rc == QS_RC_TOO_LARGE) { m->truncated = 1; return QS_RC_OK; }
+                if (rc != QS_RC_OK) return rc;
+                picked++;
+            }
+        /* a reachable reference beyond the reported ones still counts */
+        for (uint32_t r = first; r < first + cnt; r++) {
+            if (code->refs[r].kind == QS_CREF_CODE_RIP && code->refs[r].reachable) *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
+            else if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
+        }
+    }
+    return QS_RC_OK;
+}
+
 static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
-                               const qs_pe_security *sec, const qs_pe_packing *pk) {
+                               const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code) {
     qs_model *m = &a->m;
     group api[QS_ALG_COUNT_], impl_g[QS_ALG_COUNT_];
     memset(api, 0, sizeof api);
@@ -175,7 +231,8 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             h.asset_class = (uint16_t)(fam ? QS_AC_IMPLEMENTATION : QS_AC_API_DEPENDENCY);
             h.strength = g->strength;
             h.outcome = (uint8_t)(!fam && g->strength >= QS_STR_MODERATE ? QS_OUT_SUPPORTED : QS_OUT_UNRESOLVED);
-            h.reach = QS_REACH_NO_REFERENCE_FOUND;
+            rc = reach_of(a, code, g->ev, g->n, &h.reach);
+            if (rc != QS_RC_OK) break;
             h.runtime = QS_RT_NOT_TESTED;
             h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
             h.rule_version = 1;
@@ -258,7 +315,33 @@ qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_s
             rc = qs_model_add_evidence(m, &ev, text, NULL);
         }
     }
-    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk);
+    /* M3: decode code and index references (SPEC D20); same MASM/C choice as the scanner */
+    qs_code_result code;
+    memset(&code, 0, sizeof code);
+    int have_code = 0;
+    if (rc == QS_RC_OK) {
+        int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0;
+        rc = qs_code_analyze(f, &a->pe, &t, &pd, use_asm, NULL, &code);
+        if (rc == QS_RC_OK) {
+            have_code = 1;
+            char text[256];
+            snprintf(text, sizeof text,
+                     "%llu instructions (%llu from entry roots), %llu of %llu code bytes; roots: %u entry, %u pdata; "
+                     "%u paths stopped at undecodable bytes; %u indirect jumps/calls not resolved; "
+                     "%u DIR64 relocations",
+                     (unsigned long long)code.insns, (unsigned long long)code.insns_reachable,
+                     (unsigned long long)code.decoded_bytes, (unsigned long long)code.code_bytes, code.roots_entry,
+                     code.roots_pdata, code.stop_invalid, code.indirect, code.relocs_dir64);
+            int partial = code.budget_hit || code.reloc_status == QS_TBL_MALFORMED || code.reloc_status == QS_TBL_PARTIAL;
+            rc = qs_model_add_coverage(m, QS_STAGE_INSTRUCTIONS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
+                                       code.budget_hit || code.reloc_status == QS_TBL_PARTIAL ? QS_CR_BUDGET_EXHAUSTED
+                                       : code.reloc_status == QS_TBL_MALFORMED              ? QS_CR_MALFORMED
+                                                                                             : QS_CR_NONE,
+                                       0, 0, text);
+        }
+    }
+    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL);
+    qs_code_free(&code);
     if (rc == QS_RC_OK && m->truncated)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, QS_COV_PARTIAL, QS_CR_BUDGET_EXHAUSTED, 0, 0, "model budget");
     free(pk);

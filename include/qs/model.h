@@ -31,6 +31,7 @@ typedef enum qs_ev_kind {
     QS_EV_PDATA_FUNCTION,
     QS_EV_KEY_MATERIAL,
     QS_EV_PACKING_INDICATOR,
+    QS_EV_CODE_REFERENCE, /* M3: an instruction or relocated pointer that references other evidence */
     QS_EV_KIND_COUNT_
 } qs_ev_kind;
 

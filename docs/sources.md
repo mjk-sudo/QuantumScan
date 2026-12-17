@@ -30,6 +30,7 @@ Sources:
 - **S15** NIST IR 8547, "Transition to Post-Quantum Cryptography Standards", final, October 2026 (doi 10.6028/NIST.IR.8547; supersedes the November 2024 draft). PDF SHA-256 3049cdfd…c280; text via pdftotext. Fetched 2026-12-17.
 - **S17** RFC 7748 "Elliptic Curves for Security" (SHA-256 279ca0ec…6ad3) and RFC 8032 "Edwards-Curve Digital Signature Algorithm (EdDSA)" (SHA-256 ed63657f…93c4c3), rfc-editor.org text. Fetched 2026-12-17.
 - **S18** libsodium 1.0.22 source (the T12 corpus download, SHA-256 adbdd8f1…3349, minisign-verified): `crypto_core/ed25519/ref10/fe_25_5/constants.h` and `fe_51/constants.h`.
+- **S19** Zydis 4.1.1 (github.com/zyantific/zydis, tag v4.1.1, commit a2278f1d254e492f6a6b39f6cb5d1f5d515659dc, MIT): release archive SHA-256 45c6d4d4…1514; and its pinned Zycore submodule, commit 0b2432ced0884fd152b471d97ecf0258ff4d859f (archive SHA-256 698e4623…7467). Both archive commits matched the GitHub API for the tag and the submodule pin. Used only as a build-time oracle: `tools/x86gen` probes it to generate `src/decode/x86_tables.c`, `tools/x86xcheck` compares the decoders with it. Not linked into the product. Built with `ZYDIS_FEATURE_KNC=OFF`; Knights Corner encodings that 4.1.1 still decodes (VEX mask branches) are excluded by ISA in both tools. Fetched 2026-12-17.
 - **S16** RFC 9562, "Universally Unique IDentifiers (UUIDs)", rfc-editor.org text, SHA-256 04187010…8042. Fetched 2026-12-17.
 
 ---

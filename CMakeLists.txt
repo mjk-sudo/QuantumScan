@@ -78,14 +78,18 @@ add_library(qs_core STATIC
   src/pe/pe_packing.c
   src/pe/pe_dump.c
   src/scan/scan.c
-  src/scan/scan_seg.asm)    # MASM x64 kernel (product path); scan.c holds its C twin
+  src/scan/scan_seg.asm     # MASM x64 kernel (product path); scan.c holds its C twin
+  src/decode/x86_tables.c   # opcode tables generated from Zydis 4.1.1 (tools/x86gen)
+  src/decode/x86_decode.c   # C twin of the decoder (test oracle)
+  src/core/code.c           # recursive descent + reference index (reachability, M3)
+  src/decode/x86_decode.asm) # MASM x64: x86-64 instruction length decoder (M3)
 target_include_directories(qs_core PUBLIC include PRIVATE src)
 target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 
 # ---- T10: fuzz build (preset msvc-fuzz) builds the libFuzzer harnesses and nothing else ----
 if(QS_FUZZ)
   target_compile_definitions(qs_flags INTERFACE QS_FUZZING)
-  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der fuzz_cbom)
+  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der fuzz_cbom fuzz_x86)
     add_executable(${_h} fuzz/${_h}.c)
     target_link_libraries(${_h} PRIVATE qs_core)
     target_include_directories(${_h} PRIVATE src src/app)
@@ -95,6 +99,7 @@ if(QS_FUZZ)
   target_compile_definitions(fuzz_db PRIVATE QS_SIGDB_FUZZ_NOVERIFY)
   target_include_directories(fuzz_der PRIVATE tests) # guardpage.h
   target_include_directories(fuzz_cbom PRIVATE tests)
+  target_include_directories(fuzz_x86 PRIVATE tests)
   return()
 endif()
 # ---- tests ------------------------------------------------------------------
@@ -137,6 +142,9 @@ qs_add_unit_test(test_strings tests/unit/test_strings.c)
 qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_der tests/unit/test_der.c)
+qs_add_unit_test(test_x86 tests/unit/test_x86.c)
+target_compile_definitions(test_x86 PRIVATE "QS_X86_VECTORS=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors.txt\"")
+qs_add_unit_test(test_code tests/unit/test_code.c)
 qs_add_unit_test(test_sigdb tests/unit/test_sigdb.c)
 qs_add_unit_test(test_jsonv tests/unit/test_jsonv.c)
 qs_add_unit_test(test_analyze tests/unit/test_analyze.c)
@@ -226,6 +234,15 @@ if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
               "${QS_PE_TESTDATA_DIR}" "${CMAKE_SOURCE_DIR}/schemas/report.schema.json"
               "${CMAKE_SOURCE_DIR}/tools/validate_reports.py")
     set_tests_properties(test_cli PROPERTIES TIMEOUT 600)
+    # M3: every CODE_REFERENCE in the reports of these System32 files (read as data, never loaded)
+    # re-derived from raw bytes without the decoder, and reachability consistent with the references.
+    set(_sys "$ENV{SystemRoot}/System32")
+    add_test(NAME test_refs
+      COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_refs.py" --scan
+              "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb" "${CMAKE_BINARY_DIR}/test_out_refs"
+              "${_sys}/bcrypt.dll" "${_sys}/ncrypt.dll" "${_sys}/crypt32.dll" "${_sys}/cryptsp.dll"
+              "${_sys}/kernel32.dll" "${_sys}/bcryptprimitives.dll")
+    set_tests_properties(test_refs PROPERTIES TIMEOUT 600)
   endif()
 endif()
 add_executable(qs-pedump tools/pedump/qs_pedump.c)
@@ -235,4 +252,27 @@ target_link_libraries(qs-bench-scan PRIVATE qs_core)
 
 if(QS_SELFTEST_FAIL)
   qs_add_unit_test(test_must_fail tests/unit/test_must_fail.c)
+endif()
+
+# ---- Zydis-based developer tools (M3 decoder tables and cross-check; never shipped) ----------
+# Zydis 4.1.1 + its pinned Zycore are downloaded outside the repo (docs/sources.md S19) and passed
+# in by scripts/x86tables.cmd / scripts/x86xcheck.cmd. Product targets never link Zydis.
+set(QS_ZYDIS_SRC "" CACHE PATH "Zydis 4.1.1 source tree (developer tools only)")
+set(QS_ZYCORE_SRC "" CACHE PATH "Zycore source tree pinned by that Zydis release")
+if(QS_ZYDIS_SRC)
+  set(ZYAN_ZYCORE_PATH "${QS_ZYCORE_SRC}" CACHE PATH "" FORCE)
+  set(ZYDIS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+  set(ZYDIS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(ZYDIS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(ZYDIS_BUILD_MAN OFF CACHE BOOL "" FORCE)
+  set(ZYDIS_BUILD_DOXYGEN OFF CACHE BOOL "" FORCE)
+  set(ZYDIS_FEATURE_ENCODER OFF CACHE BOOL "" FORCE)
+  # Knights Corner (Xeon Phi coprocessor: MVEX, VEX-encoded mask branches) is not an x86-64 CPU ISA:
+  # without this, the tables and the cross-check would treat KNC-only encodings as valid code.
+  set(ZYDIS_FEATURE_KNC OFF CACHE BOOL "" FORCE)
+  add_subdirectory("${QS_ZYDIS_SRC}" "${CMAKE_BINARY_DIR}/zydis" EXCLUDE_FROM_ALL)
+  add_executable(qs-x86gen EXCLUDE_FROM_ALL tools/x86gen/x86gen.c)
+  target_link_libraries(qs-x86gen PRIVATE Zydis)
+  add_executable(qs-x86xcheck EXCLUDE_FROM_ALL tools/x86xcheck/x86xcheck.c)
+  target_link_libraries(qs-x86xcheck PRIVATE Zydis qs_core)
 endif()

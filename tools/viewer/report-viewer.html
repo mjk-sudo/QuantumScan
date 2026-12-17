@@ -157,9 +157,9 @@ const ASSET = {
   PROTOCOL_CONFIG: "protocol configuration",
 };
 const REACH = {
-  NO_REFERENCE_FOUND: "reachability not analysed (no reference found is not proof it is unreachable)",
-  REFERENCED: "referenced from code",
-  POTENTIALLY_REACHABLE: "potentially reachable",
+  NO_REFERENCE_FOUND: "no code or pointer reference found (not proof it is unreachable: indirect calls are not followed)",
+  REFERENCED: "referenced, but not from code reached from the entry point (a .pdata function or a relocated pointer)",
+  POTENTIALLY_REACHABLE: "potentially reachable: code reached from the entry point, exports or TLS callbacks references it",
   PROVEN_UNREACHABLE: "proven unreachable",
 };
 

@@ -2,7 +2,8 @@
 
 Status: v0.1 reviewed and approved for M1 subject to the changes recorded in
 this version. M1 is implemented (status, real test output and deviations from this
-spec: `docs/M1_REPORT.md`). Work after M1 (owner go-ahead D15): `docs/m2_log.md`. Verified facts and
+spec: `docs/M1_REPORT.md`). Work after M1 (owner go-ahead D15): `docs/m2_log.md`; M3 (decoder and reachability, D20/D21):
+`docs/m3_log.md`. Verified facts and
 their citations live in `docs/sources.md` (T0, 2026-12-07).
 Items marked **TODO-VERIFY** have not been checked against a primary source and
 must not be coded as fact until they are.
@@ -329,7 +330,8 @@ that maps them as an image.
 M1 (P0) — foundation (task list in `docs/M1_PLAN.md`). Done 2026-12-09; exit check and
 milestone report in `docs/M1_REPORT.md`.
 M2 (P1) — RSA/P-256 vertical slice, CBOM, MASM scanner + DER walker.
-M3 (P2) — MASM decoder, Zydis oracle, recursive descent, RIP resolver.
+M3 (P2) — MASM decoder, Zydis oracle, recursive descent, RIP resolver. Implemented 2026-12-17
+(D20, D21; log and measured results in `docs/m3_log.md`).
 M4+ (P3) — not started.
 
 ## 12. Decisions log
@@ -355,3 +357,5 @@ M4+ (P3) — not started.
 | D17 | CBOM output: CycloneDX 1.6 (schema tag 1.6.2, vendored with its Apache-2.0 license) via `quantumscan --cbom-dir`. Derived only from the report: one cryptographic-asset per finding of any outcome, outcome kept as a property and stated in the description; `nistQuantumSecurityLevel` 0 only for families NIST IR 8547 (final, Oct 2026) Tables 2/4 name; compositions aggregate "unknown"; no confidence values. Owner's 2026-12-17 instruction ("dont ask for any single permission") taken as approval to download the needed primary sources | 2026-12-17 |
 | D18 | Curve25519 field constants (DB ids 400-405, `hex`): the in-memory limb arrays of edwards25519 d, 2d and sqrt(-1), values from RFC 8032, layouts from libsodium (fe_25_5, fe_51); generated and audited by `tools/c25519_constants.py` (ctest). New algorithm label `CURVE25519_UNSPECIFIED` (appended, value 9) because the constants show Curve25519 arithmetic, not whether it serves X25519 or Ed25519. MODERATE, IMPLEMENTATION, always UNRESOLVED; the CBOM asserts no NIST level for it. Report schema enum extended (additive) | 2026-12-17 |
 | D19 | Input broker: the controller opens the input (GENERIC_READ, FILE_SHARE_READ only) and the worker inherits only that read-only handle (`--input-handle`); the worker opens no path. If the controller cannot open it, the worker gets the path and reports the reason (NOT_FOUND, NOT_A_FILE...). Reason: the low-integrity worker was refused files directly in %TEMP% (ACCESS_DENIED), so a readable file was reported FAILED. | 2026-12-17 |
+| D20 | x86-64 decoder (M3): a length / control-flow decoder in MASM (`src/decode/x86_decode.asm`) with a C twin, both driven by one generated table (`x86_tables.c`, 14,336 entries) produced by probing Zydis 4.1.1 (S19), not written from memory. It decodes instruction length, RIP-relative disp32 and direct branch targets, and the kinds JMP / JCC / CALL / RET / indirect JMP / indirect CALL / STOP. It accepts some encodings Zydis rejects (operand-level constraints it does not model) and never the reverse on the cross-checked code; Knights Corner (Xeon Phi) encodings are invalid. XBEGIN and XEND are kind NONE (their only target is the abort path) | 2026-12-17 |
+| D21 | Reachability (M3): recursive descent from entry roots (entry point, exported code, TLS callbacks), then from every `.pdata` function start; direct branches only; indirect jumps and calls are counted, not resolved. References: RIP-relative operands of decoded code and DIR64 base relocations. A hypothesis is POTENTIALLY_REACHABLE when code decoded from an entry root references its evidence, REFERENCED when only `.pdata`-root code or a relocated pointer does, else NO_REFERENCE_FOUND, never PROVEN_UNREACHABLE. Outcomes and exit codes do not change. Up to 3 CODE_REFERENCE evidence items (strength NONE, rule 1003) per referenced evidence item, linked by REFERENCES relations. Report schema enum extended (additive) | 2026-12-17 |
