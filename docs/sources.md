@@ -28,6 +28,8 @@ Sources:
 - **S11** Microsoft Learn: BCRYPT_ECCKEY_BLOB (updated 2024-02-22), BCryptVerifySignature and BCryptSignHash (updated 2025-07-22), CNG Algorithm Identifiers (updated 2026-05-30).
 - **S14** CycloneDX specification, git tag `1.6.2` (github.com/CycloneDX/specification): `schema/bom-1.6.schema.json` (git blob b6c096a9…, SHA-256 18f57f74…b37d), `schema/spdx.schema.json` (blob 3406c45c…), `schema/jsf-0.82.schema.json` (blob f46bfb1e…), `LICENSE` Apache-2.0 (blob 0808751c…). Each file's git blob hash matched the hash GitHub lists for the tag. Copied unmodified to `schemas/cyclonedx-1.6.2/`. Fetched 2026-12-17.
 - **S15** NIST IR 8547, "Transition to Post-Quantum Cryptography Standards", final, October 2026 (doi 10.6028/NIST.IR.8547; supersedes the November 2024 draft). PDF SHA-256 3049cdfd…c280; text via pdftotext. Fetched 2026-12-17.
+- **S17** RFC 7748 "Elliptic Curves for Security" (SHA-256 279ca0ec…6ad3) and RFC 8032 "Edwards-Curve Digital Signature Algorithm (EdDSA)" (SHA-256 ed63657f…93c4c3), rfc-editor.org text. Fetched 2026-12-17.
+- **S18** libsodium 1.0.22 source (the T12 corpus download, SHA-256 adbdd8f1…3349, minisign-verified): `crypto_core/ed25519/ref10/fe_25_5/constants.h` and `fe_51/constants.h`.
 - **S16** RFC 9562, "Universally Unique IDentifiers (UUIDs)", rfc-editor.org text, SHA-256 04187010…8042. Fetched 2026-12-17.
 
 ---
@@ -201,6 +203,16 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | Quantum-vulnerable families: Table 2 (signatures) lists ECDSA, EdDSA, RSA; Table 4 (key establishment) lists Finite Field DH and MQV, Elliptic Curve DH and MQV, RSA; deprecated after 2030, disallowed after 2035 (112-bit strength rows) | VERIFIED | S15 §4.1.1-4.1.2 |
 | DSA, X25519 and Ed25519 are not named in S15, so the CBOM asserts no level for them | POLICY | §9 rule: claim no more than the source |
 | UUID v4: octet 6 high nibble = 0100; octet 8 top two bits = 10 (variant of RFC 9562) | VERIFIED | S16 §5.4, §4.1 Table 1 |
+
+## 12. Curve25519 field constants (SPEC D18)
+
+| Fact | Status | Source |
+|---|---|---|
+| p = 2^255 - 19; edwards25519 d = -121665/121666 mod p = 370957…283555 | VERIFIED (recomputed) | S17 RFC 8032 Table 1, RFC 7748 §4.1 |
+| sqrt(-1) mod p = 2^((p-1)/4) | VERIFIED (recomputed, squared = p-1) | S17 RFC 8032 §5.1.3 |
+| libsodium stores d, 2d, sqrt(-1) as fe_25_5 (int32[10], limbs at bits 0,26,51,77,102,128,153,179,204,230) or fe_51 (uint64[5], 51-bit limbs) | VERIFIED: every limb array encodes the RFC value mod p | S18 constants.h lines 2/9/13 and 2/9/14 |
+| Which layout an MSVC build uses: fe_25_5 (fe_51 needs HAVE_TI_MODE) | VERIFIED | S18 ed25519_ref10.c:45-50; corpus binaries contain fe_25_5 only |
+| The constants do not say X25519 vs Ed25519: the X25519-only driver links ge25519_scalarmult_base | VERIFIED | corpus manifest sodium_kx (linker MAP) |
 
 ## 10. Still open (not needed until later tasks)
 

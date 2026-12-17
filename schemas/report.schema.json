@@ -157,7 +157,7 @@
       "required": ["id", "algorithm", "asset_class", "param", "outcome", "strength", "reachability", "runtime", "rule", "evidence"],
       "properties": {
         "id": { "$ref": "#/$defs/u64" },
-        "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "DSA"] },
+        "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "DSA", "CURVE25519_UNSPECIFIED"] },
         "asset_class": { "enum": ["IMPLEMENTATION", "API_DEPENDENCY", "KEY_MATERIAL", "CERTIFICATE", "PROTOCOL_CONFIG"] },
         "param": { "$ref": "#/$defs/u64" },
         "outcome": { "enum": ["SUPPORTED", "UNRESOLVED", "CONFLICTED"] },

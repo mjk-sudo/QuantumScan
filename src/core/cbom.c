@@ -22,6 +22,7 @@ static const struct alg_map {
     {"X25519", "key-agree", NULL}, /* not named in IR 8547 */
     {"ED25519", "signature", NULL}, /* IR 8547 names EdDSA, not Ed25519: not asserted */
     {"DSA", "signature", NULL},     /* not named in IR 8547 */
+    {"CURVE25519_UNSPECIFIED", "unknown", NULL}, /* X25519 or Ed25519 not evidenced; IR 8547 names neither */
 };
 
 static const char *const OUTCOME_TEXT[][2] = {

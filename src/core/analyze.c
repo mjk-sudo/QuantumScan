@@ -57,7 +57,7 @@ static void label(const qs_db_entry *e, char *out, size_t cap) {
         for (uint32_t j = 0; j < e->pattern_len && n + 1 < cap; j += step) out[n++] = (char)e->pattern[j];
         out[n] = 0;
     } else {
-        int w = snprintf(out, cap, e->kind == QS_PK_OID_VALUE ? "OID" : "DER");
+        int w = snprintf(out, cap, e->kind == QS_PK_OID_VALUE ? "OID" : e->kind == QS_PK_BYTES ? "BYTES" : "DER");
         n = w > 0 ? (size_t)w : 0;
         for (uint32_t j = 0; j < e->pattern_len && n + 4 < cap; j++) {
             w = snprintf(out + n, cap - n, " %02X", e->pattern[j]);

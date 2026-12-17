@@ -60,6 +60,8 @@ typedef enum qs_algorithm {
     QS_ALG_X25519,
     QS_ALG_ED25519,
     QS_ALG_DSA,
+    QS_ALG_CURVE25519_UNSPECIFIED, /* Curve25519/edwards25519 field arithmetic whose use (X25519 vs
+                                      Ed25519) is not evidenced; added last so DB numbers stay */
     QS_ALG_COUNT_
 } qs_algorithm;
 

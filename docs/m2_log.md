@@ -176,3 +176,48 @@ fuzz_worker_proto  exit=0 crashes=0    489,489 runs
 fuzz_der           exit=0 crashes=0    478,743 runs
 fuzz_cbom          exit=0 crashes=0    153,905 runs
 ```
+
+## Curve25519 constants: libsodium detected (SPEC D18), 2026-12-17
+
+libsodium was 0/6 because it holds no OIDs. It does hold the edwards25519 field constants as
+data. Sources (fetched, docs/sources.md S17/S18): RFC 7748 and RFC 8032 for the values; the
+libsodium 1.0.22 source for the in-memory layout.
+
+Derivation (`tools/c25519_constants.py`): d = -121665/121666 mod 2^255-19 equals the RFC 8032
+Table 1 decimal; sqrt(-1) = 2^((p-1)/4) squares to p-1; each libsodium limb array (fe_25_5 and
+fe_51, d / 2d / sqrt(-1)) encodes exactly the RFC value: 6/6 True. The pattern is the array's
+bytes. `test_c25519_db` re-derives and compares with db/m1_db.tsv; a one-character change to a
+constant makes it fail (checked).
+
+Before adding anything, every candidate was searched in raw bytes:
+```
+corpus (24 programs): fe_25_5 d, 2d, sqrt(-1) each exactly once in all 12 libsodium programs
+                      (sodium_kx and sodium_sign, /Od /O1 /O2); 0 in the 18 others
+System32 (4,252 .dll/.exe, 2,465 MB): fe_25_5 hits only in cryptoss.dll ("Crypto Open Source",
+                      contains the strings X25519 / ED25519) and libcrypto.dll (LibreSSL): both
+                      true Curve25519 implementations. fe_51, little- and big-endian 32-byte
+                      encodings: 0 hits anywhere
+```
+Labeling: the X25519-only driver (sodium_kx) links ge25519_scalarmult_base (linker MAP), i.e.
+libsodium computes X25519 public keys with edwards25519 arithmetic. So the constants cannot tell
+X25519 from Ed25519, and naming either would overclaim. New label CURVE25519_UNSPECIFIED
+(appended as value 9 so existing DB numbers stay; report schema enum extended), IMPLEMENTATION,
+always UNRESOLVED; the CBOM gives it no NIST level. Evidence text for raw byte patterns now reads
+"BYTES ..." (it said "DER ..." for every non-string pattern, which was wrong for these).
+
+Caveat, stated: the corpus split marks libsodium as "tuning", so 6/6 there is the data the rule
+was built from, not an independent test. The independent confirmations are the two System32
+DLLs. The wolfSSL programs (held-out split) do not use Curve25519, so they say nothing either way.
+
+Result with the real scanner (Debug, sandboxed worker):
+```
+libsodium 6/6 CURVE25519_UNSPECIFIED UNRESOLVED IMPLEMENTATION (3 evidence each; was 0/6)
+mbedTLS 0/6, wolfSSL 0/6, negatives 0/6 (no new findings); cryptoss.dll and libcrypto.dll: found
+26/26 reports and 26/26 CBOMs valid
+test_analyze curve25519_constant: passes; fails when the label is reverted to "DER" (checked)
+msvc-debug ctest 24/24
+```
+
+Full CI (`CMAKE_BUILD_PARALLEL_LEVEL=2 scripts\ci.cmd`), exit 0: msvc-debug 24/24, msvc-release
+23/23, msvc-asan 24/24; 30 s fuzz smoke 0 crashes in all five (fuzz_pe 3,171 runs, fuzz_db 880,377,
+fuzz_worker_proto 643,283, fuzz_der 557,084, fuzz_cbom 207,499).

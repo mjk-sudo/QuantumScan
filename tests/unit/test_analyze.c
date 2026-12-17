@@ -38,6 +38,10 @@ static uint8_t g_priv[QS_P384_PRIV_BLOB], g_pub[QS_P384_PUB_BLOB];
 static qs_trusted_key g_key;
 static qs_sigdb g_db, g_db_hdr; /* g_db_hdr: one BYTES pattern = sec_basic.bin's first cert header */
 static const qs_sigdb *g_run_db = &g_db;
+/* edwards25519 d as libsodium fe_25_5 limbs (db/m1_db.tsv id 400, tools/c25519_constants.py) */
+static const uint8_t P_C25D[40] = {0xB6, 0x78, 0x59, 0xFF, 0x85, 0x72, 0xD3, 0x00, 0xBD, 0x6E, 0x15, 0xFF, 0x0F, 0x0A,
+                                   0x6A, 0x00, 0x29, 0xC0, 0x01, 0x00, 0x98, 0xE8, 0x79, 0xFF, 0xBC, 0x3C, 0xA0, 0xFF,
+                                   0x99, 0x71, 0xCE, 0xFF, 0x00, 0xB7, 0xE2, 0xFE, 0xB4, 0x0D, 0x48, 0xFF};
 static int g_ready;
 
 static const uint8_t P_RSA[] = {'R', 'S', 'A'};
@@ -57,6 +61,7 @@ static int setup(void) {
     qs_dbb_pattern(&b, 20, QS_PK_UTF16LE, QS_STR_MODERATE, QS_ALG_ECDH, QS_PATF_WHOLE_STRING, P_ECDH, 8, "src-b", 5);
     qs_dbb_pattern(&b, 30, QS_PK_OID_DER, QS_STR_STRONG, QS_ALG_RSA, 0, P_OID, sizeof P_OID, "src-c", 5);
     qs_dbb_pattern(&b, 50, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_RSA, 0, P_OID + 2, sizeof P_OID - 2, "src-e", 5);
+    qs_dbb_pattern(&b, 60, QS_PK_BYTES, QS_STR_MODERATE, QS_ALG_CURVE25519_UNSPECIFIED, 0, P_C25D, sizeof P_C25D, "src-f", 5);
     int ok = qs_dbb_seal(&b) == QS_RC_OK;
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
@@ -616,6 +621,38 @@ static void oid_value(void) {
     free(p);
 }
 
+/* SPEC D18: a Curve25519 field constant gives an UNRESOLVED IMPLEMENTATION finding under the neutral
+ * label (never X25519 or ED25519, never SUPPORTED even at MODERATE), with BYTES evidence text. */
+static void curve25519_constant(void) {
+    QS_REQUIRE(setup());
+    size_t n;
+    uint8_t *p = read_corpus("pk_plain.bin", &n);
+    QS_REQUIRE(p);
+    memcpy(p + n, P_C25D, sizeof P_C25D);
+    qs_analysis a;
+    char *js = NULL;
+    size_t jl;
+    QS_REQUIRE(run(p, n + sizeof P_C25D, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+    const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_CURVE25519_UNSPECIFIED, QS_AC_IMPLEMENTATION);
+    QS_REQUIRE(h);
+    QS_CHECK_EQ_U64(h->n_ev, 1);
+    QS_CHECK_EQ_U64(h->outcome, QS_OUT_UNRESOLVED);
+    QS_CHECK_EQ_U64(h->strength, QS_STR_MODERATE);
+    QS_CHECK(find_hyp(&a.m, QS_ALG_X25519, QS_AC_IMPLEMENTATION) == NULL);
+    QS_CHECK(find_hyp(&a.m, QS_ALG_ED25519, QS_AC_IMPLEMENTATION) == NULL);
+    QS_CHECK(strstr(js, "\"CURVE25519_UNSPECIFIED\"") != NULL);
+    QS_CHECK(strstr(js, "BYTES B6 78 59 FF") != NULL);
+    QS_CHECK(strstr(js, "DER B6 78") == NULL);
+    QS_CHECK_EQ_U64(qs_report_exit_class(&a.m, a.result), 0);
+    qs_report_view v;
+    const char *why = NULL;
+    QS_CHECK(qs_report_check(js, jl, &v, &why) == 0);
+    if (!why) qs_report_view_free(&v);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+}
+
 static void check_rejects(void) {
     QS_REQUIRE(setup());
     size_t n;
@@ -653,4 +690,4 @@ static void check_rejects(void) {
 
 QS_TEST_MAIN(QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
-             QS_T(match_budget), QS_T(failed_input), QS_T(oid_value))
+             QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant))

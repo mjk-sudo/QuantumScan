@@ -164,6 +164,9 @@ add_test(NAME test_cbom_schema
   COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/validate_cbom.py"
           "${CMAKE_SOURCE_DIR}/schemas/cyclonedx-1.6.2" "${CMAKE_BINARY_DIR}/test_out_cbom/cbom")
 set_tests_properties(test_cbom_schema PROPERTIES FIXTURES_REQUIRED qs_cboms)
+# The DB's Curve25519 constants must equal what RFC 8032 + the libsodium layouts give (SPEC D18).
+add_test(NAME test_c25519_db
+  COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/c25519_constants.py" --check "${CMAKE_SOURCE_DIR}/db/m1_db.tsv")
 
 # Developer tool: what the PE parser saw (cross-checked against dumpbin by tools/xcheck_dumpbin.py).
 # T9: signature DB tool (keygen / build / sign / verify / inspect / pubkey-header).
