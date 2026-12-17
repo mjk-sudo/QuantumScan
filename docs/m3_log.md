@@ -199,6 +199,9 @@ rule, the reachability rule, chained-`.pdata` resolution, the gap after a fragme
 "new targets" gate, the once-per-round rule, the rounds, the counters). The first test caught 6 of 13, and 4 more did not
 compile; the cases above were added for the 3 that survived, and the final test catches 15 of 15.
 
+**30-minute `fuzz_pe` on the switch-table build (commit 3bc9259):** 224,515 inputs in 1,801 s
+(124/s), 0 crashes, 0 timeouts, no slow inputs, peak 407 MB.
+
 **Full CI after switch tables:** exit 0. Debug 27/27, Release 25/25, ASan 27/27; 30 s of each of
 the 6 fuzzers, 0 crashes (`fuzz_pe` 5,284 inputs, `fuzz_x86` 53,306).
 
