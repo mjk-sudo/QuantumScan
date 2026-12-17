@@ -36,6 +36,11 @@ extern "C" {
  * On any error *out is zeroed except win32_error. */
 qs_rc qs_input_load_file(const wchar_t *path, uint64_t max_size, qs_input *out);
 
+/* Same contract for a file the caller already opened (a Win32 HANDLE, passed as void *): the
+ * sandboxed worker receives its input this way from the controller (SPEC §3.1, broker). The
+ * handle must be a disk file positioned at offset 0; it is not closed here. */
+qs_rc qs_input_load_handle(void *handle, uint64_t max_size, qs_input *out);
+
 /* Same contract for bytes already in memory (tests, fuzzing): the bytes are copied. */
 qs_rc qs_input_from_memory(const uint8_t *data, uint64_t len, uint64_t max_size, qs_input *out);
 

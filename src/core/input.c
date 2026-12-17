@@ -131,6 +131,16 @@ qs_rc qs_input_load_file(const wchar_t *path, uint64_t max_size, qs_input *out) 
         return rc;
     }
 
+    qs_rc rc = qs_input_load_handle(h, max_size, out);
+    CloseHandle(h);
+    return rc;
+}
+
+qs_rc qs_input_load_handle(void *handle, uint64_t max_size, qs_input *out) {
+    if (out == NULL) return QS_RC_BAD_ARG;
+    zero_out(out, 0);
+    HANDLE h = (HANDLE)handle;
+    if (h == NULL || h == INVALID_HANDLE_VALUE) return QS_RC_BAD_ARG;
     qs_rc rc;
     FILE_STANDARD_INFO si;
     if (GetFileType(h) != FILE_TYPE_DISK) {
@@ -148,7 +158,6 @@ qs_rc qs_input_load_file(const wchar_t *path, uint64_t max_size, qs_input *out) 
     } else {
         rc = qs__input_read_handle(h, (uint64_t)si.EndOfFile.QuadPart, max_size, out);
     }
-    CloseHandle(h);
     return rc;
 }
 

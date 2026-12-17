@@ -71,8 +71,8 @@ complete with C only**; MASM is an accelerator.
   (memory, CPU-time and wall-clock limits, kill-on-close, no child processes).
   The worker is created with an explicit inheritable-handle list
   (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) containing only its I/O pipes.
-- **Input acquisition (worker):** open with `FILE_SHARE_READ` only (deny write
-  and delete), reject files larger than the max input size, then read the whole
+- **Input acquisition:** the controller opens the file with `FILE_SHARE_READ` only (deny write
+  and delete) and hands the worker that read-only handle (D19); the worker opens no path. The worker rejects files larger than the max input size, then reads the whole
   file into a private, read-only-after-load buffer. The file is not memory-mapped,
   so a shrinking file or dropped network drive cannot raise an in-page error
   mid-scan. A short read or I/O error ⇒ `ANALYSIS_FAILED(IO_ERROR)`.
@@ -354,3 +354,4 @@ M4+ (P3) — not started.
 | D16 | Bare OID values (`QS_PK_OID_VALUE`, DB kind `oidval`): OID content bytes without the 06/length header, as C libraries store them. Derived by qsdb-tool from the same verified dotted OIDs. WEAK only; >= 5 bytes; last byte bit 7 clear; a value right after its own 06/len header is counted once (as OID_DER). Forms only UNRESOLVED IMPLEMENTATION hypotheses: an OID table shows the identifier is present, not that the algorithm is used | 2026-12-17 |
 | D17 | CBOM output: CycloneDX 1.6 (schema tag 1.6.2, vendored with its Apache-2.0 license) via `quantumscan --cbom-dir`. Derived only from the report: one cryptographic-asset per finding of any outcome, outcome kept as a property and stated in the description; `nistQuantumSecurityLevel` 0 only for families NIST IR 8547 (final, Oct 2026) Tables 2/4 name; compositions aggregate "unknown"; no confidence values. Owner's 2026-12-17 instruction ("dont ask for any single permission") taken as approval to download the needed primary sources | 2026-12-17 |
 | D18 | Curve25519 field constants (DB ids 400-405, `hex`): the in-memory limb arrays of edwards25519 d, 2d and sqrt(-1), values from RFC 8032, layouts from libsodium (fe_25_5, fe_51); generated and audited by `tools/c25519_constants.py` (ctest). New algorithm label `CURVE25519_UNSPECIFIED` (appended, value 9) because the constants show Curve25519 arithmetic, not whether it serves X25519 or Ed25519. MODERATE, IMPLEMENTATION, always UNRESOLVED; the CBOM asserts no NIST level for it. Report schema enum extended (additive) | 2026-12-17 |
+| D19 | Input broker: the controller opens the input (GENERIC_READ, FILE_SHARE_READ only) and the worker inherits only that read-only handle (`--input-handle`); the worker opens no path. If the controller cannot open it, the worker gets the path and reports the reason (NOT_FOUND, NOT_A_FILE...). Reason: the low-integrity worker was refused files directly in %TEMP% (ACCESS_DENIED), so a readable file was reported FAILED. | 2026-12-17 |

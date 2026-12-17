@@ -65,6 +65,27 @@ def main():
         with open(found, "wb") as f:
             f.write(data + b"\0\0" + "ECDH".encode("utf-16-le") + b"\0\0")
 
+        # --- files the low-integrity worker may not open by path: the controller opens the file
+        # and hands the worker a read-only handle (broker). On this machine a file directly in
+        # %TEMP% failed with ACCESS_DENIED before that change; the check must hold everywhere. ---
+        root_copy = os.path.join(tempfile.gettempdir(), f"qs_cli_root_{os.getpid()}.bin")
+        with open(root_copy, "wb") as f:
+            f.write(data)
+        try:
+            rc, out, _ = run(["--db", DB, "--jsonl", root_copy], state)
+            reps = jsonl_reports(out)
+            res = reps[0]["canonical"]["result"] if len(reps) == 1 else None
+            check("file directly in %TEMP% is analysed (handle broker)", rc == 0 and res == "COMPLETE",
+                  f"rc={rc} result={res}")
+        finally:
+            os.remove(root_copy)
+        for name, path, reason in [("missing file reason", os.path.join(work, "nope.bin"), "NOT_FOUND"),
+                                   ("directory reason", state, "NOT_A_FILE")]:
+            rc, out, _ = run(["--db", DB, "--jsonl", path], state)
+            reps = jsonl_reports(out)
+            got = reps[0]["canonical"].get("result_reason") if len(reps) == 1 else None
+            check(name, rc == 3 and got == reason, f"rc={rc} reason={got}")
+
         # --- exit-code matrix (single files and the max over several) ---
         for name, files, want in [
             ("complete, nothing found", [plain], 0),

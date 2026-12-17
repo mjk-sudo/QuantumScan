@@ -1,6 +1,7 @@
 /* qs-worker.exe: analyses ONE file inside the controller's sandbox (SPEC §3.1).
  *
- *   qs-worker.exe --input PATH --now UNIX --impl masm|c     (DB arrives on stdin)
+ *   qs-worker.exe --input-handle HEX --now UNIX --impl masm|c   (DB arrives on stdin)
+ *   qs-worker.exe --input PATH ...   only when the controller could not open the file
  *
  * Reads the DB frame from stdin, verifies it again with the embedded trusted key, loads the
  * input into a private buffer (never mapped as an image, never executed), runs the analysis
@@ -131,12 +132,13 @@ static int fault(const wchar_t *f, const char *good_json, size_t good_len) {
 #endif
 
 int wmain(int argc, wchar_t **argv) {
-    const wchar_t *input = NULL, *now_s = NULL, *impl_s = L"masm";
+    const wchar_t *input = NULL, *input_handle = NULL, *now_s = NULL, *impl_s = L"masm";
 #ifdef QS_WORKER_FAULTS
     const wchar_t *fault_s = NULL;
 #endif
     for (int i = 1; i + 1 < argc; i += 2) {
         if (wcscmp(argv[i], L"--input") == 0) input = argv[i + 1];
+        else if (wcscmp(argv[i], L"--input-handle") == 0) input_handle = argv[i + 1];
         else if (wcscmp(argv[i], L"--now") == 0) now_s = argv[i + 1];
         else if (wcscmp(argv[i], L"--impl") == 0) impl_s = argv[i + 1];
 #ifdef QS_WORKER_FAULTS
@@ -144,7 +146,7 @@ int wmain(int argc, wchar_t **argv) {
 #endif
         else return QS_WORKER_EXIT_USAGE;
     }
-    if (input == NULL || now_s == NULL) return QS_WORKER_EXIT_USAGE;
+    if ((input == NULL) == (input_handle == NULL) || now_s == NULL) return QS_WORKER_EXIT_USAGE;
     uint64_t now = _wcstoui64(now_s, NULL, 10);
     qs_impl_request req = wcscmp(impl_s, L"c") == 0 ? QS_IMPL_SCALAR_C : QS_IMPL_SCALAR_ASM;
     const qs_scan_impl *impl = NULL;
@@ -167,9 +169,18 @@ int wmain(int argc, wchar_t **argv) {
     free(dbb);
     if (dbrc != QS_DB_OK) return QS_WORKER_EXIT_DB;
 
-    /* input: private buffer, share-read only (qs_input_load_file) */
+    /* input: private buffer. Normally the controller opened the file (share-read only) and
+     * passed the handle (SPEC §3.1 broker): this process opens no path itself. --input PATH is
+     * the fallback when the controller could not open the file, so the reason is reported. */
     qs_input inp;
-    qs_rc lrc = qs_input_load_file(input, 0, &inp);
+    qs_rc lrc;
+    if (input_handle) {
+        wchar_t *end = NULL;
+        unsigned long long hv = _wcstoui64(input_handle, &end, 16);
+        lrc = (end && *end == 0 && hv != 0) ? qs_input_load_handle((void *)(uintptr_t)hv, 0, &inp) : QS_RC_BAD_ARG;
+    } else {
+        lrc = qs_input_load_file(input, 0, &inp);
+    }
     qs_analysis *a = (qs_analysis *)calloc(1, sizeof *a);
     if (a == NULL) return QS_WORKER_EXIT_NOMEM;
     qs_rc rc = qs_analyze(lrc == QS_RC_OK ? &inp : NULL, lrc == QS_RC_OK ? NULL : load_reason(lrc), &db, impl, a);

@@ -190,6 +190,38 @@ static void size_change_during_read_is_io_error(void) {
     QS_CHECK_EQ_U64(qs__input_read_handle(INVALID_HANDLE_VALUE, 1, 0, &in), QS_RC_BAD_ARG);
 }
 
+/* The worker's path: the controller opens the file and hands over the handle. */
+static void load_handle_reads_and_leaves_handle_open(void) {
+    wchar_t p[MAX_PATH];
+    make_path(p, MAX_PATH, L"handle.bin");
+    QS_REQUIRE(write_file(p, "abcdef", 6) == 0);
+    HANDLE h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    QS_REQUIRE(h != INVALID_HANDLE_VALUE);
+    qs_input in;
+    QS_REQUIRE(qs_input_load_handle(h, 0, &in) == QS_RC_OK);
+    QS_CHECK_EQ_U64(in.len, 6);
+    QS_CHECK_MEM_EQ(in.data, "abcdef", 6);
+    qs_input_free(&in);
+    DWORD flags = 0;
+    QS_CHECK(GetHandleInformation(h, &flags)); /* not closed by the loader */
+    CloseHandle(h);
+
+    h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    QS_REQUIRE(h != INVALID_HANDLE_VALUE);
+    QS_CHECK_EQ_U64(qs_input_load_handle(h, 5, &in), QS_RC_TOO_LARGE); /* max_size still applies */
+    QS_CHECK(in.data == NULL && in.len == 0);
+    CloseHandle(h);
+    DeleteFileW(p);
+
+    HANDLE r = NULL, w = NULL;
+    QS_REQUIRE(CreatePipe(&r, &w, NULL, 0));
+    QS_CHECK_EQ_U64(qs_input_load_handle(r, 0, &in), QS_RC_NOT_FILE); /* pipes are not files */
+    CloseHandle(r);
+    CloseHandle(w);
+    QS_CHECK_EQ_U64(qs_input_load_handle(NULL, 0, &in), QS_RC_BAD_ARG);
+    QS_CHECK_EQ_U64(qs_input_load_handle(INVALID_HANDLE_VALUE, 0, &in), QS_RC_BAD_ARG);
+}
+
 static void from_memory_copies_and_validates(void) {
     uint8_t src[4] = {1, 2, 3, 4};
     qs_input in;
@@ -216,4 +248,5 @@ QS_TEST_MAIN(
     QS_T(max_size_is_enforced_and_only_lowered),
     QS_T(sparse_file_over_2gib_is_too_large),
     QS_T(size_change_during_read_is_io_error),
+    QS_T(load_handle_reads_and_leaves_handle_open),
     QS_T(from_memory_copies_and_validates))

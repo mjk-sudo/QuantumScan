@@ -15,7 +15,8 @@
  * The controller never parses an input file. Each file is analysed by qs-worker.exe in a Job
  * Object (memory, CPU time, one active process, kill-on-close, no error UI) under a
  * restricted, low-integrity token, with an explicit inheritable-handle list containing only
- * its pipes. Worker output is parsed as hostile input (report_check.h).
+ * its pipes and the input file, which the controller opens read-only and hands over (broker).
+ * Worker output is parsed as hostile input (report_check.h).
  *
  * Exit codes (SPEC §3.2): 0 complete, no SUPPORTED finding; 1 complete with a SUPPORTED
  * finding; 2 partial; 3 failed / unsupported; 64 usage; 65 DB refused. Precedence 64+ > 3 > 2 > 1 > 0.
@@ -204,6 +205,7 @@ static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *inpu
     memset(w, 0, sizeof *w);
     SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
     HANDLE in_r = NULL, in_w = NULL, out_r = NULL, out_w = NULL, nul = INVALID_HANDLE_VALUE, job = NULL, tok = NULL;
+    HANDLE fh = INVALID_HANDLE_VALUE; /* the input, opened here and handed to the worker */
     LPPROC_THREAD_ATTRIBUTE_LIST al = NULL;
     PROCESS_INFORMATION pi = {0};
     HANDLE th = NULL;
@@ -213,6 +215,16 @@ static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *inpu
     SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
     nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
     if (nul == INVALID_HANDLE_VALUE) goto fail;
+    /* Broker (SPEC §3.1): open the input here, read-only and share-read only (no other writer
+     * or deleter while it is held), and pass ONLY this handle to the worker, which opens no path
+     * itself. If it cannot be opened (missing, directory, device...), the worker gets the path
+     * instead and reports the reason, so failure reasons stay in one place. */
+    fh = CreateFileW(input, GENERIC_READ, FILE_SHARE_READ, &sa, OPEN_EXISTING,
+                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (fh != INVALID_HANDLE_VALUE && GetFileType(fh) != FILE_TYPE_DISK) {
+        CloseHandle(fh);
+        fh = INVALID_HANDLE_VALUE;
+    }
 
     job = CreateJobObjectW(NULL, NULL);
     if (job == NULL) goto fail;
@@ -237,8 +249,10 @@ static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *inpu
     InitializeProcThreadAttributeList(NULL, 1, 0, &asz);
     al = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, asz);
     if (al == NULL || !InitializeProcThreadAttributeList(al, 1, 0, &asz)) goto fail;
-    HANDLE inherit[3] = {in_r, out_w, nul};
-    if (!UpdateProcThreadAttribute(al, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof inherit, NULL, NULL))
+    HANDLE inherit[4] = {in_r, out_w, nul, fh};
+    size_t n_inherit = fh != INVALID_HANDLE_VALUE ? 4 : 3;
+    if (!UpdateProcThreadAttribute(al, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, n_inherit * sizeof(HANDLE), NULL,
+                                   NULL))
         goto fail;
     STARTUPINFOEXW si;
     memset(&si, 0, sizeof si);
@@ -254,8 +268,15 @@ static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *inpu
     wchar_t nows[32];
     swprintf(nows, 32, L"%llu", (unsigned long long)now);
     append_arg(cmd, _countof(cmd), worker);
-    append_arg(cmd, _countof(cmd), L"--input");
-    append_arg(cmd, _countof(cmd), input);
+    if (fh != INVALID_HANDLE_VALUE) {
+        wchar_t hs[32]; /* inherited handles keep their value in the child */
+        swprintf(hs, 32, L"%llX", (unsigned long long)(uintptr_t)fh);
+        append_arg(cmd, _countof(cmd), L"--input-handle");
+        append_arg(cmd, _countof(cmd), hs);
+    } else {
+        append_arg(cmd, _countof(cmd), L"--input");
+        append_arg(cmd, _countof(cmd), input);
+    }
     append_arg(cmd, _countof(cmd), L"--now");
     append_arg(cmd, _countof(cmd), nows);
     append_arg(cmd, _countof(cmd), L"--impl");
@@ -280,6 +301,7 @@ static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *inpu
     CloseHandle(in_r), in_r = NULL;
     CloseHandle(out_w), out_w = NULL;
     CloseHandle(nul), nul = INVALID_HANDLE_VALUE;
+    if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh), fh = INVALID_HANDLE_VALUE; /* the worker holds its copy */
     w->out.h = out_r;
     th = CreateThread(NULL, 0, reader_main, &w->out, 0, NULL);
     ResumeThread(pi.hThread);
@@ -311,6 +333,7 @@ fail:
     if (tok) CloseHandle(tok);
     if (job) CloseHandle(job); /* kill-on-close */
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh);
     if (in_r) CloseHandle(in_r);
     if (in_w) CloseHandle(in_w);
     if (out_w) CloseHandle(out_w);
@@ -484,7 +507,10 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
         }
         qs_json_free(&j);
         cls = v.exit_class;
-        print_human(&v, NULL);
+        char rr[64] = "";
+        uint32_t rn = qs_jv_get(&v.doc, v.canonical, "result_reason");
+        if (rn && v.doc.v[rn].type == QS_JV_STR) qs_jv_str_copy(&v.doc, rn, rr, sizeof rr);
+        print_human(&v, rr[0] ? rr : NULL);
         qs_report_view_free(&v);
     }
     free(w.out.buf);

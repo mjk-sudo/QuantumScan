@@ -221,3 +221,37 @@ msvc-debug ctest 24/24
 Full CI (`CMAKE_BUILD_PARALLEL_LEVEL=2 scripts\ci.cmd`), exit 0: msvc-debug 24/24, msvc-release
 23/23, msvc-asan 24/24; 30 s fuzz smoke 0 crashes in all five (fuzz_pe 3,171 runs, fuzz_db 880,377,
 fuzz_worker_proto 643,283, fuzz_der 557,084, fuzz_cbom 207,499).
+
+
+## 2026-12-17: input broker (SPEC D19), demo script, viva notes
+
+**Bug found while building the demo.** A valid DLL copied directly into `%TEMP%` was reported
+`FAILED / ACCESS_DENIED` (exit 3). The same file in a subfolder of `%TEMP%`, on the Desktop, in
+Documents, Downloads or on E: scanned COMPLETE. The low-integrity worker opened the file by path
+and was refused for files in the `%TEMP%` root on this machine (that folder has a protected,
+non-standard ACL); the exact rule was not pinned down. Also, non-PE files tried from there showed
+`IO_ERROR`, which hid that the parser itself answers `UNSUPPORTED / NOT_PE`.
+
+**Fix.** The controller now opens the input itself (read-only, share-read only) and passes only
+that handle to the worker (`--input-handle`, inherited through the explicit handle list). The
+worker no longer opens any path. If the controller cannot open the file, the worker still gets
+the path, so NOT_FOUND / NOT_A_FILE / ACCESS_DENIED come from one place as before. New
+`qs_input_load_handle()`; `qs_input_load_file()` now opens and calls it. The console line now
+prints the report's own reason (`UNSUPPORTED / NOT_PE`).
+
+**Tests.**
+- `test_input`: new `load_handle_reads_and_leaves_handle_open` (contents, handle left open,
+  max size, pipe -> NOT_FILE, NULL/INVALID -> BAD_ARG). 9/9.
+- `test_cli`: a file directly in `%TEMP%` must scan COMPLETE; a missing file must give
+  NOT_FOUND and a directory NOT_A_FILE. With the old path-only behaviour rebuilt, the `%TEMP%`
+  check fails (`rc=3 result=FAILED`); with the fix it passes. Caveat: this check only catches the
+  old bug on machines whose `%TEMP%` behaves like this one.
+- Corpus: 24/24 still match their manifests.
+
+**Demo and notes.** `scripts/demo.ps1` (7 live steps, `-Pause` to step through) and
+`docs/VIVA_NOTES.md` (the four MASM routines, ABI, tests, likely questions). Every step of the
+demo was run; output matches the notes.
+
+Full CI (`CMAKE_BUILD_PARALLEL_LEVEL=2 scripts\ci.cmd`), exit 0: msvc-debug 24/24, msvc-release
+23/23, msvc-asan 24/24; 30 s fuzz smoke 0 crashes in all five (fuzz_pe 1,629 runs, fuzz_db
+486,256, fuzz_worker_proto 243,884, fuzz_der 286,605, fuzz_cbom 92,688).
