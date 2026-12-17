@@ -80,11 +80,24 @@ def main():
         finally:
             os.remove(root_copy)
         for name, path, reason in [("missing file reason", os.path.join(work, "nope.bin"), "NOT_FOUND"),
-                                   ("directory reason", state, "NOT_A_FILE")]:
+                                   ("missing file + trailing separator", os.path.join(work, "nope.bin") + "\\", "NOT_FOUND"),
+                                   ("directory reason", state, "NOT_A_FILE"),
+                                   ("directory + trailing separator", state + "\\", "NOT_A_FILE")]:
             rc, out, _ = run(["--db", DB, "--jsonl", path], state)
             reps = jsonl_reports(out)
             got = reps[0]["canonical"].get("result_reason") if len(reps) == 1 else None
             check(name, rc == 3 and got == reason, f"rc={rc} reason={got}")
+
+        # A file path typed with a trailing separator ("x.dll\\", Win32 error 267) is scanned as the
+        # file, with a note, and gives exactly the report of the plain path.
+        rc0, out0, _ = run(["--db", DB, "--jsonl", found], state)
+        for sep in ("\\", "/", "\\\\"):
+            rc1, out1, err1 = run(["--db", DB, "--jsonl", found + sep], state)
+            r0, r1 = jsonl_reports(out0), jsonl_reports(out1)
+            same = (len(r0) == 1 and len(r1) == 1 and r0[0]["canonical"]["findings"] == r1[0]["canonical"]["findings"]
+                    and r0[0]["canonical"]["result"] == r1[0]["canonical"]["result"])
+            check(f"trailing {sep!r} on a file path is removed", rc1 == rc0 == 1 and same, f"rc={rc1} vs {rc0}")
+            check(f"trailing {sep!r} removal is reported", "trailing path separator removed" in err1, err1[-200:])
 
         # --- exit-code matrix (single files and the max over several) ---
         for name, files, want in [

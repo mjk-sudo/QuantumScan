@@ -430,9 +430,25 @@ static void print_human(const qs_report_view *v, const char *reason) {
     }
 }
 
-static int process_file(const opts *o, const wchar_t *worker, const wchar_t *path, const db_ctx *dc, uint32_t index,
-                        uint32_t total) {
+/* "C:\dir\x.dll\" names no file (Win32 error 267), but the user meant x.dll: if dropping the
+ * trailing separators leaves an existing non-directory, use that path and say so. A drive root
+ * ("C:\") and real directories are left alone. Returns 1 if *out was changed. */
+static int trim_trailing_separator(const wchar_t *path, wchar_t *out, size_t cap) {
+    size_t n = wcslen(path);
+    if (n == 0 || n >= cap || (path[n - 1] != L'\\' && path[n - 1] != L'/')) return 0;
+    wcscpy_s(out, cap, path);
+    while (n > 1 && (out[n - 1] == L'\\' || out[n - 1] == L'/') && out[n - 2] != L':') out[--n] = 0;
+    if (n == wcslen(path)) return 0;
+    DWORD a = GetFileAttributesW(out);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static int process_file(const opts *o, const wchar_t *worker, const wchar_t *path_arg, const db_ctx *dc,
+                        uint32_t index, uint32_t total) {
     char started[32], finished[32], host[256] = "?", path8[3 * MAX_PATH];
+    static wchar_t trimmed[4 * MAX_PATH];
+    int was_trimmed = trim_trailing_separator(path_arg, trimmed, _countof(trimmed));
+    const wchar_t *path = was_trimmed ? trimmed : path_arg;
     utc_now(started, sizeof started);
     ULONGLONG t0 = GetTickCount64();
     to_utf8(path, path8, sizeof path8);
@@ -486,6 +502,7 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
     size_t json_len = 0;
     int cls;
     fprintf(g_human, "[%u/%u] %s\n", index, total, path8);
+    if (was_trimmed) fputs("  note: trailing path separator removed (the path names a file, not a folder)\n", g_human);
     if (fail) {
         json = failed_report(dc, fail, cr, &run, &json_len);
         cls = 3;

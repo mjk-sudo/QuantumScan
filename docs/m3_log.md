@@ -228,3 +228,21 @@ Debug build.
 
 MASM: 1,104 lines in 5 routines (was 537 in 4). Product C (excluding the generated table):
 6,219 lines. Share of product code: about 15% (was about 8%).
+
+## Input paths with a trailing separator (2026-12-17)
+
+Reported by the owner: `quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.dll\` gave
+`FAILED / IO_ERROR`. Windows refuses a file path ending in `\` with Win32 error 267
+(`ERROR_DIRECTORY`), which the input loader did not map, so it fell to the generic IO_ERROR.
+
+- The controller now drops trailing `\` or `/` from an argument when what remains is an existing
+  file, scans it, and prints `note: trailing path separator removed`. Folders and drive roots are
+  left alone.
+- Error 267 maps to NOT_FOUND (no file has that exact path).
+- A folder given with a trailing separator (`C:\dir\`, `C:\`) fails to open with
+  PATH_NOT_FOUND and was reported NOT_FOUND; it is now NOT_A_FILE, like `C:\dir`.
+- `test_cli`: 10 new checks (`x\`, `x/`, `x\\` give the same findings and exit code as `x`,
+  plus the note; missing file and folder, each with a trailing separator). Full CI: exit 0.
+
+The coverage line keeps reason IO_ERROR for every input that could not be read: the report
+schema's coverage reasons group all of them; the result line gives the exact reason.

@@ -20,6 +20,7 @@ static qs_rc map_win32(DWORD err) {
     case ERROR_PATH_NOT_FOUND:
     case ERROR_INVALID_NAME:
     case ERROR_BAD_NETPATH:
+    case ERROR_DIRECTORY: /* 267: a file used as a folder, e.g. "x.dll\" (no such path) */
         return QS_RC_NOT_FOUND;
     case ERROR_ACCESS_DENIED:
         return QS_RC_ACCESS;
@@ -122,8 +123,9 @@ qs_rc qs_input_load_file(const wchar_t *path, uint64_t max_size, qs_input *out) 
     if (h == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
         qs_rc rc = map_win32(err);
-        if (rc == QS_RC_ACCESS) {
-            /* Directories fail to open with ACCESS_DENIED: report them as not-a-file. */
+        if (rc == QS_RC_ACCESS || rc == QS_RC_NOT_FOUND) {
+            /* A directory fails to open with ACCESS_DENIED ("C:\dir") or PATH_NOT_FOUND
+             * ("C:\dir\", "C:\"): report it as not-a-file, not as missing. */
             DWORD attr = GetFileAttributesW(path);
             if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) rc = QS_RC_NOT_FILE;
         }
