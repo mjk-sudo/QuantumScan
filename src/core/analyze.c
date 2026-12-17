@@ -324,14 +324,15 @@ qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_s
         rc = qs_code_analyze(f, &a->pe, &t, &pd, use_asm, NULL, &code);
         if (rc == QS_RC_OK) {
             have_code = 1;
-            char text[256];
+            char text[320];
             snprintf(text, sizeof text,
-                     "%llu instructions (%llu from entry roots), %llu of %llu code bytes; roots: %u entry, %u pdata; "
-                     "%u paths stopped at undecodable bytes; %u indirect jumps/calls not resolved; "
-                     "%u DIR64 relocations",
+                     "%llu instructions (%llu from entry roots), %llu of %llu code bytes; roots: %u entry, %u pdata, "
+                     "%u switch-table targets (%u tables); %u paths stopped at undecodable bytes; %u indirect "
+                     "jumps/calls (targets not resolved except switch tables); %u DIR64 relocations",
                      (unsigned long long)code.insns, (unsigned long long)code.insns_reachable,
                      (unsigned long long)code.decoded_bytes, (unsigned long long)code.code_bytes, code.roots_entry,
-                     code.roots_pdata, code.stop_invalid, code.indirect, code.relocs_dir64);
+                     code.roots_pdata, code.jump_targets, code.jump_tables, code.stop_invalid, code.indirect,
+                     code.relocs_dir64);
             int partial = code.budget_hit || code.reloc_status == QS_TBL_MALFORMED || code.reloc_status == QS_TBL_PARTIAL;
             rc = qs_model_add_coverage(m, QS_STAGE_INSTRUCTIONS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                        code.budget_hit || code.reloc_status == QS_TBL_PARTIAL ? QS_CR_BUDGET_EXHAUSTED

@@ -13,6 +13,7 @@
 #include "qs/pe_packing.h"
 #include "qs/strings.h"
 #include "qs/der.h"
+#include "qs/code.h"
 
 #include <stdlib.h>
 
@@ -153,6 +154,41 @@ static int dump_der(const qs_input *in, uint64_t off) {
     return 0;
 }
 
+/* --code: M3 code analysis summary, then one line per switch table and per reference. */
+static int dump_code(const qs_input *in, const qs_pe *pe) {
+    if (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) {
+        printf("code=not-analyzed (outcome %s)\n", qs_pe_outcome_name(pe->outcome));
+        return 0;
+    }
+    qs_pe_tables t;
+    qs_pe_pdata pd;
+    if (qs_pe_tables_parse(qs_input_buf(in), pe, NULL, &t) != QS_RC_OK) return 2;
+    if (qs_pe_pdata_parse(qs_input_buf(in), pe, NULL, &pd) != QS_RC_OK) {
+        qs_pe_tables_free(&t);
+        return 2;
+    }
+    qs_code_result r;
+    qs_rc rc = qs_code_analyze(qs_input_buf(in), pe, &t, &pd, 1, NULL, &r);
+    if (rc == QS_RC_OK) {
+        printf("insns=%llu reachable=%llu decoded_bytes=%llu code_bytes=%llu roots_entry=%u roots_pdata=%u "
+               "jump_tables=%u jump_targets=%u stop_invalid=%u indirect=%u relocs_dir64=%u reloc_status=%d "
+               "budget_hit=%d refs=%u\n",
+               (unsigned long long)r.insns, (unsigned long long)r.insns_reachable, (unsigned long long)r.decoded_bytes,
+               (unsigned long long)r.code_bytes, r.roots_entry, r.roots_pdata, r.jump_tables, r.jump_targets,
+               r.stop_invalid, r.indirect, r.relocs_dir64, r.reloc_status, r.budget_hit, r.n_refs);
+        for (uint32_t i = 0; i < r.jump_tables; i++) printf("table %X\n", r.table_rva[i]);
+        for (uint32_t i = 0; i < r.n_refs; i++)
+            printf("ref %X <- %X %s%s\n", r.refs[i].target_rva, r.refs[i].from_rva,
+                   r.refs[i].kind == QS_CREF_CODE_RIP ? "rip" : "ptr", r.refs[i].reachable ? " reachable" : "");
+        qs_code_free(&r);
+    } else {
+        fprintf(stderr, "qs-pedump: code analysis error: %s\n", qs_rc_name(rc));
+    }
+    qs_pe_pdata_free(&pd);
+    qs_pe_tables_free(&t);
+    return rc == QS_RC_OK ? 0 : 2;
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc == 4 && wcscmp(argv[1], L"--der") == 0) {
         wchar_t *e = NULL;
@@ -171,16 +207,17 @@ int wmain(int argc, wchar_t **argv) {
         qs_input_free(&in);
         return r;
     }
-    int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings, 5 packing */
+    int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings, 5 packing, 6 code */
     if (argc == 3) {
         if (wcscmp(argv[1], L"--tables") == 0) mode = 1;
         else if (wcscmp(argv[1], L"--pdata") == 0) mode = 2;
         else if (wcscmp(argv[1], L"--security") == 0) mode = 3;
         else if (wcscmp(argv[1], L"--strings") == 0) mode = 4;
         else if (wcscmp(argv[1], L"--packing") == 0) mode = 5;
+        else if (wcscmp(argv[1], L"--code") == 0) mode = 6;
     }
     if (argc != 2 && mode == 0) {
-        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing] FILE\n"
+        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing|--code] FILE\n"
               "       qs-pedump --der HEXOFFSET FILE\n", stderr);
         return 64;
     }
@@ -204,7 +241,8 @@ int wmain(int argc, wchar_t **argv) {
         return 2;
     }
     if (mode >= 1) {
-        int r = tables ? dump_tables(&in, &pe) : mode == 2 ? dump_pdata(&in, &pe) : mode == 3 ? dump_security(&in, &pe) : dump_packing(&in, &pe);
+        int r = tables ? dump_tables(&in, &pe) : mode == 2 ? dump_pdata(&in, &pe) : mode == 3 ? dump_security(&in, &pe)
+              : mode == 6 ? dump_code(&in, &pe) : dump_packing(&in, &pe);
         qs_input_free(&in);
         return r;
     }

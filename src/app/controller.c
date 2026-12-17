@@ -647,7 +647,8 @@ int wmain(int argc, wchar_t **argv) {
         "analysis complete, no SUPPORTED finding in scope (this is NOT a statement that no crypto exists)",
         "analysis complete, at least one SUPPORTED finding", "partial analysis for at least one input",
         "analysis failed or input unsupported for at least one input"};
-    fprintf(g_human, "exit %d: %s\nnot performed in this version: indirect call/jump resolution, data-flow analysis, "
+    fprintf(g_human, "exit %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
+                     "data-flow analysis, "
                      "DER key walk, .NET IL, runtime observation, non-ASCII strings, signature validity\n"
                      "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n",
             worst, meaning[worst]);

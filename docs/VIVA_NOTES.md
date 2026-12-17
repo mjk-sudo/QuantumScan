@@ -218,7 +218,12 @@ thing that can differ between them is the walking logic, which is what the tests
   Zydis rejects, e.g. LOCK on a non-lockable instruction) is documented in `docs/m3_log.md`.
 - *Why is reachability "potentially"?* Static analysis follows direct jumps and calls only; it
   cannot know which branch runs. It never claims "proven unreachable".
-- *What is not done?* Resolving indirect calls (jump tables, virtual calls), naming X25519 vs
+- *How do you handle `switch` statements?* MSVC compiles a large `switch` into `jmp reg` plus a
+  table of 32-bit RVAs after the function. The scanner finds those tables (runs of at least 3
+  values that all point back into the same function and never into the middle of a decoded
+  instruction) and decodes their targets. Checked against the linker's MAP files: 289 of 289
+  detected tables are real; 284 of 357 real tables are found.
+- *What is not done?* Resolving other indirect calls (virtual calls, function pointers), naming X25519 vs
   Ed25519 from code, packed samples, a production signing key for Release builds.
 
 ## 8. Running the demo

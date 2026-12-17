@@ -40,6 +40,8 @@ typedef struct ctx {
     uint32_t nxs;
     uint32_t *work;
     uint32_t n_work, cap_work;
+    uint32_t *ind;              /* RVAs of indirect JMPs decoded from entry roots (sorted later) */
+    uint32_t n_ind, cap_ind;
     qs_code_result *out;
     const qs_code_limits *lim;
     uint32_t (*decode)(qs_x86_job *);
@@ -124,7 +126,20 @@ static void descend(ctx *c, int reachable) {
             case QS_X86_K_CALL:
                 if (tgt >= 0 && tgt <= 0xFFFFFFFFll) push_work(c, (uint32_t)tgt);
                 break;
-            case QS_X86_K_JMP_IND: o->indirect++; stop = 1; break;
+            case QS_X86_K_JMP_IND:
+                o->indirect++;
+                stop = 1;
+                if (reachable) {
+                    if (c->n_ind == c->cap_ind) {
+                        uint32_t nc = c->cap_ind ? c->cap_ind * 2 : 256;
+                        uint32_t *ni = (uint32_t *)realloc(c->ind, (size_t)nc * sizeof *ni);
+                        if (!ni) { c->nomem = 1; break; }
+                        c->ind = ni;
+                        c->cap_ind = nc;
+                    }
+                    c->ind[c->n_ind++] = rva;
+                }
+                break;
             case QS_X86_K_CALL_IND: o->indirect++; break;
             case QS_X86_K_RET:
             case QS_X86_K_STOP: stop = 1; break;
@@ -132,6 +147,135 @@ static void descend(ctx *c, int reachable) {
             }
             if (stop || next > 0xFFFFFFFFull) break;
             rva = (uint32_t)next;
+        }
+    }
+}
+
+static int u32_cmp(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* A function, for jump tables, is every .pdata fragment that resolves to one primary entry
+ * (/O2 splits functions into chained fragments; case blocks can sit in any of them). */
+typedef struct frag {
+    uint32_t b, e, prim; /* fragment [b, e) and its primary function's begin */
+} frag;
+
+static int frag_cmp(const void *a, const void *b) {
+    const frag *x = (const frag *)a, *y = (const frag *)b;
+    return x->b < y->b ? -1 : x->b > y->b;
+}
+
+/* the fragment holding rva, or NULL (f sorted by b; fragments do not overlap in valid files,
+ * and for overlapping hostile ones this returns the last fragment starting at or before rva) */
+static const frag *frag_of(const frag *f, uint32_t n, uint32_t rva) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (f[mid].b <= rva) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == 0) return NULL;
+    return rva < f[lo - 1].e ? &f[lo - 1] : NULL;
+}
+
+static int in_sorted(const uint32_t *v, uint32_t n, uint32_t x) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (v[mid] < x) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < n && v[lo] == x;
+}
+
+static int uncovered4(const exec_sec *s, uint32_t off) {
+    for (uint32_t k = 0; k < 4; k++)
+        if (bit_get(s->covered, off + k)) return 0;
+    return 1;
+}
+
+static uint32_t rd32(const uint8_t *q) {
+    return (uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24;
+}
+
+/* One round of jump-table discovery. For each fragment, the bytes from its start up to the
+ * next fragment's start (a table may follow the code, past the fragment's end) are searched for
+ * runs of >= QS_CODE_JT_MIN 4-byte-aligned values, in bytes no decoded instruction covers, each
+ * an RVA inside a fragment of the SAME primary function, none inside the run itself and none in
+ * the middle of a decoded instruction. Targets of functions holding an indirect JMP decoded from
+ * an entry root (reach_prim, sorted) go to c->work; the others to *other. Fragments are sorted
+ * by start and no byte is searched twice in a round (overlapping fragments, possible only in a
+ * hostile file, would otherwise cost entries x bytes). */
+static void jump_tables(ctx *c, const frag *fr, uint32_t nf, const uint32_t *reach_prim, uint32_t n_reach,
+                        uint32_t **other, uint32_t *n_other, uint32_t *cap_other) {
+    uint64_t done = 0; /* RVAs below this were already searched this round */
+    for (uint32_t i = 0; i < nf && !c->nomem; i++) {
+        uint32_t b = fr[i].b, prim = fr[i].prim;
+        exec_sec *s = sec_of(c, b);
+        if (!s) continue;
+        uint64_t sec_end = (uint64_t)s->va + s->backed, lim = fr[i].e;
+        if (i + 1 < nf && fr[i + 1].b > lim) lim = fr[i + 1].b; /* include the gap after the code */
+        if (i + 1 == nf || fr[i + 1].b <= fr[i].e) lim = fr[i].e;
+        if (lim > sec_end) lim = sec_end;
+        uint64_t from = b > done ? b : done;
+        if (lim <= from) continue;
+        done = lim;
+        const uint8_t *base = c->f.ptr + s->file_lo;
+        uint32_t off = (uint32_t)((from - s->va) + 3u) & ~3u, end_off = (uint32_t)(lim - s->va);
+        while (off + 4 <= end_off) {
+            uint32_t n = 0;
+            while (off + 4 * (n + 1) <= end_off && uncovered4(s, off + 4 * n)) {
+                uint32_t t = rd32(base + off + 4 * n);
+                const frag *tf = frag_of(fr, nf, t);
+                if (!tf || tf->prim != prim || !sec_of(c, t)) break;
+                n++;
+            }
+            if (n < QS_CODE_JT_MIN) { off += 4; continue; }
+            uint32_t run_lo = s->va + off, run_hi = run_lo + 4 * n;
+            int ok = 1;
+            uint32_t fresh = 0; /* targets not decoded yet: a table seen in an earlier round has none */
+            for (uint32_t k = 0; k < n && ok; k++) {
+                uint32_t t = rd32(base + off + 4 * k);
+                exec_sec *ts = sec_of(c, t);
+                uint32_t to = t - ts->va;
+                if (t >= run_lo && t < run_hi) ok = 0;                                 /* into the table */
+                else if (bit_get(ts->covered, to) && !bit_get(ts->seen, to)) ok = 0;   /* mid-instruction */
+                else if (!bit_get(ts->seen, to)) fresh++;
+            }
+            if (ok && fresh && c->out->jump_tables >= QS_CODE_JT_MAX) {
+                c->out->budget_hit = 1;
+                return;
+            }
+            if (ok && fresh) {
+                int reach = in_sorted(reach_prim, n_reach, prim);
+                if (c->out->jump_tables % 256 == 0) {
+                    uint32_t *nt = (uint32_t *)realloc(c->out->table_rva, ((size_t)c->out->jump_tables + 256) * sizeof *nt);
+                    if (!nt) { c->nomem = 1; return; }
+                    c->out->table_rva = nt;
+                }
+                c->out->table_rva[c->out->jump_tables++] = run_lo;
+                for (uint32_t k = 0; k < n; k++) {
+                    uint32_t t = rd32(base + off + 4 * k);
+                    exec_sec *ts = sec_of(c, t);
+                    if (bit_get(ts->seen, t - ts->va)) continue; /* already decoded */
+                    c->out->jump_targets++;
+                    if (reach) {
+                        push_work(c, t);
+                    } else {
+                        if (*n_other == *cap_other) {
+                            uint32_t nc = *cap_other ? *cap_other * 2 : 256;
+                            uint32_t *no = (uint32_t *)realloc(*other, (size_t)nc * sizeof *no);
+                            if (!no) { c->nomem = 1; return; }
+                            *other = no;
+                            *cap_other = nc;
+                        }
+                        (*other)[(*n_other)++] = t;
+                    }
+                }
+            }
+            off += 4 * n; /* past the run (a rejected run is not re-read entry by entry) */
         }
     }
 }
@@ -255,11 +399,48 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
             for (uint32_t i = pd->n; i-- > 0;)
                 if (!(pd->v[i].flags & QS_RF_NOT_EXEC)) push_work(&c, pd->v[i].begin), out->roots_pdata++;
         descend(&c, 0);
+        /* pass 3: switch jump tables, a few rounds (case code may hold nested switches) */
+        if (pd && pd->n && !c.nomem && !out->budget_hit) {
+            frag *fr = (frag *)malloc((size_t)pd->n * sizeof *fr);
+            uint32_t nf = 0, *reach_prim = NULL, *other = NULL, n_other = 0, cap_other = 0;
+            if (!fr) c.nomem = 1;
+            for (uint32_t i = 0; fr && i < pd->n; i++) {
+                const qs_rf_entry *r = &pd->v[i];
+                if ((r->flags & QS_RF_NOT_EXEC) || r->end <= r->begin) continue;
+                fr[nf].b = r->begin, fr[nf].e = r->end;
+                fr[nf].prim = (r->flags & QS_RF_CHAINED) ? r->primary_begin : r->begin;
+                nf++;
+            }
+            if (nf > 1) qsort(fr, nf, sizeof *fr, frag_cmp);
+            for (uint32_t round = 0; round < QS_CODE_JT_ROUNDS && !c.nomem && !out->budget_hit; round++) {
+                /* functions holding an indirect JMP decoded from an entry root */
+                free(reach_prim);
+                reach_prim = (uint32_t *)malloc(((size_t)c.n_ind + 1) * sizeof *reach_prim);
+                if (!reach_prim) { c.nomem = 1; break; }
+                uint32_t n_reach = 0;
+                for (uint32_t k = 0; k < c.n_ind; k++) {
+                    const frag *fk = frag_of(fr, nf, c.ind[k]);
+                    if (fk) reach_prim[n_reach++] = fk->prim;
+                }
+                if (n_reach > 1) qsort(reach_prim, n_reach, sizeof *reach_prim, u32_cmp);
+                n_other = 0;
+                uint32_t before = out->jump_targets;
+                jump_tables(&c, fr, nf, reach_prim, n_reach, &other, &n_other, &cap_other);
+                if (out->jump_targets == before) break;
+                descend(&c, 1); /* entry-reachable targets first: they may add reachable indirect JMPs */
+                for (uint32_t k = 0; k < n_other; k++) push_work(&c, other[k]);
+                descend(&c, 0);
+            }
+            free(reach_prim);
+            free(other);
+            free(fr);
+        }
         if (!c.nomem && !out->budget_hit) relocations(&c);
     }
     for (uint32_t i = 0; i < c.nxs; i++) free(c.xs[i].seen), free(c.xs[i].covered);
     free(c.xs);
     free(c.work);
+    free(c.ind);
     if (c.nomem) {
         qs_code_free(out);
         return QS_RC_NO_MEMORY;
@@ -271,6 +452,7 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
 void qs_code_free(qs_code_result *r) {
     if (!r) return;
     free(r->refs);
+    free(r->table_rva);
     memset(r, 0, sizeof *r);
 }
 

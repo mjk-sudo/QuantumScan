@@ -6,6 +6,8 @@
 param([int]$Seconds = 1800, [string[]]$Harness = @('fuzz_pe', 'fuzz_db', 'fuzz_worker_proto', 'fuzz_der', 'fuzz_cbom', 'fuzz_x86'),
       [string]$Work = 'campaign') # subfolder for corpus / artifacts / logs (CI uses 'smoke')
 $ErrorActionPreference = 'Stop'
+# with powershell -File, '-Harness a,b' arrives as ONE string: split it here
+$Harness = @($Harness | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $root = Split-Path -Parent $PSScriptRoot
 $b = Join-Path $root 'build\msvc-fuzz'
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

@@ -7,6 +7,11 @@
  *       pdata roots: every function start listed in .pdata (x64 exception data);
  *     following direct jumps, calls and conditional branches inside executable sections, and
  *     stopping at RET, indirect JMP, INT3/HLT/UD*, invalid bytes or the section end;
+ *   - switch jump tables (MSVC x64 keeps them as arrays of 32-bit RVAs inside the function's
+ *     .pdata range): runs of >= QS_CODE_JT_MIN 4-byte-aligned values, in bytes no decoded
+ *     instruction covers, each pointing back into the same .pdata function and never into the
+ *     middle of a decoded instruction. Their targets become roots; reachable ones only if that
+ *     function holds an indirect JMP decoded from an entry root;
  *   - records every [rip + disp32] operand target (code -> data/code references);
  *   - reads the base relocation table: every DIR64 slot holds an absolute pointer, recorded as
  *     a data -> target reference.
@@ -33,6 +38,9 @@ extern "C" {
 #endif
 
 enum { QS_CREF_CODE_RIP = 1, QS_CREF_DATA_PTR = 2 };
+#define QS_CODE_JT_MIN 3u      /* shortest run of RVAs taken as a jump table */
+#define QS_CODE_JT_ROUNDS 4u   /* table rounds (case code can hold nested switches) */
+#define QS_CODE_JT_MAX 65536u  /* most tables recorded / used (budget) */
 
 typedef struct qs_code_ref {
     uint32_t target_rva; /* referenced address */
@@ -53,6 +61,9 @@ typedef struct qs_code_result {
     uint32_t roots_entry, roots_pdata;
     uint32_t stop_invalid;     /* paths that ran into bytes the decoder rejected */
     uint32_t indirect;         /* indirect JMP/CALL (targets not resolved) */
+    uint32_t jump_tables;      /* switch tables found inside .pdata functions */
+    uint32_t jump_targets;     /* their entries, used as roots */
+    uint32_t *table_rva;       /* RVA of each table found (jump_tables entries), in discovery order */
     uint32_t relocs_dir64;     /* DIR64 relocation slots read */
     uint32_t relocs_other;     /* relocation entries of other types (counted, not used) */
     int reloc_status;          /* QS_TBL_*: ABSENT, ANALYZED, PARTIAL (budget) or MALFORMED */

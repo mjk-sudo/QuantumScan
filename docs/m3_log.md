@@ -70,6 +70,27 @@ can only be that a descent path continues past such bytes instead of stopping.
 - `fuzz_x86` (libFuzzer + guard page): MASM vs C at every offset, output invariants (length,
   in-bounds offsets, rel size 1 or 4, outputs zero on failure, END/TRUNCATED rules).
 
+### 30-minute campaigns (SPEC D13), build of commit 1033cf0 (before switch tables)
+
+`scripts\fuzz.ps1 -Seconds 1800 -Harness fuzz_x86,fuzz_pe`, both at once:
+
+| harness | inputs | crashes / memory errors | other |
+|---|---|---|---|
+| `fuzz_x86` | 4,540,696 in 1,803 s (2,518/s) | 0 | peak 584 MB |
+| `fuzz_pe` | 136,999 (97/s) | 0 | 1 timeout (> 20 s), 2 slow inputs (10 s, 14 s); peak 790 MB |
+
+The first attempt ran neither harness: `fuzz.ps1` received `fuzz_x86,fuzz_pe` as one string under
+`powershell -File`. The script now splits comma-separated lists.
+
+**The `fuzz_pe` timeout and slow inputs** (1,435-1,438-byte files) share one cause, in the M1
+export parser, not in M3: the export directory declares about 285 million functions and 757
+million names in zero-filled memory, so the parser reads up to its budget of 1,048,576 entries
+and the report says PARTIAL (`BUDGET_EXHAUSTED`). Code analysis decodes 0 instructions in these
+files. A full scan takes 0.93 s in the Debug build and 0.17 s in the ASan build; the harness runs
+the analysis twice (MASM and C) in the fuzz build, which has coverage instrumentation, hence
+over 20 s. Bounded by the budget, so left as is; a smaller export budget or collapsing identical
+zero-filled entries would remove it.
+
 ## Reachability
 
 `test_code` builds a PE by hand whose every count is worked out in its header comment (8
@@ -110,10 +131,84 @@ mbedTLS and wolfSSL OID tables are reached through relocated pointers (tables of
 OID byte strings), so they are REFERENCED, not POTENTIALLY_REACHABLE: data-flow from code to
 those pointer tables is not followed.
 
-## Limits (stated in reports and SPEC D21)
+## Switch jump tables (SPEC D22)
 
-- Indirect calls and jumps are counted, not resolved; functions reached only through them and
-  with no `.pdata` entry (leaf functions) are not decoded.
+**The miss that started it.** In `wolfssl-5.9.4-wolf_ecc-O2.exe` the three ECDSA OIDs (RVAs
+0x7FFF8, 0x80000, 0x80008) are used by `lea r9,[rip+...]` instructions at 0x1B163-0x1B17B
+inside `GetOID` (`.pdata` 0x1AFC0-0x1B8A4). Those instructions are reached only through the
+switch table `$LN188` at 0x1B854 (an indirect `jmp`), so they were never decoded and the
+finding read NO_REFERENCE_FOUND.
+
+**What was added** (`src/core/code.c`, pass 3). MSVC x64 stores a switch table as 32-bit RVAs
+in `.text`, right after the function's code. After the `.pdata` pass, each `.pdata` fragment
+(plus the gap up to the next fragment) is searched for runs of at least 3 four-byte-aligned
+values in bytes no decoded instruction covers. A run is a table only if every value is an RVA
+inside a fragment of the same primary function (chained `.pdata` entries are resolved to their
+primary, because `/O2` splits functions and puts case blocks in other fragments), no value points
+into the run itself, and none lands in the middle of a decoded instruction. Targets become new
+roots; they count as reached from an entry root only if that function holds an indirect `jmp`
+that was itself decoded from an entry root. Up to 4 rounds (case code can hold another switch).
+Table RVAs are kept in the result (`qs-pedump --code FILE` lists them).
+
+**Checked against the linker.** Each corpus MAP file names every compiler jump table as an
+`$LN` label. Over all 24 programs:
+
+| | count |
+|---|---|
+| tables detected | 289 |
+| detected tables starting exactly at an `$LN` label | 284 |
+| detected tables starting inside an `$LN` table (its first entries were rejected or already decoded) | 5 |
+| detected tables not inside any `$LN` table | **0** |
+| `$LN` tables (3+ RVAs) found | 284 of 357 |
+
+The first version (same `.pdata` fragment only, no gap after the code) found 247 of 357. The
+73 still missed (67 in `/O2` builds, 6 of 174 in `/Od` builds), classified by
+`jt_odd.py` against the MAP files: a target in code with no `.pdata` entry (31); a target, or
+the table's own bytes, overlapping bytes the decoder had already decoded (23); tables found only
+from a later entry, so the run does not start at the label (19; these are partly used).
+
+**Effect on findings** (47 files: corpus plus cross-check DLLs): table targets added 101,916
+instructions; the number of paths that stopped at undecodable bytes stayed 7 (a wrong target
+usually decodes into garbage, so this would rise if targets were wrong). Six findings moved from
+NO_REFERENCE_FOUND to REFERENCED: ECDSA in both wolfSSL `/O2` programs and RSA and ECDSA in both
+wolfSSL `/Od` programs. `tools/check_refs.py` re-derived all 401 references from raw bytes: 0
+bad. In `wolf_ecc-O2` the ECDSA OIDs are now referenced from 0x1B163, 0x1B16F, 0x1B17B (the
+`GetOID` case blocks) and from 0x1D822-0x1D84E. No finding count, outcome or exit code changed.
+The `libsodium` `sodium_kx` constants stay NO_REFERENCE_FOUND, as the MAP files say they should.
+
+`mshtml.dll`: 12 tables, 383 targets; the whole scan took 0.79 s in Debug (was 0.59 s).
+
+**Unit test** (`test_code` `switch_tables`, every count worked out by hand in the test's
+comment; MASM and C decoders): a reachable switch (cases become reachable); a `.pdata`-only
+switch (cases decoded, not reachable); a 2-entry run (not a table); a run with a target inside a
+`lea` (rejected); in-function RVAs inside bytes decoded code covers (an `imm64` and the next
+instructions; rejected); a table whose targets are in another function (rejected); a table in
+the gap after a fragment, with targets in a chained fragment of the same function (found); a
+table with a target inside itself (rejected); no tables without `.pdata`.
+
+**Hostile `.pdata`, found by review of the new code:** fragments that overlap (possible only in
+a crafted file; the parser allows up to 2^20 entries) were each searched over the same bytes, so
+the cost was entries x code bytes, and the same table was counted once per entry: with 2^20
+identical entries over a 512-byte `.text`, 65,536 "tables" were counted, the table budget was hit
+and the real reference was lost (test `many_overlapping_fragments`, which failed first). Now no
+byte is searched twice in a round: 63 ms in Debug, 1 table, reference found. Results on the
+corpus did not change (289 detected, 284 of 357 found).
+
+**Planted bugs:** 15 deliberate changes to the table code (minimum run length, each rejection
+rule, the reachability rule, chained-`.pdata` resolution, the gap after a fragment, the
+"new targets" gate, the once-per-round rule, the rounds, the counters). The first test caught 6 of 13, and 4 more did not
+compile; the cases above were added for the 3 that survived, and the final test catches 15 of 15.
+
+**Full CI after switch tables:** exit 0. Debug 27/27, Release 25/25, ASan 27/27; 30 s of each of
+the 6 fuzzers, 0 crashes (`fuzz_pe` 5,284 inputs, `fuzz_x86` 53,306).
+
+## Limits (stated in reports and SPEC D21, D22)
+
+- Indirect calls and jumps other than switch tables are counted, not resolved (virtual calls,
+  function pointers); functions reached only through them and with no `.pdata` entry (leaf
+  functions) are not decoded.
+- Switch tables are recognised only in the MSVC x64 form (32-bit RVAs near the function);
+  73 of 357 corpus tables are missed (see above).
 - A reference counts only if its target lies inside the evidence bytes; a reference to the start
   of a larger table that contains the evidence is not attributed to it.
 - REFERENCED / POTENTIALLY_REACHABLE are static and path-insensitive. No finding outcome or exit

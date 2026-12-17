@@ -19,6 +19,7 @@
  *
  * Expected: 8 instructions (6 from the entry root), 1 indirect, refs = {CODE 2000 from 1020
  * reachable, CODE 2010 from 1040 not reachable, DATA 2040 from 2030}, nothing at 2020. */
+#include <windows.h> /* GetTickCount64 */
 #include "qs_test.h"
 #include "qs/code.h"
 #include "qs/x86.h"
@@ -195,6 +196,147 @@ static void hostile_targets(void) {
     qs_code_free(&r);
 }
 
+/* Switch tables. .text is rewritten (CC fill); four .pdata functions:
+ *   1000  E8 7B 00 00 00 call 1080 ; 1005 C3                      entry root
+ *   fn1 [1080,10C0)  1080 FF E0 jmp rax (reachable); table @1084 = 10A0 10A8 10B0
+ *        10A0 lea ->2050, ret   10A8 lea ->2060, ret   10B0 lea ->2070, ret
+ *   fn2 [10C0,1100)  10C0 FF E1 jmp rcx (pdata only); table @10C4 = 10E0 10E8 10F0
+ *        10E0 lea ->2080, ret   10E8 ret   10F0 ret
+ *   fn3 [1100,1140)  1100 FF E0; only 2 entries @1104 = 1120 1128, then 0: no table
+ *        1120 lea ->2090, ret                                       (must stay unseen)
+ *   fn4 [1140,1180)  1140 lea rax,[rip+0]; 1147 FF E0; @114C = 1141 1160 1168: 1141 is
+ *        inside the lea: the run is rejected; 1160 lea ->20B0, ret   (must stay unseen)
+ *   fn5 [1180,11C0)  table bytes that decoded code covers: 1180 66 90; 1182 48 B8 imm64
+ *        (imm = 000011920000 11A0: dwords @1184 = 11A0, @1188 = 1192); 118C 94 (xchg);
+ *        118D 11 00 (adc); 118F 00 C0 (add); 1191-1193 90; 1194 C3. Dwords 1184/1188/118C
+ *        (118C = 94 11 00 00 = 1194) are in-function RVAs but covered: no table;
+ *        11A0 lea ->20C0, ret                                       (must stay unseen)
+ *   fn6 [1010,1030)  1010 FF E0; @1014 = 1120 1128 1130: targets in ANOTHER function (fn3):
+ *        no table (2090 must stay unseen)
+ *   fn7 [11C0,11C2) 11C0 FF E0 + chained fragment [11E0,1200) (primary 11C0); table in the
+ *        gap after the first fragment @11C4 = 11E0 11E8 11F0; 11E0 lea ->20D0, ret (a .pdata
+ *        root), 11E8 ret, 11F0 ret: a table, 2 new targets
+ *   fn8 [1040,1080)  1040 FF E0; @1044 = 1060 1048 1068: 1048 points into the run: no table;
+ *        1060 lea ->20E0, ret                                       (must stay unseen)
+ * Expected: 3 tables, 8 targets; 33 instructions, 9 from the entry root; 7 indirect;
+ * refs 2050/2060/2070 reachable, 2080 and 20D0 not, none at 2090, 20B0, 20C0, 20E0. */
+static void put32(uint32_t rva, uint32_t v) { u32(0x400 + rva - 0x1000, v); }
+static void putb(uint32_t rva, const uint8_t *b, size_t n) { memcpy(g_file + 0x400 + rva - 0x1000, b, n); }
+static void lea_to(uint32_t rva, uint32_t target) {
+    uint8_t b[8] = {0x48, 0x8D, 0x05, 0, 0, 0, 0, 0xC3};
+    uint32_t d = target - (rva + 7);
+    memcpy(b + 3, &d, 4);
+    putb(rva, b, 8);
+}
+
+static void switch_tables(void) {
+    build(16);
+    memset(g_file + 0x400, 0xCC, 0x200);
+    static const uint8_t entry[] = {0xE8, 0x7B, 0x00, 0x00, 0x00, 0xC3}, jrax[] = {0xFF, 0xE0}, jrcx[] = {0xFF, 0xE1},
+                         ret[] = {0xC3}, lea0[] = {0x48, 0x8D, 0x05, 0x00, 0x00, 0x00, 0x00};
+    putb(0x1000, entry, sizeof entry);
+    putb(0x1080, jrax, 2);
+    put32(0x1084, 0x10A0), put32(0x1088, 0x10A8), put32(0x108C, 0x10B0);
+    lea_to(0x10A0, 0x2050), lea_to(0x10A8, 0x2060), lea_to(0x10B0, 0x2070);
+    putb(0x10C0, jrcx, 2);
+    put32(0x10C4, 0x10E0), put32(0x10C8, 0x10E8), put32(0x10CC, 0x10F0);
+    lea_to(0x10E0, 0x2080), putb(0x10E8, ret, 1), putb(0x10F0, ret, 1);
+    putb(0x1100, jrax, 2);
+    put32(0x1104, 0x1120), put32(0x1108, 0x1128), put32(0x110C, 0);
+    lea_to(0x1120, 0x2090);
+    putb(0x1140, lea0, sizeof lea0), putb(0x1147, jrax, 2);
+    put32(0x114C, 0x1141), put32(0x1150, 0x1160), put32(0x1154, 0x1168);
+    lea_to(0x1160, 0x20B0);
+    static const uint8_t fn5[] = {0x66, 0x90, 0x48, 0xB8, 0xA0, 0x11, 0x00, 0x00, 0x92, 0x11, 0x00, 0x00,
+                                  0x94, 0x11, 0x00, 0x00, 0xC0, 0x90, 0x90, 0x90, 0xC3};
+    putb(0x1180, fn5, sizeof fn5);
+    lea_to(0x11A0, 0x20C0);
+    putb(0x1010, jrax, 2);
+    put32(0x1014, 0x1120), put32(0x1018, 0x1128), put32(0x101C, 0x1130);
+    putb(0x11C0, jrax, 2);
+    put32(0x11C4, 0x11E0), put32(0x11C8, 0x11E8), put32(0x11CC, 0x11F0);
+    lea_to(0x11E0, 0x20D0), putb(0x11E8, ret, 1), putb(0x11F0, ret, 1);
+    putb(0x1040, jrax, 2);
+    put32(0x1044, 0x1060), put32(0x1048, 0x1048), put32(0x104C, 0x1068);
+    lea_to(0x1060, 0x20E0);
+    QS_CHECK(parse() == 0);
+    qs_rf_entry rf[9];
+    memset(rf, 0, sizeof rf);
+    for (int i = 0; i < 5; i++) rf[i].begin = 0x1080u + 0x40u * (uint32_t)i, rf[i].end = rf[i].begin + 0x40u;
+    rf[5].begin = 0x1010, rf[5].end = 0x1030;
+    rf[6].begin = 0x11C0, rf[6].end = 0x11C2;
+    rf[7].begin = 0x11E0, rf[7].end = 0x1200, rf[7].flags = QS_RF_CHAINED, rf[7].primary_begin = 0x11C0;
+    rf[8].begin = 0x1040, rf[8].end = 0x1080;
+    qs_pe_pdata pd;
+    memset(&pd, 0, sizeof pd);
+    pd.v = rf;
+    pd.n = 9;
+    for (int use_asm = 0; use_asm < 2; use_asm++) {
+        qs_code_result r;
+        QS_CHECK(qs_code_analyze((qs_buf){g_file, sizeof g_file}, &g_pe, NULL, &pd, use_asm, NULL, &r) == QS_RC_OK);
+        QS_CHECK_EQ_U64(r.jump_tables, 3);
+        QS_CHECK_EQ_U64(r.jump_targets, 8);
+        QS_CHECK_EQ_U64(r.insns, 33);
+        QS_CHECK_EQ_U64(r.insns_reachable, 9);
+        QS_CHECK_EQ_U64(r.indirect, 7);
+        QS_CHECK(r.table_rva[0] == 0x1084 && r.table_rva[1] == 0x10C4 && r.table_rva[2] == 0x11C4);
+        uint32_t first;
+        static const uint32_t reach_t[] = {0x2050, 0x2060, 0x2070};
+        for (int k = 0; k < 3; k++) {
+            QS_CHECK(qs_code_refs_in(&r, reach_t[k], 1, &first) == 1);
+            QS_CHECK(r.refs[first].kind == QS_CREF_CODE_RIP && r.refs[first].reachable == 1);
+        }
+        QS_CHECK(qs_code_refs_in(&r, 0x2080, 1, &first) == 1);
+        QS_CHECK(r.refs[first].reachable == 0);
+        QS_CHECK(qs_code_refs_in(&r, 0x20D0, 1, &first) == 1);
+        QS_CHECK(r.refs[first].reachable == 0);
+        QS_CHECK(qs_code_refs_in(&r, 0x20C0, 1, &first) == 0); /* table bytes covered by code */
+        QS_CHECK(qs_code_refs_in(&r, 0x20E0, 1, &first) == 0); /* a target inside the table */
+        QS_CHECK(qs_code_refs_in(&r, 0x2090, 1, &first) == 0); /* two entries are not a table */
+        QS_CHECK(qs_code_refs_in(&r, 0x20B0, 1, &first) == 0); /* a target inside an instruction */
+        qs_code_free(&r);
+    }
+    /* without .pdata there are no function ranges, so no tables */
+    qs_code_result r;
+    QS_CHECK(qs_code_analyze((qs_buf){g_file, sizeof g_file}, &g_pe, NULL, NULL, 1, NULL, &r) == QS_RC_OK);
+    QS_CHECK(r.jump_tables == 0 && r.insns == 3);
+    qs_code_free(&r);
+}
+
+/* Hostile .pdata: the parser's budget (1 << 20) of identical entries covering all of .text.
+ * The table search must read each byte at most once per round, not once per entry (that would
+ * be 2^20 x 128 dwords here, and 2^20 x megabytes in a real file). Same result as one entry. */
+static void many_overlapping_fragments(void) {
+    build(16);
+    memset(g_file + 0x400, 0xCC, 0x200);
+    static const uint8_t jrax[] = {0xFF, 0xE0};
+    putb(0x1000, jrax, 2);
+    put32(0x1004, 0x1020), put32(0x1008, 0x1028), put32(0x100C, 0x1030);
+    lea_to(0x1020, 0x2050);
+    QS_CHECK(parse() == 0);
+    const uint32_t n = 1u << 20;
+    qs_rf_entry *rf = (qs_rf_entry *)calloc(n, sizeof *rf);
+    QS_CHECK(rf != NULL);
+    if (!rf) return;
+    for (uint32_t i = 0; i < n; i++) rf[i].begin = 0x1000, rf[i].end = 0x1200;
+    qs_pe_pdata pd;
+    memset(&pd, 0, sizeof pd);
+    pd.v = rf;
+    pd.n = n;
+    ULONGLONG t0 = GetTickCount64();
+    qs_code_result r;
+    QS_CHECK(qs_code_analyze((qs_buf){g_file, sizeof g_file}, &g_pe, NULL, &pd, 1, NULL, &r) == QS_RC_OK);
+    ULONGLONG ms = GetTickCount64() - t0;
+    printf("    %u overlapping entries: %llu ms\n", n, (unsigned long long)ms);
+    QS_CHECK_EQ_U64(r.jump_tables, 1);
+    QS_CHECK_EQ_U64(r.jump_targets, 3);
+    uint32_t first;
+    QS_CHECK(qs_code_refs_in(&r, 0x2050, 1, &first) == 1);
+    QS_CHECK(ms < 5000); /* linear: well under a second; quadratic: minutes */
+    qs_code_free(&r);
+    free(rf);
+}
+
 static void bad_args(void) {
     qs_code_result r;
     qs_pe empty;
@@ -206,4 +348,4 @@ static void bad_args(void) {
 }
 
 QS_TEST_MAIN(QS_T(descent_and_references), QS_T(without_pdata_only_entry_code), QS_T(budgets),
-             QS_T(hostile_relocations), QS_T(hostile_targets), QS_T(bad_args))
+             QS_T(hostile_relocations), QS_T(hostile_targets), QS_T(switch_tables), QS_T(many_overlapping_fragments), QS_T(bad_args))
