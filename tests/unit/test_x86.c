@@ -14,6 +14,7 @@ _Static_assert(sizeof(qs_x86_job) == 48, "x86_decode.asm QS_X86_JOB is 48 bytes"
 _Static_assert(offsetof(qs_x86_job, ilen) == 24 && offsetof(qs_x86_job, kind) == 25 &&
                    offsetof(qs_x86_job, disp_off) == 26 && offsetof(qs_x86_job, rel_off) == 27 &&
                    offsetof(qs_x86_job, rel_size) == 28 && offsetof(qs_x86_job, flags) == 29 &&
+                   offsetof(qs_x86_job, imm_off) == 30 && offsetof(qs_x86_job, imm_size) == 31 &&
                    offsetof(qs_x86_job, disp) == 32 && offsetof(qs_x86_job, rel) == 36,
                "x86_decode.asm field offsets");
 
@@ -27,7 +28,8 @@ static uint32_t run(uint32_t (*fn)(qs_x86_job *), const uint8_t *p, uint64_t len
 
 static int same(const qs_x86_job *a, const qs_x86_job *b) {
     return a->ilen == b->ilen && a->kind == b->kind && a->disp_off == b->disp_off && a->rel_off == b->rel_off &&
-           a->rel_size == b->rel_size && a->flags == b->flags && a->disp == b->disp && a->rel == b->rel;
+           a->rel_size == b->rel_size && a->flags == b->flags && a->disp == b->disp && a->rel == b->rel &&
+           a->imm_off == b->imm_off && a->imm_size == b->imm_size;
 }
 
 static uint64_t g_mismatch;
@@ -120,7 +122,7 @@ static void zydis_vectors(void) {
     FILE *f = NULL;
     QS_REQUIRE(fopen_s(&f, QS_X86_VECTORS, "rb") == 0 && f);
     char line[256];
-    unsigned n = 0, bad = 0, seen_kind = 0, rip = 0;
+    unsigned n = 0, bad = 0, seen_kind = 0, rip = 0, seen_imm = 0;
     while (fgets(line, sizeof line, f)) {
         if (line[0] == '#') continue;
         uint8_t b[16];
@@ -130,25 +132,29 @@ static void zydis_vectors(void) {
             b[nb++] = (uint8_t)(hexval(s[0]) * 16 + hexval(s[1]));
             s += 2;
         }
-        unsigned len, kind, doff, roff, rsz;
+        unsigned len, kind, doff, roff, rsz, ioff, isz;
         int disp, rel;
-        if (sscanf_s(s, " %u %u %u %d %u %u %d", &len, &kind, &doff, &disp, &roff, &rsz, &rel) != 7) continue;
+        if (sscanf_s(s, " %u %u %u %d %u %u %d %u %u", &len, &kind, &doff, &disp, &roff, &rsz, &rel, &ioff, &isz) != 9)
+            continue;
         n++;
         seen_kind |= 1u << kind;
         rip += doff != 0;
+        seen_imm |= 1u << isz;
         for (int t = 0; t < 2; t++) {
             qs_x86_job j;
             uint32_t rc = run(t ? qs_x86_decode_asm : qs_x86_decode_c, b, (uint64_t)nb, 0, &j);
             if (rc != QS_X86_OK || j.ilen != len || j.kind != kind || j.disp_off != doff || j.disp != disp ||
-                j.rel_off != roff || j.rel_size != rsz || j.rel != rel || ((j.flags & 1) != (doff != 0)))
+                j.rel_off != roff || j.rel_size != rsz || j.rel != rel || ((j.flags & 1) != (doff != 0)) ||
+                j.imm_off != ioff || j.imm_size != isz)
                 bad++;
         }
     }
     fclose(f);
-    printf("  %u vectors (%u RIP-relative), kinds seen 0x%02X\n", n, rip, seen_kind);
+    printf("  %u vectors (%u RIP-relative), kinds seen 0x%02X, immediate sizes seen 0x%03X\n", n, rip, seen_kind, seen_imm);
     QS_CHECK(n > 1000);
     QS_CHECK_EQ_U64(seen_kind, 0xFF); /* every control-flow kind is covered */
     QS_CHECK(rip > 100);
+    QS_CHECK_EQ_U64(seen_imm & 0x11F, 0x11F); /* none, 1, 2, 3 (ENTER), 4 and 8 bytes all covered */
     QS_CHECK_EQ_U64(bad, 0);
 }
 

@@ -8,7 +8,8 @@
  *   - accepted / rejected,
  *   - length,
  *   - RIP-relative operand: present, offset of disp32, value,
- *   - relative branch: offset, size, value, and the control-flow kind.
+ *   - relative branch: offset, size, value, and the control-flow kind,
+ *   - immediate field: offset and total size (ENTER's iw + ib count as one 3-byte field).
  * Counts are printed per category with the first mismatching byte strings. Exit 1 if any
  * HARD mismatch (we reject what Zydis accepts, or both accept and any field differs, or the
  * two twins differ in anything). "We accept what Zydis rejects" is counted, not failed: the
@@ -29,10 +30,11 @@
 
 static ZydisDecoder zd;
 
-enum { HARD_REJECT, HARD_LEN, HARD_RIP, HARD_REL, HARD_KIND, HARD_TWIN, SOFT_ACCEPT, N_CAT };
+enum { HARD_REJECT, HARD_LEN, HARD_RIP, HARD_REL, HARD_KIND, HARD_IMM, HARD_TWIN, SOFT_ACCEPT, N_CAT };
 static const char *CAT[N_CAT] = {"we reject, Zydis accepts", "length differs", "RIP operand differs",
-                                 "branch displacement differs", "flow kind differs", "MASM and C twins differ",
-                                 "we accept, Zydis rejects (tolerated)"};
+                                 "branch displacement differs", "flow kind differs", "immediate field differs",
+                                 "MASM and C twins differ", "we accept, Zydis rejects (tolerated)"};
+static uint64_t immn;
 static uint64_t cnt[N_CAT], shown[N_CAT], both_ok, both_bad, offsets;
 static uint64_t kinds[8], ripn, xbegin;
 
@@ -67,21 +69,23 @@ static int expected_kind(const ZydisDecodedInstruction *in) {
 }
 
 static FILE *vec;
-static uint64_t vec_seen[8][2][16], vec_n;
+static uint64_t vec_seen[8][2][16][9], vec_n;
 
 static void maybe_vector(const uint8_t *p, const qs_x86_job *j) {
     if (!vec) return;
-    /* stratify by kind x rip x length so the sample covers every shape seen */
+    /* stratify by kind x rip x length x immediate size so the sample covers every shape seen */
     int k = j->kind & 7, r = (j->flags & QS_X86_F_RIPREL) ? 1 : 0, l = j->ilen & 15;
-    if (vec_seen[k][r][l]++ >= 40) return;
+    if (vec_seen[k][r][l][j->imm_size % 9]++ >= 40) return;
     for (int i = 0; i < j->ilen; i++) fprintf(vec, "%02X", p[i]);
-    fprintf(vec, " %u %u %u %d %u %u %d\n", j->ilen, j->kind, j->disp_off, j->disp, j->rel_off, j->rel_size, j->rel);
+    fprintf(vec, " %u %u %u %d %u %u %d %u %u\n", j->ilen, j->kind, j->disp_off, j->disp, j->rel_off, j->rel_size, j->rel,
+            j->imm_off, j->imm_size);
     vec_n++;
 }
 
 static int same_job(const qs_x86_job *a, const qs_x86_job *b) {
     return a->ilen == b->ilen && a->kind == b->kind && a->disp_off == b->disp_off && a->rel_off == b->rel_off &&
-           a->rel_size == b->rel_size && a->flags == b->flags && a->disp == b->disp && a->rel == b->rel;
+           a->rel_size == b->rel_size && a->flags == b->flags && a->disp == b->disp && a->rel == b->rel &&
+           a->imm_off == b->imm_off && a->imm_size == b->imm_size;
 }
 
 static void check_section(const uint8_t *s, uint64_t n) {
@@ -136,6 +140,13 @@ static void check_section(const uint8_t *s, uint64_t n) {
                     found = 1;
             if (!found) { show(HARD_REL, s + off, avail, "rel=%ld size=%ld", jc.rel, jc.rel_size); continue; }
         }
+        /* immediate: Zydis lists up to two raw immediates (sizes in bits); ours is one field */
+        unsigned zsz = (in.raw.imm[0].size + in.raw.imm[1].size) / 8, zoff = zsz ? in.raw.imm[0].offset : 0;
+        if (zsz != jc.imm_size || zoff != jc.imm_off) {
+            show(HARD_IMM, s + off, avail, "zydis=%ld ours=%ld", (long)(zoff * 100 + zsz), (long)(jc.imm_off * 100 + jc.imm_size));
+            continue;
+        }
+        immn += jc.imm_size != 0;
         maybe_vector(s + off, &jc);
     }
 }
@@ -157,7 +168,7 @@ int main(int argc, char **argv) {
     int first = 1;
     if (argc > 2 && strcmp(argv[1], "--vectors") == 0) {
         if (fopen_s(&vec, argv[2], "wb") != 0) return 73;
-        fprintf(vec, "# Zydis 4.1.1-checked x86-64 decodes (tools/x86xcheck). hex len kind disp_off disp rel_off rel_size rel\n");
+        fprintf(vec, "# Zydis 4.1.1-checked x86-64 decodes (tools/x86xcheck). hex len kind disp_off disp rel_off rel_size rel imm_off imm_size\n");
         first = 3;
     }
     if (ZYAN_FAILED(ZydisDecoderInit(&zd, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64))) return 70;
@@ -200,9 +211,9 @@ int main(int argc, char **argv) {
     if (vec) fclose(vec);
     printf("files %u (skipped %u), executable bytes %llu, offsets %llu\n", files, skipped,
            (unsigned long long)code_bytes, (unsigned long long)offsets);
-    printf("both accept %llu, both reject %llu; RIP-relative %llu; XBEGIN (kind NONE by design) %llu\n",
+    printf("both accept %llu, both reject %llu; RIP-relative %llu; with an immediate %llu; XBEGIN (kind NONE by design) %llu\n",
            (unsigned long long)both_ok, (unsigned long long)both_bad, (unsigned long long)ripn,
-           (unsigned long long)xbegin);
+           (unsigned long long)immn, (unsigned long long)xbegin);
     printf("kinds: none %llu jmp %llu jcc %llu call %llu ret %llu jmp_ind %llu call_ind %llu stop %llu\n",
            (unsigned long long)kinds[0], (unsigned long long)kinds[1], (unsigned long long)kinds[2],
            (unsigned long long)kinds[3], (unsigned long long)kinds[4], (unsigned long long)kinds[5],

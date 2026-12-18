@@ -33,6 +33,8 @@ extern "C" {
 #define QS_X86_E_IMM_SHIFT 1      /* bits 1-3: immediate class */
 #define QS_X86_E_IMM_REG01 0x10u  /* immediate only when ModRM.reg is 0 or 1 (F6/F7) */
 #define QS_X86_E_VALID 0x20u      /* opcode exists in 64-bit mode */
+#define QS_X86_E_NOIMM 0x40u      /* the class's length bytes are not an immediate operand (Zydis
+                                   * lists none): moffs of A0-A3, 3DNow! suffix, MOV CRn/DRn */
 
 enum {
     QS_X86_IMM_NONE = 0,
@@ -80,7 +82,10 @@ typedef struct qs_x86_job {
     uint8_t rel_off;   /* +27 out: offset of rel8/rel32 (0 = none) */
     uint8_t rel_size;  /* +28 out: 1 or 4 (0 = none) */
     uint8_t flags;     /* +29 out: QS_X86_F_* */
-    uint16_t pad0;     /* +30 */
+    uint8_t imm_off;   /* +30 out: offset of the immediate field (0 = none) */
+    uint8_t imm_size;  /* +31 out: its size in bytes: 1, 2, 3 (ENTER iw ib), 4 or 8; 0 = none.
+                        *     A rel8/rel32 branch target is the immediate field too. Entries
+                        *     marked QS_X86_E_NOIMM report none (as in Zydis). */
     int32_t disp;      /* +32 out: RIP displacement (target = pos + ilen + disp) */
     int32_t rel;       /* +36 out: branch displacement (target = pos + ilen + rel) */
     uint64_t pad1;     /* +40 */

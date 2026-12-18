@@ -35,7 +35,8 @@ QS_X86_JOB STRUCT              ; 48 bytes, must match include/qs/x86.h
     x_reloff   BYTE ?          ; +27 out: offset of rel8/rel32 (0 = none)
     x_relsize  BYTE ?          ; +28 out: 1 or 4 (0 = none)
     x_flags    BYTE ?          ; +29 out: bit0 = RIP-relative
-    x_pad0     WORD ?          ; +30
+    x_immoff   BYTE ?          ; +30 out: offset of the immediate (0 = none)
+    x_immsize  BYTE ?          ; +31 out: immediate size in bytes (0 = none)
     x_disp     DWORD ?         ; +32 out: RIP displacement
     x_rel      DWORD ?         ; +36 out: branch displacement
     x_pad1     QWORD ?         ; +40
@@ -63,6 +64,7 @@ T_XOP       EQU 13568
 E_MODRM     EQU 01h            ; entry bits
 E_REG01     EQU 10h
 E_VALID     EQU 20h
+E_NOIMM     EQU 40h            ; length bytes that are not an immediate operand
 ; prefix state bits in r9d
 S_66        EQU 01h            ; operand-size prefix seen
 S_67        EQU 02h            ; address-size prefix seen
@@ -71,13 +73,14 @@ S_SIMD      EQU 08h            ; 66, F0, F2 or F3 seen (not allowed before VEX/E
 S_REX       EQU 10h            ; a REX is in force
 S_REP       EQU 300h           ; bits 8-9: 2 = F3 last, 3 = F2 last
 ; bits 16-23 of r9d: offset of the RIP disp32 (0 = none)
+; bits 24-31 of r9d: immediate size in bytes (set in step 4b, 0 = none)
 
 EXTERN qs_x86_tab:BYTE
 
 ; ---- register plan ---------------------------------------------------------
 ;   rcx  job (kept)              r8   p = job.p + job.pos (instruction start)
 ;   r10  i = next byte to read   r11  n = bytes we may read (<= 15)
-;   r9d  prefix state (S_* bits, disp offset in bits 16-23)
+;   r9d  prefix state (S_* bits, disp offset in bits 16-23, imm size in bits 24-31)
 ;   esi  table base, then the table entry; later the branch size
 ;   edi  map: 0 = one-byte map, 1 = 0F map, 2 = any other map
 ;   ebx  bits 0-7 opcode, bits 8-10 ModRM.reg
@@ -425,6 +428,11 @@ imm_have:
     jb      fail_past               ; immediate does not fit
     mov     edx, r10d               ; edx = immediate offset
     add     r10, rax                ; r10 = instruction length
+    test    esi, E_NOIMM            ; esi = table entry: bytes that are not an operand
+    jnz     @F                      ; (moffs address, 3DNow! suffix, MOV CRn/DRn): none reported
+    shl     eax, 24
+    or      r9d, eax                ; remember the immediate size (bits 24-31)
+@@:
 
     ; ---- 5. control flow (bl = opcode, ebx bits 8-10 = ModRM.reg) -------------------
     xor     eax, eax                ; eax = kind
@@ -529,6 +537,12 @@ flow_done:
     mov     eax, dword ptr [r8 + rax]    ; inside the instruction: offset + 4 <= length
     mov     [rcx].QS_X86_JOB.x_disp, eax
 no_rip:
+    mov     eax, r9d
+    shr     eax, 24                 ; immediate size, 0 if none
+    jz      no_imm
+    mov     [rcx].QS_X86_JOB.x_immsize, al
+    mov     [rcx].QS_X86_JOB.x_immoff, dl
+no_imm:
     test    esi, esi
     jz      no_rel
     mov     [rcx].QS_X86_JOB.x_relsize, sil

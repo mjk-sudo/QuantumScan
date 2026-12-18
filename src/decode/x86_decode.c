@@ -29,7 +29,7 @@ static int is_legacy_prefix(uint8_t b) {
 }
 
 static uint32_t fail(qs_x86_job *j, uint32_t rc) {
-    j->ilen = j->kind = j->disp_off = j->rel_off = j->rel_size = j->flags = 0;
+    j->ilen = j->kind = j->disp_off = j->rel_off = j->rel_size = j->flags = j->imm_off = j->imm_size = 0;
     j->disp = j->rel = 0;
     return rc;
 }
@@ -189,7 +189,10 @@ uint32_t qs_x86_decode_c(qs_x86_job *j) {
     j->rel_size = rel_size;
     j->rel_off = rel_size ? (uint8_t)imm_off : 0;
     j->rel = rel_size == 1 ? (int32_t)(int8_t)p[imm_off] : rel_size == 4 ? rd32(p + imm_off) : 0;
-    j->pad0 = 0;
+    /* length bytes that are not an immediate operand (table bit from Zydis) are not reported */
+    uint32_t rep_isz = (e & QS_X86_E_NOIMM) ? 0 : isz;
+    j->imm_off = rep_isz ? (uint8_t)imm_off : 0;
+    j->imm_size = (uint8_t)rep_isz;
     j->pad1 = 0;
     return QS_X86_OK;
 }

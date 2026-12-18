@@ -27,6 +27,8 @@
 #define E_IMM_SHIFT 1
 #define E_IMM_REG01 0x10u /* immediate only when ModRM.reg is 0 or 1 (F6/F7 TEST) */
 #define E_VALID 0x20u
+#define E_NOIMM 0x40u /* the length bytes of the class are not an immediate operand (Zydis lists
+                       * none): 3DNow! suffix, MOV CRn/DRn, the moffs address of A0-A3 */
 enum { IMM_NONE, IMM_8, IMM_16, IMM_Z, IMM_V, IMM_16_8, IMM_MOFFS, IMM_32 };
 static const char *IMM_NAME[8] = {"none", "imm8", "imm16", "immz", "immv", "imm16+8", "moffs", "imm32"};
 
@@ -110,6 +112,22 @@ static int measure(const probe *pr, unsigned op, int reg, int form) {
     return -1;
 }
 
+/* Total raw immediate bytes Zydis reports for the probe that measure() accepted, or -1. */
+static int zimm(const probe *pr, unsigned op, int reg, int form) {
+    for (int f = 0; f < 3; f++) {
+        unsigned char b[32];
+        memset(b, FILLS[f], sizeof b);
+        memcpy(b, pr->pre, (size_t)pr->npre);
+        b[pr->npre] = (unsigned char)op;
+        b[pr->npre + 1] = form_byte(form, reg);
+        if (zlen(b, 15) <= 0) continue;
+        ZydisDecodedInstruction in;
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&dec, NULL, b, 15, &in))) return -1;
+        return (in.raw.imm[0].size + in.raw.imm[1].size) / 8;
+    }
+    return -1;
+}
+
 static int g_errors;
 
 /* Classifies one opcode from probes in nctx contexts; returns the entry byte. */
@@ -181,6 +199,28 @@ static unsigned char classify(const char *where, unsigned op, const probe *pr, i
                     unsigned char e = (unsigned char)(E_VALID | (mh ? E_MODRM : 0) | (cls << E_IMM_SHIFT) |
                                                       (reg01 ? E_IMM_REG01 : 0));
                     if (reg01 && !mh) fit = 0;
+                    if (fit && cls != IMM_NONE) {
+                        /* are those bytes an immediate operand? ask Zydis on every probe that has them */
+                        int yes = 0, no = 0;
+                        for (int c = 0; c < nctx; c++)
+                            for (int r = 0; r < 8; r++)
+                                for (int f = 0; f < NFORM; f++) {
+                                    if (L[c][r][f] < 0 || imm_expected(cls, reg01, ctxid[c], r) <= 0) continue;
+                                    int zi = zimm(&pr[c], op, r, f);
+                                    if (zi == imm_expected(cls, reg01, ctxid[c], r)) yes++;
+                                    else if (zi == 0) no++;
+                                    else {
+                                        fprintf(stderr, "%s %02X: Zydis immediate size %d, class says %d\n", where, op, zi,
+                                                imm_expected(cls, reg01, ctxid[c], r));
+                                        g_errors++;
+                                    }
+                                }
+                        if (yes && no) {
+                            fprintf(stderr, "%s %02X: immediate operand depends on the probe\n", where, op);
+                            g_errors++;
+                        }
+                        if (no && !yes) e |= E_NOIMM;
+                    }
                     if (fit) return e;
                 }
             }
@@ -351,14 +391,15 @@ int main(int argc, char **argv) {
     for (int i = 0; i < T_SIZE; i++) fprintf(o, "%s0x%02X,%s", i % 16 ? "" : "    ", tab[i], i % 16 == 15 ? "\n" : "");
     fprintf(o, "};\n");
     fclose(o);
-    int counts[8] = {0}, valid = 0;
+    int counts[8] = {0}, valid = 0, noimm = 0;
     for (int i = 0; i < T_SIZE; i++)
         if (tab[i] & E_VALID) {
             valid++;
             counts[(tab[i] >> E_IMM_SHIFT) & 7]++;
+            noimm += (tab[i] & E_NOIMM) != 0;
         }
     printf("x86gen: %d valid entries;", valid);
     for (int c = 0; c < 8; c++) printf(" %s=%d", IMM_NAME[c], counts[c]);
-    printf("\n");
+    printf("; not an immediate operand: %d\n", noimm);
     return 0;
 }
