@@ -283,6 +283,72 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     return rc;
 }
 
+/* SPEC D25: sinks = where code uses each finding's evidence; then the call graph is written */
+static int sink_cmp(const void *x, const void *y) {
+    const qs_cg_sink *a = (const qs_cg_sink *)x, *b = (const qs_cg_sink *)y;
+    if (a->finding != b->finding) return a->finding < b->finding ? -1 : 1;
+    if (a->kind != b->kind) return a->kind < b->kind ? -1 : 1;
+    if (a->site != b->site) return a->site < b->site ? -1 : 1;
+    return a->evidence < b->evidence ? -1 : a->evidence > b->evidence;
+}
+
+#define MAX_SINKS 1000000u
+
+static qs_rc write_call_graph(qs_analysis *a, const qs_callgraph *g, const qs_code_result *code, const qs_pe_tables *t) {
+    const qs_model *m = &a->m;
+    qs_cg_sink *s = NULL;
+    uint32_t n = 0, cap = 0;
+    qs_cg_finding_info *fi = (qs_cg_finding_info *)malloc(((size_t)m->n_hyp + 1) * sizeof *fi);
+    if (!fi) return QS_RC_NO_MEMORY;
+    qs_rc rc = QS_RC_OK;
+    for (uint32_t i = 0; i < m->n_hyp && rc == QS_RC_OK; i++) {
+        const qs_hypothesis *h = &m->hyp[i];
+        fi[i].id = h->id, fi[i].algorithm = qs_algorithm_name(h->algorithm);
+        for (uint32_t k = 0; k < h->n_ev && rc == QS_RC_OK; k++) {
+            const qs_evidence *e = &m->ev[m->hyp_ev[h->first_ev + k]];
+            if (!(e->loc.validity & QS_LOC_HAS_RVA)) continue;
+            uint32_t first = 0, nr = 0;
+            if (e->kind != QS_EV_CODE_IMMEDIATE) nr = qs_code_refs_in(code, e->loc.rva, e->length, &first);
+            for (uint32_t r = 0; r < (e->kind == QS_EV_CODE_IMMEDIATE ? 1u : nr); r++) {
+                if (n == MAX_SINKS) break;
+                if (n == cap) {
+                    uint32_t nc = cap ? cap * 2 : 256;
+                    qs_cg_sink *ns = (qs_cg_sink *)realloc(s, (size_t)nc * sizeof *ns);
+                    if (!ns) { rc = QS_RC_NO_MEMORY; break; }
+                    s = ns, cap = nc;
+                }
+                qs_cg_sink x = {h->id, e->id, e->loc.rva, QS_SINK_IMMEDIATE, {0, 0, 0}};
+                if (e->kind != QS_EV_CODE_IMMEDIATE) {
+                    const qs_code_ref *cr = &code->refs[first + r];
+                    x.site = cr->from_rva;
+                    x.kind = cr->kind == QS_CREF_CODE_RIP ? QS_SINK_CODE_REFERENCE : QS_SINK_DATA_POINTER;
+                }
+                s[n++] = x;
+            }
+        }
+    }
+    if (rc == QS_RC_OK) {
+        if (n > 1) qsort(s, n, sizeof *s, sink_cmp);
+        uint32_t u = 0; /* one sink per (finding, kind, site): the lowest evidence id */
+        for (uint32_t i = 0; i < n; i++)
+            if (!u || s[u - 1].finding != s[i].finding || s[u - 1].kind != s[i].kind || s[u - 1].site != s[i].site)
+                s[u++] = s[i];
+        qs_json j;
+        qs_json_init(&j, 0, 0);
+        qs_callgraph_write(&j, g, &a->pe, t, code->indirect, s, u, fi, m->n_hyp);
+        rc = qs_json_finish(&j);
+        if (rc == QS_RC_OK) {
+            a->call_graph_json = (char *)malloc(j.len + 1);
+            if (a->call_graph_json) memcpy(a->call_graph_json, j.buf, j.len + 1), a->call_graph_len = j.len;
+            else rc = QS_RC_NO_MEMORY;
+        }
+        qs_json_free(&j);
+    }
+    free(s);
+    free(fi);
+    return rc;
+}
+
 qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
                  qs_analysis *a) {
     return qs_analyze_ex(in, load_failure_reason, db, impl, NULL, a);
@@ -364,6 +430,9 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
     qs_code_result code;
     memset(&code, 0, sizeof code);
     int have_code = 0;
+    qs_callgraph cg;
+    memset(&cg, 0, sizeof cg);
+    int have_cg = 0;
     if (rc == QS_RC_OK) {
         int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0;
         /* SPEC D23: the DB's IMMEDIATE entries are matched on decoded instructions */
@@ -380,22 +449,9 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
         lim.n_imm_watch = a->n_imm_watch;
         lim.record_calls = want_cg;
         rc = qs_code_analyze(f, &a->pe, &t, &pd, use_asm, &lim, &code);
-        if (rc == QS_RC_OK && want_cg) { /* SPEC D24 */
-            qs_callgraph g;
-            rc = qs_callgraph_build(&code, &a->pe, &t, &pd, &g);
-            if (rc == QS_RC_OK) {
-                qs_json j;
-                qs_json_init(&j, 0, 0);
-                qs_callgraph_write(&j, &g, &t, code.indirect);
-                rc = qs_json_finish(&j);
-                if (rc == QS_RC_OK) {
-                    a->call_graph_json = (char *)malloc(j.len + 1);
-                    if (a->call_graph_json) memcpy(a->call_graph_json, j.buf, j.len + 1), a->call_graph_len = j.len;
-                    else rc = QS_RC_NO_MEMORY;
-                }
-                qs_json_free(&j);
-                qs_callgraph_free(&g);
-            }
+        if (rc == QS_RC_OK && want_cg) { /* SPEC D24; written after the findings are final (exposure paths, D25) */
+            rc = qs_callgraph_build(&code, &a->pe, &t, &pd, &cg);
+            have_cg = rc == QS_RC_OK;
         }
         if (rc == QS_RC_OK) {
             have_code = 1;
@@ -417,15 +473,16 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
         }
     }
     if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL);
-    qs_code_free(&code);
     if (rc == QS_RC_OK && m->truncated)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, QS_COV_PARTIAL, QS_CR_BUDGET_EXHAUSTED, 0, 0, "model budget");
     free(pk);
+    qs_pe_security_free(&sec);
+    if (rc == QS_RC_OK) rc = qs_model_finalize(m);
+    if (rc == QS_RC_OK && have_cg) rc = write_call_graph(a, &cg, &code, &t);
+    qs_callgraph_free(&cg);
+    qs_code_free(&code);
     qs_pe_tables_free(&t);
     qs_pe_pdata_free(&pd);
-    qs_pe_security_free(&sec);
-    if (rc != QS_RC_OK) return rc;
-    rc = qs_model_finalize(m);
     if (rc != QS_RC_OK) return rc;
     a->result = QS_FILE_COMPLETE;
     for (uint32_t i = 0; i < m->n_cov; i++)

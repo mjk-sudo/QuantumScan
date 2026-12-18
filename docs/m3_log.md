@@ -364,3 +364,31 @@ matters when an import index equals a function RVA; the code excludes import edg
 (`indirect_calls_and_jumps`, `unresolved_memory_calls`), not resolved; such callees appear as
 unreached. Over 100,000 functions or 200,000 edges the lists are omitted (`lists_omitted`,
 `complete: false`). No 30-minute fuzz campaign has been run on this code yet.
+
+## Exposure paths (SPEC D25, 2026-12-18)
+
+With `--call-graph`, `call_graph.exposure_paths` lists, for every finding, the places code uses
+its evidence ("sinks") and the shortest call path to each one from an entry, export or TLS
+function:
+- IMMEDIATE: the instruction whose operand is the DB value (X25519 ladder constant);
+- CODE_REFERENCE: an instruction with a [rip + disp32] operand pointing into the evidence bytes;
+- DATA_POINTER: a DIR64 pointer slot naming the evidence. It has no function and no path:
+  finding the code that reads the pointer is data-flow analysis.
+
+The path comes from the breadth-first search that marks functions reachable, so it is a
+shortest one (fewest calls). Each step says how it was entered: ROOT, CALL or TAIL_JMP.
+
+**Measured** (24 corpus programs; `tools/check_callgraph.py` checks every path independently):
+38 paths, 0 bad (each step an edge of the stated kind, shortest by its own BFS, ends at the
+sink's function); sink functions equal to the MAP function holding the site: 124/124. A tampered
+report (one middle step removed) is caught. Examples: mbedTLS ecc /O2, X25519 constant reached
+from the entry point in 4 calls; libsodium sign /O2, Ed25519 dom2 prefix reached in 5 calls,
+while its X25519 ladder has no path (it is called through a function pointer). bcrypt.dll: the
+CNG algorithm names are used only through pointer tables, so every sink is DATA_POINTER.
+
+**Tests.** test_callgraph `exposure_paths` (exact JSON for reached / unreached / data sinks; the
+controller's checker refuses 5 tampered variants and an unknown finding); planted bugs 9/9 caught.
+
+**Limits.** Paths follow direct calls and tail jumps only. At most 8 sinks per finding are
+listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
+(`path_truncated`).

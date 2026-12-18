@@ -3,6 +3,7 @@
 #include "qs/report.h"
 #include "qs/callgraph.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static int one_of(const qs_jv *d, uint32_t n, const char *const *names, size_t k) {
@@ -24,10 +25,10 @@ static int is_bool(const qs_jv *d, uint32_t n) { return n && (d->v[n].type == QS
 
 /* SPEC D24: the call graph is checked as strictly as the canonical part: every edge names a
    listed function (caller, and callee for internal edges) or a listed import. NULL if valid. */
+static const char *check_functions_edges(const qs_jv *d, uint32_t fn, uint32_t im, uint32_t ed, uint32_t xp,
+                                         qs_report_view *v, uint32_t *rvas);
+
 static const char *check_call_graph(const qs_jv *d, uint32_t cg, qs_report_view *v) {
-    static const char *const kinds[] = {"CALL", "TAIL_JMP", "IMPORT_CALL", "IMPORT_JMP"};
-    static const char *const roots[] = {"ENTRY", "EXPORT", "TLS", "PDATA", "CALL_TARGET", "ADDRESS_TAKEN",
-                                         "TAIL_CALL_TARGET", "UNWIND_HANDLER"};
     if (d->v[cg].type != QS_JV_OBJ) return "call_graph type";
     if (!is_bool(d, qs_jv_get(d, cg, "complete"))) return "call_graph.complete";
     uint32_t st = qs_jv_get(d, cg, "stats");
@@ -37,10 +38,34 @@ static const char *check_call_graph(const qs_jv *d, uint32_t cg, qs_report_view 
     uint32_t omitted = qs_jv_get(d, st, "lists_omitted");
     if (!is_bool(d, omitted)) return "call_graph.stats.lists_omitted";
     uint32_t fn = qs_jv_get(d, cg, "functions"), im = qs_jv_get(d, cg, "imports"), ed = qs_jv_get(d, cg, "edges");
-    if (d->v[omitted].type == QS_JV_TRUE) return (fn || im || ed) ? "call_graph lists present though omitted" : NULL;
+    uint32_t xp = qs_jv_get(d, cg, "exposure_paths");
+    if (d->v[omitted].type == QS_JV_TRUE)
+        return (fn || im || ed || xp) ? "call_graph lists present though omitted" : NULL;
     if (!fn || d->v[fn].type != QS_JV_ARR || !im || d->v[im].type != QS_JV_ARR || !ed || d->v[ed].type != QS_JV_ARR)
         return "call_graph lists";
     if (d->v[fn].count > QS_CG_MAX_FUNCS || d->v[ed].count > QS_CG_MAX_EDGES) return "call_graph too large";
+    uint32_t *rvas = (uint32_t *)malloc(((size_t)d->v[fn].count + 1) * sizeof *rvas);
+    if (!rvas) return "call_graph: out of memory";
+    const char *w = check_functions_edges(d, fn, im, ed, xp, v, rvas);
+    free(rvas);
+    return w;
+}
+
+static int has_func(const uint32_t *rvas, uint32_t n, uint64_t x) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (rvas[mid] < x) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < n && rvas[lo] == x;
+}
+
+static const char *check_functions_edges(const qs_jv *d, uint32_t fn, uint32_t im, uint32_t ed, uint32_t xp,
+                                         qs_report_view *v, uint32_t *rvas) {
+    static const char *const kinds[] = {"CALL", "TAIL_JMP", "IMPORT_CALL", "IMPORT_JMP"};
+    static const char *const roots[] = {"ENTRY",         "EXPORT",           "TLS",           "PDATA", "CALL_TARGET",
+                                        "ADDRESS_TAKEN", "TAIL_CALL_TARGET", "UNWIND_HANDLER"};
     uint64_t prev = 0;
     int first = 1;
     for (uint32_t s = d->v[fn].first; s; s = d->v[s].next) {
@@ -54,7 +79,7 @@ static const char *check_call_graph(const qs_jv *d, uint32_t cg, qs_report_view 
         if (!is_bool(d, re)) return "call_graph function reachable";
         if (d->v[re].type == QS_JV_TRUE) v->cg_reachable++;
         prev = d->v[r].u, first = 0;
-        v->cg_functions++;
+        rvas[v->cg_functions++] = (uint32_t)d->v[r].u;
     }
     uint32_t n_imp = 0;
     for (uint32_t s = d->v[im].first; s; s = d->v[s].next, n_imp++)
@@ -69,7 +94,46 @@ static const char *check_call_graph(const qs_jv *d, uint32_t cg, qs_report_view 
         int imp = qs_jv_str_is(d, k, "IMPORT_CALL") || qs_jv_str_is(d, k, "IMPORT_JMP");
         uint32_t ce = qs_jv_get(d, s, imp ? "import" : "callee");
         if (!is_u(d, ce, imp ? (n_imp ? n_imp - 1u : 0u) : 0xFFFFFFFFu) || (imp && n_imp == 0)) return "call_graph edge target";
+        if (!has_func(rvas, v->cg_functions, d->v[ca].u) || (!imp && !has_func(rvas, v->cg_functions, d->v[ce].u)))
+            return "call_graph edge names an unlisted function";
         v->cg_edges++;
+    }
+    /* SPEC D25: exposure paths name findings, listed functions and path steps from a root */
+    static const char *const sk[] = {"CODE_REFERENCE", "IMMEDIATE", "DATA_POINTER"};
+    static const char *const via[] = {"ROOT", "CALL", "TAIL_JMP"};
+    if (!xp || d->v[xp].type != QS_JV_ARR) return "call_graph.exposure_paths";
+    for (uint32_t x = d->v[xp].first; x; x = d->v[x].next) {
+        if (!is_u(d, qs_jv_get(d, x, "finding"), v->n_findings ? v->n_findings - 1u : 0u) || v->n_findings == 0)
+            return "exposure finding";
+        uint32_t al = qs_jv_get(d, x, "algorithm"), tot = qs_jv_get(d, x, "sinks_total"),
+                 rs = qs_jv_get(d, x, "reachable_sinks"), sl = qs_jv_get(d, x, "sinks");
+        if (!al || d->v[al].type != QS_JV_STR || !is_u(d, tot, 0xFFFFFFFFu) || !is_u(d, rs, d->v[tot].u) || !sl ||
+            d->v[sl].type != QS_JV_ARR || d->v[sl].count > QS_CG_MAX_SINKS_PER_FINDING || d->v[sl].count > d->v[tot].u)
+            return "exposure fields";
+        for (uint32_t s = d->v[sl].first; s; s = d->v[s].next) {
+            uint32_t f = qs_jv_get(d, s, "function"), p = qs_jv_get(d, s, "path"), pt = qs_jv_get(d, s, "path_truncated");
+            if (!is_u(d, qs_jv_get(d, s, "evidence"), 0xFFFFFFFFu) || !one_of(d, qs_jv_get(d, s, "kind"), sk, 3) ||
+                !is_u(d, qs_jv_get(d, s, "site"), 0xFFFFFFFFu) || !is_bool(d, pt) || !f || !p)
+                return "exposure sink fields";
+            if (d->v[f].type != QS_JV_NULL && !(is_u(d, f, 0xFFFFFFFFu) && has_func(rvas, v->cg_functions, d->v[f].u)))
+                return "exposure sink function";
+            if (d->v[p].type == QS_JV_NULL) continue;
+            if (d->v[p].type != QS_JV_ARR || d->v[p].count == 0 || d->v[p].count > QS_CG_MAX_PATH ||
+                d->v[f].type == QS_JV_NULL)
+                return "exposure path";
+            uint32_t step = 0, last = 0;
+            for (uint32_t q = d->v[p].first; q; q = d->v[q].next, step++) {
+                uint32_t r = qs_jv_get(d, q, "rva"), vv = qs_jv_get(d, q, "via"), nm = qs_jv_get(d, q, "name");
+                if (!is_u(d, r, 0xFFFFFFFFu) || !has_func(rvas, v->cg_functions, d->v[r].u) || !one_of(d, vv, via, 3) ||
+                    !nm || (d->v[nm].type != QS_JV_STR && d->v[nm].type != QS_JV_NULL))
+                    return "exposure path step";
+                /* only the first step may be the ROOT (unless the path was cut before reaching it) */
+                if ((step == 0) != qs_jv_str_is(d, vv, "ROOT") && !(step == 0 && d->v[pt].type == QS_JV_TRUE))
+                    return "exposure path ROOT step";
+                last = r;
+            }
+            if (d->v[last].u != d->v[f].u) return "exposure path does not end at the sink's function";
+        }
     }
     return NULL;
 }
@@ -88,11 +152,6 @@ int qs_report_check(const char *json, size_t len, qs_report_view *v, const char 
     uint32_t cgn = qs_jv_get(d, 0, "call_graph");
     if (d->v[0].type != QS_JV_OBJ || d->v[0].count != (cgn ? 3u : 2u))
         FAIL("root must hold schema, canonical and optionally call_graph");
-    if (cgn) {
-        const char *w = check_call_graph(d, cgn, v);
-        if (w) FAIL(w);
-        v->call_graph = cgn;
-    }
     if (!qs_jv_str_is(d, qs_jv_get(d, 0, "schema"), QS_REPORT_SCHEMA)) FAIL("schema id");
     uint32_t c = qs_jv_get(d, 0, "canonical");
     if (c == 0 || d->v[c].type != QS_JV_OBJ) FAIL("canonical missing");
@@ -134,6 +193,11 @@ int qs_report_check(const char *json, size_t len, qs_report_view *v, const char 
     uint32_t ec = qs_jv_get(d, sum, "exit_class");
     if (ec == 0 || d->v[ec].type != QS_JV_INT || d->v[ec].neg || d->v[ec].u != (uint64_t)v->exit_class)
         FAIL("exit_class disagrees with the report content");
+    if (cgn) { /* after the findings: exposure paths name them */
+        const char *w = check_call_graph(d, cgn, v);
+        if (w) FAIL(w);
+        v->call_graph = cgn;
+    }
     return 0;
 fail:
     qs_report_view_free(v);

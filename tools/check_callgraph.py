@@ -9,6 +9,10 @@ For every report with a "call_graph" whose input is in SAMPLES_DIR (matched by s
        IMPORT_*  [REX] FF 15/25 disp32 -> slot == imports[id].slot_rva
   2. reachability is recomputed: breadth-first from ENTRY/EXPORT/TLS functions over
      CALL and TAIL_JMP edges; every function's "reachable" must match.
+  2b. exposure paths (SPEC D25): every path starts at an ENTRY/EXPORT/TLS function, each step
+     is an edge of the stated kind, the path is a shortest one (BFS distance), it ends at the
+     sink's function, and that function holds the sink site (the graph's own attribution);
+     IMMEDIATE sinks sit at their evidence's RVA; finding/evidence ids exist in the report.
   3. with MAP_DIR (MSVC linker MAP files, the ground truth of the corpus):
        - function precision: graph functions that start at a MAP symbol;
        - caller attribution: the MAP symbol at or before first_site is the edge's caller;
@@ -126,9 +130,48 @@ def main():
                     seen.add(c)
                     todo.append(c)
         r_bad = sum(1 for f in cg["functions"] if f["reachable"] != (f["rva"] in seen))
+        # exposure paths
+        dist = {}
+        frontier = [f["rva"] for f in cg["functions"] if set(f["roots"]) & {"ENTRY", "EXPORT", "TLS"}]
+        for a in frontier:
+            dist[a] = 0
+        while frontier:
+            nxt = []
+            for a in frontier:
+                for c in adj.get(a, []):
+                    if c not in dist:
+                        dist[c] = dist[a] + 1
+                        nxt.append(c)
+            frontier = nxt
+        ekind = {}
+        for e in cg["edges"]:
+            if "callee" in e:
+                ekind.setdefault((e["caller"], e["callee"]), set()).add(e["kind"])
+        roots_ok = {f["rva"] for f in cg["functions"] if set(f["roots"]) & {"ENTRY", "EXPORT", "TLS"}}
+        canon = r["canonical"]
+        evs = {e["id"]: e for e in canon["evidence"]}
+        x_bad = n_paths = 0
+        for x in cg.get("exposure_paths", []):
+            if x["finding"] >= len(canon["findings"]) or canon["findings"][x["finding"]]["algorithm"] != x["algorithm"]:
+                x_bad += 1
+            for sk in x["sinks"]:
+                ev = evs.get(sk["evidence"])
+                if ev is None or (sk["kind"] == "IMMEDIATE" and ev["location"]["rva"] != sk["site"]):
+                    x_bad += 1
+                if sk["path"] is None:
+                    if sk["function"] is not None and sk["function"] in dist:
+                        x_bad += 1  # reachable function but no path given
+                    continue
+                n_paths += 1
+                p = [st["rva"] for st in sk["path"]]
+                ok = p[0] in roots_ok and sk["path"][0]["via"] == "ROOT" and p[-1] == sk["function"]
+                ok = ok and all(sk["path"][i]["via"] in ekind.get((p[i - 1], p[i]), ()) for i in range(1, len(p)))
+                ok = ok and dist.get(sk["function"]) == len(p) - 1
+                x_bad += not ok
+        line_x = f" paths {n_paths} path_bad {x_bad}"
         line = f"{os.path.basename(sample)[:44]:44} funcs {len(funcs):5} edges {len(cg['edges']):5} " \
-               f"site_bad {e_bad} reach_bad {r_bad}"
-        bad += e_bad + r_bad
+               f"site_bad {e_bad} reach_bad {r_bad}" + line_x
+        bad += e_bad + r_bad + x_bad
         tot["edges"] += len(cg["edges"])
         tot["funcs"] += len(funcs)
         if mdir:
@@ -148,6 +191,13 @@ def main():
                         im = imports[e["import"]]
                         if im["name"] is not None and mimps.get(im["slot_rva"]) != im["name"]:
                             imp_bad += 1
+                for x in cg.get("exposure_paths", []):
+                    for sk in x["sinks"]:
+                        if sk["function"] is None:
+                            continue
+                        i = bisect.bisect_right(mfuncs, sk["site"]) - 1
+                        attr_n += 1
+                        attr_ok += i >= 0 and mfuncs[i] == sk["function"]
                 bad += imp_bad
                 tot["at_map"] += at_map
                 tot["attr_ok"] += attr_ok

@@ -67,14 +67,38 @@ typedef struct qs_callgraph {
     uint32_t bad_targets;         /* direct CALL to bytes outside executable sections */
     int complete;                 /* no budget reached here or in code analysis */
     int lists_omitted;            /* over QS_CG_MAX_*: counts only */
+    /* shortest-path tree of the reachability search (exposure paths, SPEC D25) */
+    uint32_t *parent;             /* per function: index of the caller it was first reached from; UINT32_MAX = root or unreached */
+    uint8_t *via;                 /* per function: QS_CGE_* of that edge (0 for a root) */
+    void *frag_;                  /* internal: .pdata ranges for function attribution */
+    uint32_t n_frag_;
 } qs_callgraph;
+
+/* Exposure paths (SPEC D25): a sink is a place where code uses a finding's evidence. */
+enum { QS_SINK_CODE_REFERENCE = 1, QS_SINK_IMMEDIATE = 2, QS_SINK_DATA_POINTER = 3 };
+#define QS_CG_MAX_SINKS_PER_FINDING 8u  /* paths listed per finding (shortest first); the rest are counted */
+#define QS_CG_MAX_PATH 256u             /* longer paths are cut (path_truncated) */
+typedef struct qs_cg_sink {
+    uint32_t finding;  /* final finding id */
+    uint32_t evidence; /* final evidence id */
+    uint32_t site;     /* instruction RVA (CODE_REFERENCE, IMMEDIATE) or pointer slot RVA (DATA_POINTER) */
+    uint8_t kind;      /* QS_SINK_* */
+    uint8_t pad[3];
+} qs_cg_sink;
+typedef struct qs_cg_finding_info { uint32_t id; const char *algorithm; } qs_cg_finding_info;
 
 /* code must have been analyzed with record_calls. t and pd may be NULL. */
 qs_rc qs_callgraph_build(const qs_code_result *code, const qs_pe *pe, const qs_pe_tables *t, const qs_pe_pdata *pd,
                          qs_callgraph *out);
 void qs_callgraph_free(qs_callgraph *g);
 /* Writes the "call_graph" object value (names from t). */
-void qs_callgraph_write(qs_json *j, const qs_callgraph *g, const qs_pe_tables *t, uint32_t indirect_total);
+/* Function holding the instruction at rva (index into funcs), or UINT32_MAX. */
+uint32_t qs_callgraph_func_of(const qs_callgraph *g, const qs_pe *pe, uint32_t rva);
+/* Writes the "call_graph" object value (names from t). sinks (sorted by finding) may be NULL;
+   findings lists every finding (id order) so findings without a sink are reported too. */
+void qs_callgraph_write(qs_json *j, const qs_callgraph *g, const qs_pe *pe, const qs_pe_tables *t,
+                        uint32_t indirect_total, const qs_cg_sink *sinks, uint32_t n_sinks,
+                        const qs_cg_finding_info *findings, uint32_t n_findings);
 
 #ifdef __cplusplus
 }

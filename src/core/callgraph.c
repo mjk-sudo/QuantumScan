@@ -278,7 +278,10 @@ qs_rc qs_callgraph_build(const qs_code_result *code, const qs_pe *pe, const qs_p
 
     /* 5. reachability: breadth-first from entry/export/TLS functions over CALL and TAIL_JMP */
     queue = (uint32_t *)malloc(((size_t)out->n_funcs + 1) * sizeof *queue);
-    if (!queue) goto done;
+    out->parent = (uint32_t *)malloc(((size_t)out->n_funcs + 1) * sizeof *out->parent);
+    out->via = (uint8_t *)calloc((size_t)out->n_funcs + 1, 1);
+    if (!queue || !out->parent || !out->via) goto done;
+    for (uint32_t i = 0; i < out->n_funcs; i++) out->parent[i] = UINT32_MAX;
     uint32_t qh = 0, qt = 0;
     for (uint32_t i = 0; i < out->n_funcs; i++)
         if (out->funcs[i].flags & (QS_CGF_ENTRY | QS_CGF_EXPORT | QS_CGF_TLS)) out->funcs[i].reachable = 1, queue[qt++] = i;
@@ -293,7 +296,10 @@ qs_rc qs_callgraph_build(const qs_code_result *code, const qs_pe *pe, const qs_p
         for (uint32_t k = lo; k < out->n_edges && out->edges[k].caller == f; k++) {
             if (out->edges[k].kind != QS_CGE_CALL && out->edges[k].kind != QS_CGE_TAIL_JMP) continue;
             uint32_t x = func_at(out, out->edges[k].callee);
-            if (x != UINT32_MAX && !out->funcs[x].reachable) out->funcs[x].reachable = 1, queue[qt++] = x;
+            if (x != UINT32_MAX && !out->funcs[x].reachable) {
+                out->funcs[x].reachable = 1, queue[qt++] = x;
+                out->parent[x] = queue[qh - 1], out->via[x] = out->edges[k].kind;
+            }
         }
     }
     out->reachable_funcs = qt;
@@ -303,6 +309,7 @@ qs_rc qs_callgraph_build(const qs_code_result *code, const qs_pe *pe, const qs_p
             if (k != UINT32_MAX) out->funcs[k].flags |= QS_CGF_CALLED;
         }
     if (out->n_funcs > QS_CG_MAX_FUNCS || out->n_edges > QS_CG_MAX_EDGES) out->lists_omitted = 1, out->complete = 0;
+    out->frag_ = fr, out->n_frag_ = nf, fr = NULL;
     rc = QS_RC_OK;
 done:
     free(fr);
@@ -318,7 +325,16 @@ void qs_callgraph_free(qs_callgraph *g) {
     if (!g) return;
     free(g->funcs);
     free(g->edges);
+    free(g->parent);
+    free(g->via);
+    free(g->frag_);
     memset(g, 0, sizeof *g);
+}
+
+uint32_t qs_callgraph_func_of(const qs_callgraph *g, const qs_pe *pe, uint32_t rva) {
+    uint32_t f;
+    if (!g || !pe || func_of(g, pe, (const frag *)g->frag_, g->n_frag_, rva, &f) != 0) return UINT32_MAX;
+    return func_at(g, f);
 }
 
 static const char *kind_name(uint8_t k) {
@@ -335,7 +351,101 @@ static void pool_str(qs_json *j, const qs_pe_tables *t, qs_str s) {
     else qs_json_strn(j, t->pool + s.off, s.len);
 }
 
-void qs_callgraph_write(qs_json *j, const qs_callgraph *g, const qs_pe_tables *t, uint32_t indirect_total) {
+typedef struct sink_row { uint32_t s, f, depth; uint8_t cls; } sink_row; /* cls: 0 reached, 1 code unreached, 2 data */
+
+static int sink_row_cmp(const void *a, const void *b) {
+    const sink_row *x = (const sink_row *)a, *y = (const sink_row *)b;
+    if (x->cls != y->cls) return x->cls < y->cls ? -1 : 1;
+    if (x->depth != y->depth) return x->depth < y->depth ? -1 : 1;
+    return x->s < y->s ? -1 : x->s > y->s;
+}
+
+static void func_name(qs_json *j, const qs_callgraph *g, const qs_pe_tables *t, uint32_t f) {
+    if (t && g->funcs[f].export_index != UINT32_MAX) pool_str(j, t, t->exports_v[g->funcs[f].export_index].name);
+    else qs_json_null(j);
+}
+
+static void write_exposure(qs_json *j, const qs_callgraph *g, const qs_pe *pe, const qs_pe_tables *t,
+                           const qs_cg_sink *sinks, uint32_t n_sinks, const qs_cg_finding_info *fi, uint32_t n_fi) {
+    static const char *const sk[] = {"", "CODE_REFERENCE", "IMMEDIATE", "DATA_POINTER"};
+    sink_row *rows = (sink_row *)malloc(((size_t)n_sinks + 1) * sizeof *rows);
+    uint32_t *path = (uint32_t *)malloc(QS_CG_MAX_PATH * sizeof *path);
+    qs_json_key(j, "exposure_paths");
+    qs_json_arr_begin(j);
+    uint32_t si = 0;
+    for (uint32_t k = 0; rows && path && k < n_fi; k++) {
+        while (si < n_sinks && sinks[si].finding < fi[k].id) si++;
+        uint32_t nr = 0, reached = 0;
+        for (uint32_t s = si; s < n_sinks && sinks[s].finding == fi[k].id; s++) {
+            sink_row r = {s, UINT32_MAX, UINT32_MAX, 2};
+            if (sinks[s].kind != QS_SINK_DATA_POINTER) {
+                r.f = qs_callgraph_func_of(g, pe, sinks[s].site);
+                r.cls = 1;
+                if (r.f != UINT32_MAX && g->funcs[r.f].reachable) {
+                    r.cls = 0, r.depth = 0;
+                    for (uint32_t x = r.f; g->parent[x] != UINT32_MAX && r.depth < g->n_funcs; x = g->parent[x]) r.depth++;
+                    reached++;
+                }
+            }
+            rows[nr++] = r;
+        }
+        if (nr > 1) qsort(rows, nr, sizeof *rows, sink_row_cmp);
+        qs_json_obj_begin(j);
+        qs_json_ku64(j, "finding", fi[k].id);
+        qs_json_kstr(j, "algorithm", fi[k].algorithm);
+        qs_json_ku64(j, "sinks_total", nr);
+        qs_json_ku64(j, "reachable_sinks", reached);
+        qs_json_key(j, "sinks");
+        qs_json_arr_begin(j);
+        for (uint32_t r = 0; r < nr && r < QS_CG_MAX_SINKS_PER_FINDING; r++) {
+            const qs_cg_sink *s = &sinks[rows[r].s];
+            qs_json_obj_begin(j);
+            qs_json_ku64(j, "evidence", s->evidence);
+            qs_json_kstr(j, "kind", sk[s->kind <= 3 ? s->kind : 0]);
+            qs_json_ku64(j, "site", s->site);
+            qs_json_key(j, "function");
+            if (rows[r].f != UINT32_MAX) qs_json_u64(j, g->funcs[rows[r].f].rva);
+            else qs_json_null(j);
+            qs_json_key(j, "path");
+            if (rows[r].cls != 0) {
+                qs_json_null(j);
+                qs_json_kbool(j, "path_truncated", 0);
+            } else {
+                /* root .. function: walk the parent links back, then write them in call order */
+                uint32_t n = 0, x = rows[r].f;
+                for (;;) {
+                    if (n == QS_CG_MAX_PATH) break;
+                    path[n++] = x;
+                    if (g->parent[x] == UINT32_MAX) break;
+                    x = g->parent[x];
+                }
+                int cut = g->parent[path[n - 1]] != UINT32_MAX;
+                qs_json_arr_begin(j);
+                for (uint32_t p = n; p-- > 0;) {
+                    uint32_t f = path[p];
+                    qs_json_obj_begin(j);
+                    qs_json_ku64(j, "rva", g->funcs[f].rva);
+                    qs_json_key(j, "name");
+                    func_name(j, g, t, f);
+                    qs_json_kstr(j, "via", g->parent[f] == UINT32_MAX ? "ROOT" : kind_name(g->via[f]));
+                    qs_json_obj_end(j);
+                }
+                qs_json_arr_end(j);
+                qs_json_kbool(j, "path_truncated", cut);
+            }
+            qs_json_obj_end(j);
+        }
+        qs_json_arr_end(j);
+        qs_json_obj_end(j);
+    }
+    qs_json_arr_end(j);
+    free(rows);
+    free(path);
+}
+
+void qs_callgraph_write(qs_json *j, const qs_callgraph *g, const qs_pe *pe, const qs_pe_tables *t,
+                        uint32_t indirect_total, const qs_cg_sink *sinks, uint32_t n_sinks,
+                        const qs_cg_finding_info *findings, uint32_t n_findings) {
     qs_json_obj_begin(j);
     qs_json_kbool(j, "complete", g->complete);
     qs_json_kstr(j, "resolves", "direct CALL/JMP and CALL/JMP through IAT slots; calls through registers or data are "
@@ -432,5 +542,6 @@ void qs_callgraph_write(qs_json *j, const qs_callgraph *g, const qs_pe_tables *t
     }
     qs_json_arr_end(j);
     free(id);
+    write_exposure(j, g, pe, t, sinks, n_sinks, findings, n_findings);
     qs_json_obj_end(j);
 }

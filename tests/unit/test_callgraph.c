@@ -137,7 +137,7 @@ static void imports_and_unresolved(void) {
     /* the JSON names the import and module, and parses as strict JSON */
     qs_json j;
     qs_json_init(&j, 0, 0);
-    qs_callgraph_write(&j, &g, &g_t, 5);
+    qs_callgraph_write(&j, &g, &g_pe, &g_t, 5, NULL, 0, NULL, 0);
     QS_CHECK(qs_json_finish(&j) == QS_RC_OK);
     QS_CHECK(strstr(j.buf, "\"name\":\"BCryptOpenAlgorithmProvider\"") != NULL);
     QS_CHECK(strstr(j.buf, "\"module\":\"kernel32.dll\"") != NULL);
@@ -223,9 +223,21 @@ static void leaf_edges_and_sections(void) {
 }
 
 /* the controller's checker accepts the graph as written and rejects tampered ones */
-static int check_with_graph(const char *cg) {
+static int check_with_graph_n(const char *cg, int n_findings) {
     qs_model m;
     qs_model_init(&m, 0);
+    for (int k = 0; k < n_findings; k++) { /* findings for exposure paths to name */
+        qs_evidence e;
+        memset(&e, 0, sizeof e);
+        e.kind = QS_EV_IMPORT, e.strength = QS_STR_WEAK, e.loc.rva = (uint32_t)(0x1800 + k);
+        uint32_t ei;
+        qs_model_add_evidence(&m, &e, "x", &ei);
+        qs_hypothesis h;
+        memset(&h, 0, sizeof h);
+        h.algorithm = 1, h.asset_class = 1, h.outcome = QS_OUT_UNRESOLVED, h.strength = QS_STR_WEAK;
+        h.reach = 1, h.runtime = 1;
+        qs_model_add_hypothesis(&m, &h, &ei, 1, NULL);
+    }
     qs_model_finalize(&m);
     qs_report_info info;
     memset(&info, 0, sizeof info);
@@ -243,6 +255,7 @@ static int check_with_graph(const char *cg) {
     qs_model_free(&m);
     return rc;
 }
+static int check_with_graph(const char *cg) { return check_with_graph_n(cg, 0); }
 
 static void checker_rejects_tampering(void) {
     setup();
@@ -251,7 +264,7 @@ static void checker_rejects_tampering(void) {
     build(c, 2, NULL, 0, NULL, 0, &g);
     qs_json j;
     qs_json_init(&j, 0, 0);
-    qs_callgraph_write(&j, &g, &g_t, 0);
+    qs_callgraph_write(&j, &g, &g_pe, &g_t, 0, NULL, 0, NULL, 0);
     QS_CHECK(qs_json_finish(&j) == QS_RC_OK);
     QS_CHECK(check_with_graph(j.buf) == 0);
     static const char *const bad[][2] = {
@@ -276,6 +289,66 @@ static void checker_rejects_tampering(void) {
     qs_callgraph_free(&g);
 }
 
+/* SPEC D25: exposure paths. entry A -> B (CALL) -> 0x1800 (TAIL_JMP); C is not reached. */
+static void exposure_paths(void) {
+    setup();
+    qs_code_call c[] = {C(0x1010, 0x1200, QS_CCALL_CALL), C(0x1210, 0x1800, QS_CCALL_JMP),
+                        C(0x1310, 0x1000, QS_CCALL_CALL)};
+    qs_code_root roots[] = {{0x1000, QS_CROOT_ENTRY, {0}}};
+    qs_callgraph g;
+    build(c, 3, roots, 1, NULL, 0, &g);
+    qs_cg_sink sk[] = {
+        {0, 0, 0x1810, QS_SINK_IMMEDIATE, {0}},      /* in the leaf 0x1800: reached in 2 steps */
+        {0, 0, 0x1320, QS_SINK_CODE_REFERENCE, {0}}, /* in C: not reached, no path */
+        {0, 0, 0x3008, QS_SINK_DATA_POINTER, {0}},   /* a data pointer: no function */
+    };
+    qs_cg_finding_info fi[] = {{0, "X25519"}, {1, "RSA"}};
+    QS_CHECK_EQ_U64(qs_callgraph_func_of(&g, &g_pe, 0x1810), 3); /* funcs: 0x1000, 0x1200, 0x1300, 0x1800 */
+    qs_json j;
+    qs_json_init(&j, 0, 0);
+    qs_callgraph_write(&j, &g, &g_pe, &g_t, 0, sk, 3, fi, 2);
+    QS_CHECK(qs_json_finish(&j) == QS_RC_OK);
+    QS_CHECK(strstr(j.buf, "\"finding\":0,\"algorithm\":\"X25519\",\"sinks_total\":3,\"reachable_sinks\":1") != NULL);
+    QS_CHECK(strstr(j.buf, "\"kind\":\"IMMEDIATE\",\"site\":6160,\"function\":6144,\"path\":[{\"rva\":4096,"
+                           "\"name\":null,\"via\":\"ROOT\"},{\"rva\":4608,\"name\":null,\"via\":\"CALL\"},{\"rva\":6144,"
+                           "\"name\":null,\"via\":\"TAIL_JMP\"}],\"path_truncated\":false") != NULL);
+    QS_CHECK(strstr(j.buf, "\"kind\":\"CODE_REFERENCE\",\"site\":4896,\"function\":4864,\"path\":null") != NULL);
+    QS_CHECK(strstr(j.buf, "\"kind\":\"DATA_POINTER\",\"site\":12296,\"function\":null,\"path\":null") != NULL);
+    QS_CHECK(strstr(j.buf, "\"finding\":1,\"algorithm\":\"RSA\",\"sinks_total\":0,\"reachable_sinks\":0,\"sinks\":[]") != NULL);
+    /* the controller's checker: valid as written; tampered paths are refused */
+    QS_CHECK(check_with_graph_n(j.buf, 2) == 0);
+    QS_CHECK(check_with_graph_n(j.buf, 1) == -1); /* finding 1 does not exist */
+    static const char *const bad[][2] = {
+        {"\"via\":\"ROOT\"}", "\"via\":\"CALL\"}"},                    /* the first step must be the root */
+        {"{\"rva\":4608,\"name\":null,\"via\":\"CALL\"}", "{\"rva\":4608,\"name\":null,\"via\":\"ROOT\"}"},
+        {"\"function\":6144,\"path\"", "\"function\":4864,\"path\""},    /* path does not end at the function */
+        {"{\"rva\":4608,", "{\"rva\":4609,"},                              /* step is not a listed function */
+        {"\"reachable_sinks\":1", "\"reachable_sinks\":4"},                /* more than sinks_total */
+    };
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++) {
+        const char *at = strstr(j.buf, bad[k][0]);
+        QS_CHECK(at != NULL);
+        if (!at) continue;
+        char t[8192];
+        QS_CHECK(j.len + 16 < sizeof t);
+        snprintf(t, sizeof t, "%.*s%s%s", (int)(at - j.buf), j.buf, bad[k][1], at + strlen(bad[k][0]));
+        QS_CHECK(check_with_graph_n(t, 2) == -1);
+    }
+    qs_json_free(&j);
+    /* order: reached code sinks, then unreached code, then data pointers, whatever their addresses */
+    g_pe.num_sections = 3;
+    g_pe.sections[2].va = 0x800, g_pe.sections[2].backed = 0x100, g_pe.sections[2].characteristics = 0x40000040u;
+    qs_cg_sink sk2[] = {{0, 0, 0x808, QS_SINK_DATA_POINTER, {0}}, {0, 0, 0x1320, QS_SINK_CODE_REFERENCE, {0}}};
+    qs_json_init(&j, 0, 0);
+    qs_callgraph_write(&j, &g, &g_pe, &g_t, 0, sk2, 2, fi, 1);
+    QS_CHECK(qs_json_finish(&j) == QS_RC_OK);
+    const char *pc = strstr(j.buf, "CODE_REFERENCE"), *pd = strstr(j.buf, "DATA_POINTER");
+    QS_CHECK(pc && pd && pc < pd);
+    qs_json_free(&j);
+    qs_callgraph_free(&g);
+}
+
 QS_TEST_MAIN(QS_T(direct_calls_and_attribution), QS_T(tail_jumps), QS_T(imports_and_unresolved),
              QS_T(address_taken_and_handlers), QS_T(reachability), QS_T(budget_marks_incomplete),
-             QS_T(checker_rejects_tampering), QS_T(leaf_edges_and_sections))
+             QS_T(checker_rejects_tampering), QS_T(leaf_edges_and_sections),
+             QS_T(exposure_paths))
