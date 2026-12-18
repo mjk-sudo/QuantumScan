@@ -369,15 +369,86 @@ static void func_name(qs_json *j, const qs_callgraph *g, const qs_pe_tables *t, 
     else qs_json_null(j);
 }
 
+/* SPEC D28: the root functions (ENTRY / EXPORT / TLS) from which a call chain of CALL and TAIL_JMP
+   edges reaches one of the given functions. Reverse breadth-first search over rev (CSR by callee). */
+typedef struct rname { const char *p; uint32_t n; } rname;
+static int rname_cmp(const void *a, const void *b) {
+    const rname *x = (const rname *)a, *y = (const rname *)b;
+    uint32_t k = x->n < y->n ? x->n : y->n;
+    int c = memcmp(x->p, y->p, k);
+    return c ? c : (x->n < y->n ? -1 : x->n > y->n);
+}
+static void write_reached_from(qs_json *j, const qs_callgraph *g, const qs_pe_tables *t, const uint32_t *rstart,
+                               const uint32_t *radj, const uint32_t *start, uint32_t n_start, uint32_t *stamp,
+                               uint32_t mark, uint32_t *queue, rname *names) {
+    uint32_t qh = 0, qt = 0, nn = 0;
+    for (uint32_t i = 0; i < n_start; i++)
+        if (start[i] != UINT32_MAX && stamp[start[i]] != mark) stamp[start[i]] = mark, queue[qt++] = start[i];
+    while (qh < qt) {
+        uint32_t f = queue[qh++];
+        const qs_cg_func *fn = &g->funcs[f];
+        if (fn->flags & (QS_CGF_ENTRY | QS_CGF_EXPORT | QS_CGF_TLS)) {
+            rname r = {NULL, 0};
+            if ((fn->flags & QS_CGF_EXPORT) && t && fn->export_index != UINT32_MAX) {
+                qs_str sn = t->exports_v[fn->export_index].name;
+                if (sn.off != QS_STR_NONE && (uint64_t)sn.off + sn.len <= t->pool_len) r.p = t->pool + sn.off, r.n = sn.len;
+            }
+            if (!r.p && (fn->flags & QS_CGF_ENTRY)) r.p = "<entry>", r.n = 7;
+            if (!r.p && (fn->flags & QS_CGF_TLS)) r.p = "<tls>", r.n = 5;
+            if (!r.p) r.p = "<export by ordinal>", r.n = 19;
+            names[nn++] = r;
+        }
+        for (uint32_t k = rstart[f]; k < rstart[f + 1]; k++)
+            if (stamp[radj[k]] != mark) stamp[radj[k]] = mark, queue[qt++] = radj[k];
+    }
+    if (nn > 1) qsort(names, nn, sizeof *names, rname_cmp);
+    uint32_t u = 0;
+    for (uint32_t i = 0; i < nn; i++)
+        if (u == 0 || rname_cmp(&names[i], &names[u - 1]) != 0) names[u++] = names[i];
+    qs_json_ku64(j, "reached_from_total", u);
+    qs_json_key(j, "reached_from");
+    qs_json_arr_begin(j);
+    for (uint32_t i = 0; i < u && i < QS_CG_MAX_REACHED_FROM; i++) qs_json_strn(j, names[i].p, names[i].n);
+    qs_json_arr_end(j);
+}
+
 static void write_exposure(qs_json *j, const qs_callgraph *g, const qs_pe *pe, const qs_pe_tables *t,
                            const qs_cg_sink *sinks, uint32_t n_sinks, const qs_cg_finding_info *fi, uint32_t n_fi) {
     static const char *const sk[] = {"", "CODE_REFERENCE", "IMMEDIATE", "DATA_POINTER"};
     sink_row *rows = (sink_row *)malloc(((size_t)n_sinks + 1) * sizeof *rows);
     uint32_t *path = (uint32_t *)malloc(QS_CG_MAX_PATH * sizeof *path);
+    /* reverse adjacency (callee -> callers) over CALL and TAIL_JMP edges, for reached_from */
+    uint32_t nf = g->n_funcs;
+    uint32_t *rstart = (uint32_t *)calloc((size_t)nf + 2, sizeof *rstart);
+    uint32_t *radj = (uint32_t *)malloc(((size_t)g->n_edges + 1) * sizeof *radj);
+    uint32_t *stamp = (uint32_t *)calloc((size_t)nf + 1, sizeof *stamp);
+    uint32_t *queue = (uint32_t *)malloc(((size_t)nf + 1) * sizeof *queue);
+    uint32_t *starts = (uint32_t *)malloc(((size_t)n_sinks + 1) * sizeof *starts);
+    rname *names = (rname *)malloc(((size_t)nf + 1) * sizeof *names);
+    int ok = rstart && radj && stamp && queue && starts && names;
+    for (uint32_t e = 0; ok && e < g->n_edges; e++) {
+        const qs_cg_edge *x = &g->edges[e];
+        if (x->kind != QS_CGE_CALL && x->kind != QS_CGE_TAIL_JMP) continue;
+        uint32_t ce = func_at(g, x->callee), cr = func_at(g, x->caller);
+        if (ce != UINT32_MAX && cr != UINT32_MAX) rstart[ce + 1]++;
+    }
+    for (uint32_t i = 0; ok && i < nf; i++) rstart[i + 1] += rstart[i];
+    {
+        uint32_t *fill = ok ? (uint32_t *)malloc(((size_t)nf + 1) * sizeof *fill) : NULL;
+        if (!fill) ok = 0;
+        for (uint32_t i = 0; ok && i < nf; i++) fill[i] = rstart[i];
+        for (uint32_t e = 0; ok && e < g->n_edges; e++) {
+            const qs_cg_edge *x = &g->edges[e];
+            if (x->kind != QS_CGE_CALL && x->kind != QS_CGE_TAIL_JMP) continue;
+            uint32_t ce = func_at(g, x->callee), cr = func_at(g, x->caller);
+            if (ce != UINT32_MAX && cr != UINT32_MAX) radj[fill[ce]++] = cr;
+        }
+        free(fill);
+    }
     qs_json_key(j, "exposure_paths");
     qs_json_arr_begin(j);
     uint32_t si = 0;
-    for (uint32_t k = 0; rows && path && k < n_fi; k++) {
+    for (uint32_t k = 0; ok && rows && path && k < n_fi; k++) {
         while (si < n_sinks && sinks[si].finding < fi[k].id) si++;
         uint32_t nr = 0, reached = 0;
         for (uint32_t s = si; s < n_sinks && sinks[s].finding == fi[k].id; s++) {
@@ -416,6 +487,12 @@ static void write_exposure(qs_json *j, const qs_callgraph *g, const qs_pe *pe, c
             free(fs);
         }
         qs_json_arr_end(j);
+        {
+            uint32_t ns = 0;
+            for (uint32_t r = 0; r < nr; r++)
+                if (rows[r].f != UINT32_MAX) starts[ns++] = rows[r].f;
+            write_reached_from(j, g, t, rstart, radj, starts, ns, stamp, k + 1, queue, names);
+        }
         qs_json_key(j, "sinks");
         qs_json_arr_begin(j);
         for (uint32_t r = 0; r < nr && r < QS_CG_MAX_SINKS_PER_FINDING; r++) {
@@ -460,8 +537,15 @@ static void write_exposure(qs_json *j, const qs_callgraph *g, const qs_pe *pe, c
         qs_json_obj_end(j);
     }
     qs_json_arr_end(j);
+    if (!ok) j->err = QS_RC_NO_MEMORY;
     free(rows);
     free(path);
+    free(rstart);
+    free(radj);
+    free(stamp);
+    free(queue);
+    free(starts);
+    free(names);
 }
 
 void qs_callgraph_write(qs_json *j, const qs_callgraph *g, const qs_pe *pe, const qs_pe_tables *t,

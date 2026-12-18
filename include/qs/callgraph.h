@@ -78,6 +78,7 @@ typedef struct qs_callgraph {
 enum { QS_SINK_CODE_REFERENCE = 1, QS_SINK_IMMEDIATE = 2, QS_SINK_DATA_POINTER = 3 };
 #define QS_CG_MAX_SINKS_PER_FINDING 8u  /* paths listed per finding (shortest first); the rest are counted */
 #define QS_CG_MAX_PATH 256u             /* longer paths are cut (path_truncated) */
+#define QS_CG_MAX_REACHED_FROM 4096u    /* root names listed per finding (all counted) */
 typedef struct qs_cg_sink {
     uint32_t finding;  /* final finding id */
     uint32_t evidence; /* final evidence id */

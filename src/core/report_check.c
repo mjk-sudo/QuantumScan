@@ -193,6 +193,14 @@ static const char *check_functions_edges(const qs_jv *d, uint32_t fn, uint32_t i
                 return "exposure sink_functions entry";
             pv = d->v[q].u, f0 = 0;
         }
+        /* SPEC D28: roots that reach a sink function; a root reaching one makes a sink reachable */
+        uint32_t rft = qs_jv_get(d, x, "reached_from_total"), rf = qs_jv_get(d, x, "reached_from");
+        if (!is_u(d, rft, 0xFFFFFFFFu) || !rf || d->v[rf].type != QS_JV_ARR ||
+            d->v[rf].count != (d->v[rft].u < QS_CG_MAX_REACHED_FROM ? d->v[rft].u : QS_CG_MAX_REACHED_FROM))
+            return "exposure reached_from";
+        if ((d->v[rft].u == 0) != (d->v[rs].u == 0)) return "exposure reached_from disagrees with reachable_sinks";
+        for (uint32_t q = d->v[rf].first; q; q = d->v[q].next)
+            if (d->v[q].type != QS_JV_STR) return "exposure reached_from name";
         for (uint32_t s = d->v[sl].first; s; s = d->v[s].next) {
             uint32_t f = qs_jv_get(d, s, "function"), p = qs_jv_get(d, s, "path"), pt = qs_jv_get(d, s, "path_truncated");
             if (!is_u(d, qs_jv_get(d, s, "evidence"), 0xFFFFFFFFu) || !one_of(d, qs_jv_get(d, s, "kind"), sk, 3) ||
@@ -221,7 +229,9 @@ static const char *check_functions_edges(const qs_jv *d, uint32_t fn, uint32_t i
     return NULL;
 }
 
-int qs_report_check(const char *json, size_t len, qs_report_view *v, const char **why) {
+int qs_report_check(const char *json, size_t len, qs_report_view *v, const char **why);
+
+static int check_impl(const char *json, size_t len, qs_report_view *v, const char **why, int saved) {
     static const char *dummy;
     if (why == NULL) why = &dummy;
     *why = NULL;
@@ -233,7 +243,9 @@ int qs_report_check(const char *json, size_t len, qs_report_view *v, const char 
     if (qs_jv_parse(&v->doc, json, len, 0) != 0) FAIL("not strict JSON");
     const qs_jv *d = &v->doc;
     uint32_t cgn = qs_jv_get(d, 0, "call_graph"), hmn = qs_jv_get(d, 0, "heatmap");
-    if (d->v[0].type != QS_JV_OBJ || d->v[0].count != 2u + (cgn != 0) + (hmn != 0))
+    uint32_t rmn = saved ? qs_jv_get(d, 0, "run_metadata") : 0;
+    if (saved && (!rmn || d->v[rmn].type != QS_JV_OBJ)) FAIL("saved report without run_metadata");
+    if (d->v[0].type != QS_JV_OBJ || d->v[0].count != 2u + (cgn != 0) + (hmn != 0) + (rmn != 0))
         FAIL("root must hold schema, canonical and optionally call_graph and heatmap");
     if (!qs_jv_str_is(d, qs_jv_get(d, 0, "schema"), QS_REPORT_SCHEMA)) FAIL("schema id");
     uint32_t c = qs_jv_get(d, 0, "canonical");
@@ -296,4 +308,11 @@ void qs_report_view_free(qs_report_view *v) {
     if (v == NULL) return;
     qs_jv_free(&v->doc);
     v->canonical = 0;
+}
+
+int qs_report_check(const char *json, size_t len, qs_report_view *v, const char **why) {
+    return check_impl(json, len, v, why, 0);
+}
+int qs_report_check_saved(const char *json, size_t len, qs_report_view *v, const char **why) {
+    return check_impl(json, len, v, why, 1);
 }

@@ -31,6 +31,8 @@ typedef struct qs_report_view {
 
 /* 0 if valid; otherwise -1 and *why names the first violation (static string). */
 int qs_report_check(const char *json, size_t len, qs_report_view *v, const char **why);
+/* The same checks on a report as quantumscan saves it (with "run_metadata"; SPEC D28). */
+int qs_report_check_saved(const char *json, size_t len, qs_report_view *v, const char **why);
 void qs_report_view_free(qs_report_view *v);
 
 #ifdef __cplusplus

@@ -36,6 +36,7 @@
 #include "proto.h"
 #include "qs/cbom.h"
 #include "qs/depmap.h"
+#include "qs/impact.h"
 #include "qs/input.h"
 #include "qs/json.h"
 #include "qs/model.h"
@@ -621,14 +622,131 @@ static int usage(void) {
           "                   [--impl masm|c]\n"
           "                   [--timeout-ms N] [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
           "exit: 0 complete, no SUPPORTED finding (NOT 'no crypto'); 1 SUPPORTED finding; 2 partial;\n"
-          "      3 failed/unsupported; 64 usage; 65 signature DB refused\n",
+          "      3 failed/unsupported; 64 usage; 65 signature DB refused\n"
+          "       quantumscan --compare OLD_REPORT.json NEW_REPORT.json [--out FILE]\n"
+          "exit: 0 no finding changed; 1 a finding was added, removed or changed; 3 a report is invalid\n",
           stderr);
     return EXIT_USAGE;
+}
+
+#define MAX_REPORT_BYTES (256u << 20)
+/* reads a saved report; NULL if unreadable or too large */
+static char *read_report(const wchar_t *path, size_t *len) {
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return NULL;
+    char *buf = NULL;
+    size_t cap = 0, n = 0;
+    for (;;) {
+        if (n == cap) {
+            if (cap >= MAX_REPORT_BYTES) { free(buf); fclose(f); return NULL; }
+            cap = cap ? cap * 2 : 1u << 16;
+            char *nb = (char *)realloc(buf, cap + 1);
+            if (!nb) { free(buf); fclose(f); return NULL; }
+            buf = nb;
+        }
+        size_t r = fread(buf + n, 1, cap - n, f);
+        n += r;
+        if (r == 0) break;
+    }
+    fclose(f);
+    buf[n] = 0;
+    *len = n;
+    return buf;
+}
+
+/* SPEC D28: quantumscan --compare OLD NEW [--out FILE] */
+static int compare_main(int argc, wchar_t **argv) {
+    const wchar_t *paths[2] = {NULL, NULL}, *out = NULL;
+    int np = 0;
+    for (int i = 1; i < argc; i++) {
+        if (wcscmp(argv[i], L"--compare") == 0) continue;
+        if (wcscmp(argv[i], L"--state-dir") == 0 && i + 1 < argc) { i++; continue; } /* not used here */
+        if (wcscmp(argv[i], L"--out") == 0) {
+            if (i + 1 >= argc || wcsncmp(argv[i + 1], L"--", 2) == 0) {
+                fputs("quantumscan: option --out needs a value\n", stderr);
+                return usage();
+            }
+            out = argv[++i];
+        } else if (wcsncmp(argv[i], L"--", 2) == 0 || np == 2) {
+            fwprintf(stderr, L"quantumscan: unexpected argument %ls\n", argv[i]);
+            return usage();
+        } else {
+            paths[np++] = argv[i];
+        }
+    }
+    if (np != 2) return usage();
+    char *txt[2] = {NULL, NULL};
+    size_t len[2] = {0, 0};
+    qs_report_view v[2];
+    memset(v, 0, sizeof v);
+    char names[2][3 * MAX_PATH];
+    int rc = 3, ok = 1;
+    for (int k = 0; k < 2 && ok; k++) {
+        to_utf8(paths[k], names[k], sizeof names[k]);
+        const char *why = NULL;
+        txt[k] = read_report(paths[k], &len[k]);
+        if (!txt[k]) fprintf(stderr, "quantumscan: cannot read report %s\n", names[k]), ok = 0;
+        else if (qs_report_check_saved(txt[k], len[k], &v[k], &why) != 0)
+            fprintf(stderr, "quantumscan: %s is not a valid QuantumScan report: %s\n", names[k], why ? why : "?"), ok = 0;
+    }
+    if (ok) {
+        qs_json j;
+        qs_json_init(&j, 0, 0);
+        qs_impact_summary s;
+        if (qs_impact_write(&j, &v[0].doc, names[0], &v[1].doc, names[1], &s) == QS_RC_OK && qs_json_finish(&j) == QS_RC_OK) {
+            printf("compare %s -> %s\n", names[0], names[1]);
+            printf("  findings: %u added, %u removed, %u changed, %u unchanged; SUPPORTED %u -> %u\n", s.added, s.removed,
+                   s.changed, s.unchanged, s.supported_before, s.supported_after);
+            qs_jv d;
+            if (qs_jv_parse(&d, j.buf, j.len, 0) == 0) { /* one line per change, from the document itself */
+                uint32_t ch = qs_jv_get(&d, 0, "changes");
+                for (uint32_t c = ch ? d.v[ch].first : 0; c; c = d.v[c].next) {
+                    char kind[16], alg[48], cls[48], df[160] = "";
+                    qs_jv_str_copy(&d, qs_jv_get(&d, c, "change"), kind, sizeof kind);
+                    qs_jv_str_copy(&d, qs_jv_get(&d, c, "algorithm"), alg, sizeof alg);
+                    qs_jv_str_copy(&d, qs_jv_get(&d, c, "asset_class"), cls, sizeof cls);
+                    uint32_t dl = qs_jv_get(&d, c, "differences");
+                    for (uint32_t x = dl ? d.v[dl].first : 0; x; x = d.v[x].next) {
+                        char one[24];
+                        qs_jv_str_copy(&d, x, one, sizeof one);
+                        strncat_s(df, sizeof df, df[0] ? ", " : " (", _TRUNCATE);
+                        strncat_s(df, sizeof df, one, _TRUNCATE);
+                    }
+                    if (df[0]) strncat_s(df, sizeof df, ")", _TRUNCATE);
+                    printf("  %-8s %-24s %s%s\n", kind, alg, cls, df);
+                }
+                if (!qs_jv_get(&d, 0, "same_db") || d.v[qs_jv_get(&d, 0, "same_db")].type != QS_JV_TRUE)
+                    printf("  note: the two reports used different signature DBs; a change may come from the DB\n");
+                if (d.v[qs_jv_get(&d, 0, "same_tool")].type != QS_JV_TRUE)
+                    printf("  note: the two reports come from different QuantumScan versions\n");
+                if (d.v[qs_jv_get(&d, 0, "same_input")].type == QS_JV_TRUE)
+                    printf("  note: both reports describe the same file (same SHA-256)\n");
+                qs_jv_free(&d);
+            }
+            rc = s.added || s.removed || s.changed ? 1 : 0;
+            if (out) {
+                FILE *f = _wfopen(out, L"wb");
+                if (!(f && fwrite(j.buf, 1, j.len, f) == j.len && fclose(f) == 0)) {
+                    if (f) fclose(f);
+                    fputs("quantumscan: impact report NOT written\n", stderr);
+                    rc = 3;
+                }
+            }
+        }
+        qs_json_free(&j);
+    }
+    for (int k = 0; k < 2; k++) {
+        if (v[k].doc.v) qs_report_view_free(&v[k]);
+        free(txt[k]);
+    }
+    return rc;
 }
 
 int wmain(int argc, wchar_t **argv) {
     opts o = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, L"masm", 0, 120000, 4096, 300};
     g_human = stdout;
+    for (int i = 1; i < argc && wcscmp(argv[i], L"--") != 0; i++) /* compare mode, wherever --compare is */
+        if (wcscmp(argv[i], L"--compare") == 0) return compare_main(argc, argv);
     /* Options may come before or after the files; "--" ends option parsing. An option whose
        value is missing (end of line, or another "--option") is a usage error, never a file. */
     wchar_t **files = (wchar_t **)calloc((size_t)argc + 1, sizeof *files);

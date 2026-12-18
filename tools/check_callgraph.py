@@ -151,8 +151,36 @@ def main():
         canon = r["canonical"]
         evs = {e["id"]: e for e in canon["evidence"]}
         x_bad = n_paths = 0
+        radj = {}
+        for e in cg["edges"]:
+            if e["kind"] in ("CALL", "TAIL_JMP"):
+                radj.setdefault(e["callee"], []).append(e["caller"])
+        fby = {f["rva"]: f for f in cg["functions"]}
+
+        def root_name(f):
+            ro = set(f["roots"])
+            if "EXPORT" in ro and f["name"] is not None:
+                return f["name"]
+            if "ENTRY" in ro:
+                return "<entry>"
+            if "TLS" in ro:
+                return "<tls>"
+            return "<export by ordinal>"
         for x in cg.get("exposure_paths", []):
             if x["finding"] >= len(canon["findings"]) or canon["findings"][x["finding"]]["algorithm"] != x["algorithm"]:
+                x_bad += 1
+            # SPEC D28: reached_from = names of roots with a CALL/TAIL_JMP chain to a sink function
+            seen_r = set(x["sink_functions"])
+            todo = list(seen_r)
+            while todo:
+                for c in radj.get(todo.pop(), []):
+                    if c not in seen_r:
+                        seen_r.add(c)
+                        todo.append(c)
+            want = sorted({root_name(fby[a]) for a in seen_r
+                           if a in fby and set(fby[a]["roots"]) & {"ENTRY", "EXPORT", "TLS"}},
+                          key=lambda s: s.encode())
+            if x["reached_from_total"] != len(want) or x["reached_from"] != want[:4096]:
                 x_bad += 1
             for sk in x["sinks"]:
                 ev = evs.get(sk["evidence"])

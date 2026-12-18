@@ -99,11 +99,13 @@
           "type": "array",
           "items": {
             "type": "object", "additionalProperties": false,
-            "required": ["finding", "algorithm", "sinks_total", "reachable_sinks", "sink_functions", "sinks"],
+            "required": ["finding", "algorithm", "sinks_total", "reachable_sinks", "sink_functions", "reached_from_total", "reached_from", "sinks"],
             "properties": {
               "finding": { "$ref": "#/$defs/u32" }, "algorithm": { "type": "string" },
               "sinks_total": { "$ref": "#/$defs/u32" }, "reachable_sinks": { "$ref": "#/$defs/u32" },
               "sink_functions": { "type": "array", "items": { "$ref": "#/$defs/u32" } },
+              "reached_from_total": { "$ref": "#/$defs/u32" },
+              "reached_from": { "type": "array", "items": { "type": "string" }, "maxItems": 4096 },
               "sinks": {
                 "type": "array", "maxItems": 8,
                 "items": {
