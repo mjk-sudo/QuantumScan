@@ -6,6 +6,8 @@
  *     --jsonl           write JSON reports to stdout, one per line (human summary -> stderr)
  *     --cbom-dir DIR    also write one CycloneDX 1.6 CBOM per input into DIR (cbom.h)
  *     --call-graph      add the interprocedural call graph to each report (callgraph.h, SPEC D24)
+ *     --dep-map FILE    write the cross-module dependency map of all inputs to FILE (depmap.h, SPEC D26;
+ *                       turns --call-graph on)
  *     --impl masm|c     scanner kernel (default masm); never changes the canonical report
  *     --timeout-ms N    wall-clock limit per file (default 120000)
  *     --mem-mb N        worker memory limit (default 4096)
@@ -33,6 +35,7 @@
 
 #include "proto.h"
 #include "qs/cbom.h"
+#include "qs/depmap.h"
 #include "qs/input.h"
 #include "qs/json.h"
 #include "qs/model.h"
@@ -46,7 +49,7 @@
 #define EXIT_DB 65
 
 typedef struct opts {
-    const wchar_t *db, *json_dir, *worker, *fault, *state_dir, *cbom_dir;
+    const wchar_t *db, *json_dir, *worker, *fault, *state_dir, *cbom_dir, *dep_map;
     int jsonl;
     const wchar_t *impl;
     int call_graph;
@@ -449,6 +452,11 @@ static int trim_trailing_separator(const wchar_t *path, wchar_t *out, size_t cap
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+static char *g_dm_json[QS_DEPMAP_MAX_MODULES];
+static size_t g_dm_len[QS_DEPMAP_MAX_MODULES];
+static char *g_dm_name[QS_DEPMAP_MAX_MODULES];
+static uint32_t g_dm_n;
+
 static int process_file(const opts *o, const wchar_t *worker, const wchar_t *path_arg, const db_ctx *dc,
                         uint32_t index, uint32_t total) {
     char started[32], finished[32], host[256] = "?", path8[3 * MAX_PATH];
@@ -591,12 +599,21 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
             cls = cls < 3 ? 3 : cls;
         }
     }
+    if (o->dep_map && g_dm_n < QS_DEPMAP_MAX_MODULES) { /* kept for the dependency map (SPEC D26) */
+        const wchar_t *base = wcsrchr(full, L'\\');
+        char name8[3 * MAX_PATH];
+        to_utf8(base ? base + 1 : full, name8, sizeof name8);
+        g_dm_json[g_dm_n] = json, g_dm_len[g_dm_n] = json_len, g_dm_name[g_dm_n] = _strdup(name8);
+        g_dm_n++;
+        return cls;
+    }
     free(json);
     return cls;
 }
 
 static int usage(void) {
-    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--call-graph] [--impl masm|c]\n"
+    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--call-graph] [--dep-map FILE]\n"
+          "                   [--impl masm|c]\n"
           "                   [--timeout-ms N] [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
           "exit: 0 complete, no SUPPORTED finding (NOT 'no crypto'); 1 SUPPORTED finding; 2 partial;\n"
           "      3 failed/unsupported; 64 usage; 65 signature DB refused\n",
@@ -605,7 +622,7 @@ static int usage(void) {
 }
 
 int wmain(int argc, wchar_t **argv) {
-    opts o = {NULL, NULL, NULL, NULL, NULL, NULL, 0, L"masm", 0, 120000, 4096, 300};
+    opts o = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, L"masm", 0, 120000, 4096, 300};
     g_human = stdout;
     /* Options may come before or after the files; "--" ends option parsing. An option whose
        value is missing (end of line, or another "--option") is a usage error, never a file. */
@@ -625,6 +642,7 @@ int wmain(int argc, wchar_t **argv) {
         if (wcscmp(a, L"--db") == 0) o.db = val;
         else if (wcscmp(a, L"--json-dir") == 0) o.json_dir = val;
         else if (wcscmp(a, L"--cbom-dir") == 0) o.cbom_dir = val;
+        else if (wcscmp(a, L"--dep-map") == 0) o.dep_map = val, o.call_graph = 1;
         else if (wcscmp(a, L"--impl") == 0) o.impl = val;
         else if (wcscmp(a, L"--worker") == 0) o.worker = val;
         else if (wcscmp(a, L"--worker-fault") == 0) o.fault = val;
@@ -638,7 +656,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         i++;
     }
-    if (nfiles == 0 || (wcscmp(o.impl, L"masm") != 0 && wcscmp(o.impl, L"c") != 0) || o.timeout_ms == 0 ||
+    if (nfiles == 0 || (o.dep_map && (uint32_t)nfiles > QS_DEPMAP_MAX_MODULES) || (wcscmp(o.impl, L"masm") != 0 && wcscmp(o.impl, L"c") != 0) || o.timeout_ms == 0 ||
         o.mem_mb < 64 || o.mem_mb > (1u << 20) || o.cpu_s == 0 || o.cpu_s > 86400)
         return usage();
     if (o.jsonl) g_human = stderr;
@@ -685,6 +703,23 @@ int wmain(int argc, wchar_t **argv) {
     for (int i = 0; i < nfiles; i++) {
         int c = process_file(&o, worker, files[i], &dc, (uint32_t)(i + 1), total);
         if (c > worst) worst = c;
+    }
+    if (o.dep_map) {
+        qs_json dj;
+        qs_json_init(&dj, 0, 0);
+        int ok = qs_depmap_write(&dj, (const char *const *)g_dm_json, g_dm_len, (const char *const *)g_dm_name, g_dm_n) ==
+                     QS_RC_OK &&
+                 qs_json_finish(&dj) == QS_RC_OK;
+        FILE *f = ok ? _wfopen(o.dep_map, L"wb") : NULL;
+        if (f && fwrite(dj.buf, 1, dj.len, f) == dj.len && fclose(f) == 0) {
+            fprintf(g_human, "dependency map: %u modules written\n", g_dm_n);
+        } else {
+            if (f) fclose(f);
+            fprintf(g_human, "dependency map: NOT written\n");
+            worst = 3;
+        }
+        qs_json_free(&dj);
+        for (uint32_t i = 0; i < g_dm_n; i++) free(g_dm_json[i]), free(g_dm_name[i]);
     }
     static const char *const meaning[] = {
         "analysis complete, no SUPPORTED finding in scope (this is NOT a statement that no crypto exists)",

@@ -213,6 +213,17 @@ def main():
               all("call_graph" not in r for r in r1) and all("call_graph" in r for r in r2))
         v = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, cg_dir], capture_output=True, text=True)
         check("call-graph: reports validate against schema", v.returncode == 0, v.stdout[-300:])
+        # --dep-map (SPEC D26): one map for all inputs; turns the call graph on
+        dmf = os.path.join(work, "deps.json")
+        rc3, out3, err3 = run(["--db", DB, "--jsonl", "--dep-map", dmf, found, plain], state)
+        check("dep-map: same exit code", rc3 == rc1, f"{rc3} {rc1}")
+        ok = os.path.exists(dmf)
+        dm = json.load(open(dmf)) if ok else {}
+        check("dep-map: written, one module per input",
+              ok and dm.get("schema") == "quantumscan-depmap/1" and len(dm.get("modules", [])) == 2, err3[-200:])
+        check("dep-map: reports carry the call graph", all("call_graph" in r for r in jsonl_reports(out3)))
+        rc4, _, err4 = run(["--db", DB, found, "--dep-map"], state)
+        check("dep-map: missing file name -> 64", rc4 == 64 and "--dep-map needs a value" in err4, f"rc={rc4}")
         # "--" ends options: what follows is a file even if it starts with "--"
         rc, out, _ = run(["--db", DB, "--", "--not-an-option"], state)
         check("'--' then '--name' is scanned as a file (NOT_FOUND, 3)", rc == 3 and "NOT_FOUND" in out, f"rc={rc}")

@@ -392,3 +392,12 @@ controller's checker refuses 5 tampered variants and an unknown finding); plante
 **Limits.** Paths follow direct calls and tail jumps only. At most 8 sinks per finding are
 listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 (`path_truncated`).
+
+## Cross-module dependency map (SPEC D26, 2026-12-18)
+
+- `quantumscan --dep-map FILE` keeps each final report and writes one map: modules (with findings), dependencies (imported / resolved / through forwarders / call sites), unscanned modules, unresolved imports (BY_ORDINAL, NO_CALL_GRAPH, FORWARDER_NOT_RESOLVED, NO_NAMED_EXPORT_FUNCTION) and crypto_reach.
+- Call graph additions it needs: `exposure_paths[].sink_functions` (all functions holding a code sink, uncapped), `functions[].export_names` (every alias), `forwarders`.
+- First real run (certutil + crypt32/ncrypt/bcrypt/bcryptprimitives/ncryptprov) left 36 imports unresolved. Cause 1: crypt32 exports one function under several names (CertAddCRLContextToStore / CertAddCTLContextToStore / CertAddCertificateContextToStore all at 0x7F0B0) and the report kept one name; fixed with `export_names` -> 23 left. Cause 2: certutil imports BCrypt* from ncrypt.dll, which forwards them to bcrypt; fixed by following forwarders -> 0 left (23 resolved through forwarders).
+- Check: certutil + 10 System32 crypto DLLs: `tools/check_depmap.py` recomputes 23 dependencies, 0 unresolved, 103 crypto_reach entries from the reports alone: all MATCH; a map with one calls_inside changed is reported DIFFER. 11/11 reports valid against the schema.
+- Tests: `test_depmap` (3 cases on hand-written reports: aliases, forwarders, ordinals, unscanned and ambiguous modules, missing call graph); 9/9 planted bugs caught (1 more, accepting "module.#ordinal" forwarders, survives: such a target can never match an export name, so it is equivalent). test_cli: 4 --dep-map checks. Full CI exit 0 (29/27/29 unit tests, 6 fuzzers 0 crashes).
+- Limits: only imports that code calls are in the call graph (data references to IAT slots are not); delay-load imports are not linked; reach inside the imported module follows direct calls and tail jumps only; DATA_POINTER sinks (e.g. bcrypt CNG name tables) have no function, so a module can depend on a module with findings without any crypto_reach entry.

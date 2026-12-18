@@ -308,13 +308,13 @@ static void exposure_paths(void) {
     qs_json_init(&j, 0, 0);
     qs_callgraph_write(&j, &g, &g_pe, &g_t, 0, sk, 3, fi, 2);
     QS_CHECK(qs_json_finish(&j) == QS_RC_OK);
-    QS_CHECK(strstr(j.buf, "\"finding\":0,\"algorithm\":\"X25519\",\"sinks_total\":3,\"reachable_sinks\":1") != NULL);
+    QS_CHECK(strstr(j.buf, "\"finding\":0,\"algorithm\":\"X25519\",\"sinks_total\":3,\"reachable_sinks\":1,\"sink_functions\":[4864,6144]") != NULL);
     QS_CHECK(strstr(j.buf, "\"kind\":\"IMMEDIATE\",\"site\":6160,\"function\":6144,\"path\":[{\"rva\":4096,"
                            "\"name\":null,\"via\":\"ROOT\"},{\"rva\":4608,\"name\":null,\"via\":\"CALL\"},{\"rva\":6144,"
                            "\"name\":null,\"via\":\"TAIL_JMP\"}],\"path_truncated\":false") != NULL);
     QS_CHECK(strstr(j.buf, "\"kind\":\"CODE_REFERENCE\",\"site\":4896,\"function\":4864,\"path\":null") != NULL);
     QS_CHECK(strstr(j.buf, "\"kind\":\"DATA_POINTER\",\"site\":12296,\"function\":null,\"path\":null") != NULL);
-    QS_CHECK(strstr(j.buf, "\"finding\":1,\"algorithm\":\"RSA\",\"sinks_total\":0,\"reachable_sinks\":0,\"sinks\":[]") != NULL);
+    QS_CHECK(strstr(j.buf, "\"finding\":1,\"algorithm\":\"RSA\",\"sinks_total\":0,\"reachable_sinks\":0,\"sink_functions\":[],\"sinks\":[]") != NULL);
     /* the controller's checker: valid as written; tampered paths are refused */
     QS_CHECK(check_with_graph_n(j.buf, 2) == 0);
     QS_CHECK(check_with_graph_n(j.buf, 1) == -1); /* finding 1 does not exist */

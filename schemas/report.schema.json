@@ -35,12 +35,14 @@
         "functions": {
           "type": "array", "maxItems": 100000,
           "items": {
-            "type": "object", "additionalProperties": false, "required": ["rva", "name", "roots", "reachable"],
+            "type": "object", "additionalProperties": false,
+            "required": ["rva", "name", "roots", "reachable", "export_names"],
             "properties": {
               "rva": { "$ref": "#/$defs/u32" },
               "name": { "type": ["string", "null"] },
               "roots": { "type": "array", "items": { "enum": ["ENTRY", "EXPORT", "TLS", "PDATA", "CALL_TARGET", "ADDRESS_TAKEN", "TAIL_CALL_TARGET", "UNWIND_HANDLER"] } },
-              "reachable": { "type": "boolean" }
+              "reachable": { "type": "boolean" },
+              "export_names": { "type": "array", "items": { "type": "string" } }
             }
           }
         },
@@ -69,14 +71,22 @@
             "oneOf": [{ "required": ["callee"] }, { "required": ["import"] }]
           }
         },
+        "forwarders": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["name", "target"],
+            "properties": { "name": { "type": "string" }, "target": { "type": "string" } }
+          }
+        },
         "exposure_paths": {
           "type": "array",
           "items": {
             "type": "object", "additionalProperties": false,
-            "required": ["finding", "algorithm", "sinks_total", "reachable_sinks", "sinks"],
+            "required": ["finding", "algorithm", "sinks_total", "reachable_sinks", "sink_functions", "sinks"],
             "properties": {
               "finding": { "$ref": "#/$defs/u32" }, "algorithm": { "type": "string" },
               "sinks_total": { "$ref": "#/$defs/u32" }, "reachable_sinks": { "$ref": "#/$defs/u32" },
+              "sink_functions": { "type": "array", "items": { "$ref": "#/$defs/u32" } },
               "sinks": {
                 "type": "array", "maxItems": 8,
                 "items": {

@@ -75,12 +75,22 @@ static const char *check_functions_edges(const qs_jv *d, uint32_t fn, uint32_t i
         if (!ro || d->v[ro].type != QS_JV_ARR) return "call_graph function roots";
         for (uint32_t k = d->v[ro].first; k; k = d->v[k].next)
             if (!one_of(d, k, roots, 8)) return "call_graph function root";
+        uint32_t xn = qs_jv_get(d, s, "export_names");
+        if (!xn || d->v[xn].type != QS_JV_ARR) return "call_graph function export_names";
+        for (uint32_t k = d->v[xn].first; k; k = d->v[k].next)
+            if (d->v[k].type != QS_JV_STR) return "call_graph function export name";
         uint32_t re = qs_jv_get(d, s, "reachable");
         if (!is_bool(d, re)) return "call_graph function reachable";
         if (d->v[re].type == QS_JV_TRUE) v->cg_reachable++;
         prev = d->v[r].u, first = 0;
         rvas[v->cg_functions++] = (uint32_t)d->v[r].u;
     }
+    uint32_t fw = qs_jv_get(d, qs_jv_get(d, 0, "call_graph"), "forwarders");
+    if (!fw || d->v[fw].type != QS_JV_ARR) return "call_graph.forwarders";
+    for (uint32_t s = d->v[fw].first; s; s = d->v[s].next)
+        if (d->v[qs_jv_get(d, s, "name")].type != QS_JV_STR || d->v[qs_jv_get(d, s, "target")].type != QS_JV_STR ||
+            !qs_jv_get(d, s, "name") || !qs_jv_get(d, s, "target"))
+            return "call_graph forwarder";
     uint32_t n_imp = 0;
     for (uint32_t s = d->v[im].first; s; s = d->v[s].next, n_imp++)
         if (!is_u(d, qs_jv_get(d, s, "id"), n_imp) || d->v[qs_jv_get(d, s, "id")].u != n_imp) return "call_graph import id";
@@ -110,6 +120,15 @@ static const char *check_functions_edges(const qs_jv *d, uint32_t fn, uint32_t i
         if (!al || d->v[al].type != QS_JV_STR || !is_u(d, tot, 0xFFFFFFFFu) || !is_u(d, rs, d->v[tot].u) || !sl ||
             d->v[sl].type != QS_JV_ARR || d->v[sl].count > QS_CG_MAX_SINKS_PER_FINDING || d->v[sl].count > d->v[tot].u)
             return "exposure fields";
+        uint32_t sf = qs_jv_get(d, x, "sink_functions");
+        if (!sf || d->v[sf].type != QS_JV_ARR || d->v[sf].count > d->v[tot].u) return "exposure sink_functions";
+        uint64_t pv = 0;
+        int f0 = 1;
+        for (uint32_t q = d->v[sf].first; q; q = d->v[q].next) {
+            if (!is_u(d, q, 0xFFFFFFFFu) || !has_func(rvas, v->cg_functions, d->v[q].u) || (!f0 && d->v[q].u <= pv))
+                return "exposure sink_functions entry";
+            pv = d->v[q].u, f0 = 0;
+        }
         for (uint32_t s = d->v[sl].first; s; s = d->v[s].next) {
             uint32_t f = qs_jv_get(d, s, "function"), p = qs_jv_get(d, s, "path"), pt = qs_jv_get(d, s, "path_truncated");
             if (!is_u(d, qs_jv_get(d, s, "evidence"), 0xFFFFFFFFu) || !one_of(d, qs_jv_get(d, s, "kind"), sk, 3) ||

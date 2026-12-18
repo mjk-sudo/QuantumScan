@@ -13,6 +13,10 @@ static int u32_cmp(const void *a, const void *b) {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
     return x < y ? -1 : x > y;
 }
+static int u64_cmp(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
 static int frag_cmp(const void *a, const void *b) {
     const frag *x = (const frag *)a, *y = (const frag *)b;
     return x->b < y->b ? -1 : x->b > y->b;
@@ -395,6 +399,23 @@ static void write_exposure(qs_json *j, const qs_callgraph *g, const qs_pe *pe, c
         qs_json_kstr(j, "algorithm", fi[k].algorithm);
         qs_json_ku64(j, "sinks_total", nr);
         qs_json_ku64(j, "reachable_sinks", reached);
+        /* every function holding a code sink, ascending (used by cross-module mapping, SPEC D26) */
+        qs_json_key(j, "sink_functions");
+        qs_json_arr_begin(j);
+        {
+            uint32_t nfn = 0;
+            for (uint32_t r = 0; r < nr; r++)
+                if (rows[r].f != UINT32_MAX) nfn++;
+            uint32_t *fs = (uint32_t *)malloc(((size_t)nfn + 1) * sizeof *fs);
+            uint32_t m = 0;
+            for (uint32_t r = 0; fs && r < nr; r++)
+                if (rows[r].f != UINT32_MAX) fs[m++] = g->funcs[rows[r].f].rva;
+            if (m > 1) qsort(fs, m, sizeof *fs, u32_cmp);
+            for (uint32_t r = 0; r < m; r++)
+                if (r == 0 || fs[r] != fs[r - 1]) qs_json_u64(j, fs[r]);
+            free(fs);
+        }
+        qs_json_arr_end(j);
         qs_json_key(j, "sinks");
         qs_json_arr_begin(j);
         for (uint32_t r = 0; r < nr && r < QS_CG_MAX_SINKS_PER_FINDING; r++) {
@@ -481,6 +502,14 @@ void qs_callgraph_write(qs_json *j, const qs_callgraph *g, const qs_pe *pe, cons
         for (uint32_t i = 0; i < nimp; i++)
             if (id[i] == 0) id[i] = nid++;
     }
+    /* every named code export, by RVA: a function may carry several names (aliases) */
+    uint32_t nex = t ? t->num_exports : 0, nx = 0;
+    uint64_t *xs = (uint64_t *)malloc(((size_t)nex + 1) * sizeof *xs); /* (rva << 32) | export index */
+    for (uint32_t i = 0; xs && i < nex; i++)
+        if (t->exports_v[i].kind == QS_EXPK_CODE && t->exports_v[i].name.off != QS_STR_NONE)
+            xs[nx++] = ((uint64_t)t->exports_v[i].rva << 32) | i;
+    if (xs && nx > 1) qsort(xs, nx, sizeof *xs, u64_cmp);
+    uint32_t xi = 0;
     qs_json_key(j, "functions");
     qs_json_arr_begin(j);
     for (uint32_t i = 0; i < g->n_funcs; i++) {
@@ -502,6 +531,27 @@ void qs_callgraph_write(qs_json *j, const qs_callgraph *g, const qs_pe *pe, cons
         if (f->flags & QS_CGF_UNWIND_HANDLER) qs_json_str(j, "UNWIND_HANDLER");
         qs_json_arr_end(j);
         qs_json_kbool(j, "reachable", f->reachable);
+        qs_json_key(j, "export_names");
+        qs_json_arr_begin(j);
+        while (xs && xi < nx && (uint32_t)(xs[xi] >> 32) < f->rva) xi++;
+        for (uint32_t k = xi; xs && k < nx && (uint32_t)(xs[k] >> 32) == f->rva; k++)
+            pool_str(j, t, t->exports_v[(uint32_t)xs[k]].name);
+        qs_json_arr_end(j);
+        qs_json_obj_end(j);
+    }
+    qs_json_arr_end(j);
+    free(xs);
+    /* named exports forwarded to another module ("module.name" or "module.#ordinal"), verbatim */
+    qs_json_key(j, "forwarders");
+    qs_json_arr_begin(j);
+    for (uint32_t i = 0; i < nex; i++) {
+        const qs_exp_entry *x = &t->exports_v[i];
+        if (x->kind != QS_EXPK_FORWARDER || x->name.off == QS_STR_NONE || x->forwarder.off == QS_STR_NONE) continue;
+        qs_json_obj_begin(j);
+        qs_json_key(j, "name");
+        pool_str(j, t, x->name);
+        qs_json_key(j, "target");
+        pool_str(j, t, x->forwarder);
         qs_json_obj_end(j);
     }
     qs_json_arr_end(j);
