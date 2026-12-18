@@ -593,12 +593,20 @@ static int usage(void) {
 int wmain(int argc, wchar_t **argv) {
     opts o = {NULL, NULL, NULL, NULL, NULL, NULL, 0, L"masm", 120000, 4096, 300};
     g_human = stdout;
-    int first = argc;
+    /* Options may come before or after the files; "--" ends option parsing. An option whose
+       value is missing (end of line, or another "--option") is a usage error, never a file. */
+    wchar_t **files = (wchar_t **)calloc((size_t)argc + 1, sizeof *files);
+    if (files == NULL) return EXIT_USAGE;
+    int nfiles = 0, only_files = 0;
     for (int i = 1; i < argc; i++) {
         const wchar_t *a = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
+        if (only_files || wcsncmp(a, L"--", 2) != 0) { files[nfiles++] = argv[i]; continue; }
+        if (wcscmp(a, L"--") == 0) { only_files = 1; continue; }
         if (wcscmp(a, L"--jsonl") == 0) { o.jsonl = 1; continue; }
-        if (wcsncmp(a, L"--", 2) != 0) { first = i; break; }
-        if (val == NULL) return usage();
+        if (val == NULL || wcsncmp(val, L"--", 2) == 0) {
+            fwprintf(stderr, L"quantumscan: option %ls needs a value\n", a);
+            return usage();
+        }
         if (wcscmp(a, L"--db") == 0) o.db = val;
         else if (wcscmp(a, L"--json-dir") == 0) o.json_dir = val;
         else if (wcscmp(a, L"--cbom-dir") == 0) o.cbom_dir = val;
@@ -609,10 +617,13 @@ int wmain(int argc, wchar_t **argv) {
         else if (wcscmp(a, L"--timeout-ms") == 0) o.timeout_ms = (uint32_t)_wtoi(val);
         else if (wcscmp(a, L"--mem-mb") == 0) o.mem_mb = _wcstoui64(val, NULL, 10);
         else if (wcscmp(a, L"--cpu-s") == 0) o.cpu_s = _wcstoui64(val, NULL, 10);
-        else return usage();
+        else {
+            fwprintf(stderr, L"quantumscan: unknown option %ls\n", a);
+            return usage();
+        }
         i++;
     }
-    if (first >= argc || (wcscmp(o.impl, L"masm") != 0 && wcscmp(o.impl, L"c") != 0) || o.timeout_ms == 0 ||
+    if (nfiles == 0 || (wcscmp(o.impl, L"masm") != 0 && wcscmp(o.impl, L"c") != 0) || o.timeout_ms == 0 ||
         o.mem_mb < 64 || o.mem_mb > (1u << 20) || o.cpu_s == 0 || o.cpu_s > 86400)
         return usage();
     if (o.jsonl) g_human = stderr;
@@ -655,9 +666,9 @@ int wmain(int argc, wchar_t **argv) {
             (unsigned long long)db.db_version, db.n, db.signer, wcscmp(o.impl, L"c") == 0 ? "scalar-c" : "scalar-masm");
 
     int worst = 0;
-    uint32_t total = (uint32_t)(argc - first);
-    for (int i = first; i < argc; i++) {
-        int c = process_file(&o, worker, argv[i], &dc, (uint32_t)(i - first + 1), total);
+    uint32_t total = (uint32_t)nfiles;
+    for (int i = 0; i < nfiles; i++) {
+        int c = process_file(&o, worker, files[i], &dc, (uint32_t)(i + 1), total);
         if (c > worst) worst = c;
     }
     static const char *const meaning[] = {

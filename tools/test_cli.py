@@ -185,9 +185,24 @@ def main():
         rc, _, _ = run(["--db", DB, plain], roll)
         check("rollback (seen v2, DB v1) -> 65", rc == 65, f"rc={rc}")
         for name, args in [("no files", ["--db", DB]), ("unknown option", ["--bogus", plain]),
-                           ("missing value", ["--db"]), ("bad impl", ["--impl", "avx9", plain])]:
-            rc, _, _ = run(args, state)
+                           ("missing value", ["--db"]), ("bad impl", ["--impl", "avx9", plain]),
+                           ("trailing --json-dir, no value", ["--db", DB, plain, "--json-dir"]),
+                           ("value is another option", ["--db", DB, "--json-dir", "--jsonl", plain]),
+                           ("unknown option after file", ["--db", DB, plain, "--bogus"])]:
+            rc, _, err = run(args, state)
             check(f"usage: {name} -> 64", rc == 64, f"rc={rc}")
+        rc, _, err = run(["--db", DB, plain, "--json-dir"], state)
+        check("usage: names the option missing a value", "--json-dir needs a value" in err, err[-200:])
+        # options after the file names behave as before them
+        ja, jb = os.path.join(work, "opt_a"), os.path.join(work, "opt_b")
+        os.mkdir(ja); os.mkdir(jb)
+        rca, _, _ = run(["--db", DB, "--json-dir", ja, found], state)
+        rcb, _, _ = run(["--db", DB, found, "--json-dir", jb], state)
+        check("option after file: same exit code", rca == rcb == 1, f"{rca} {rcb}")
+        check("option after file: report written", len(os.listdir(jb)) == 1 == len(os.listdir(ja)), str(os.listdir(jb)))
+        # "--" ends options: what follows is a file even if it starts with "--"
+        rc, out, _ = run(["--db", DB, "--", "--not-an-option"], state)
+        check("'--' then '--name' is scanned as a file (NOT_FOUND, 3)", rc == 3 and "NOT_FOUND" in out, f"rc={rc}")
 
         # --- reports on disk validate against the schema and hold no key bytes ---
         jd = os.path.join(work, "json")
