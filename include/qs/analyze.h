@@ -55,6 +55,10 @@ typedef struct qs_analysis {
     uint32_t n_imm_watch;
     char *call_graph_json;    /* SPEC D24: the "call_graph" value (qs_analyze_opts.call_graph), else NULL */
     size_t call_graph_len;
+    uint64_t *heat_dec;       /* SPEC D27: decoded bytes per heatmap bin (filled by code analysis) */
+    int heat_code;            /* code analysis ran, heat_dec is meaningful */
+    char *heatmap_json;       /* SPEC D27: the "heatmap" value, for every input that was read */
+    size_t heatmap_len;
 } qs_analysis;
 
 typedef struct qs_analyze_opts {

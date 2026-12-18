@@ -2,6 +2,7 @@
 #include "qs/analyze.h"
 #include "qs/callgraph.h"
 #include "qs/code.h"
+#include "qs/heatmap.h"
 #include "qs/pe_packing.h"
 #include "qs/pe_pdata.h"
 #include "qs/pe_security.h"
@@ -15,6 +16,8 @@ void qs_analysis_free(qs_analysis *a) {
     if (a == NULL) return;
     qs_model_free(&a->m);
     free(a->call_graph_json);
+    free(a->heat_dec);
+    free(a->heatmap_json);
     memset(a, 0, sizeof *a);
 }
 
@@ -354,8 +357,8 @@ qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_s
     return qs_analyze_ex(in, load_failure_reason, db, impl, NULL, a);
 }
 
-qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
-                    const qs_analyze_opts *opts, qs_analysis *a) {
+static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db,
+                           const qs_scan_impl *impl, const qs_analyze_opts *opts, qs_analysis *a) {
     if (a == NULL || db == NULL || impl == NULL) return QS_RC_BAD_ARG;
     int want_cg = opts && opts->call_graph;
     memset(a, 0, sizeof *a);
@@ -369,6 +372,8 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
     a->has_input = 1;
     a->input_size = in->len;
     memcpy(a->input_sha256, in->sha256, 32);
+    a->heat_dec = (uint64_t *)calloc((size_t)qs_heat_bin_count(in->len) + 1, sizeof *a->heat_dec);
+    if (a->heat_dec == NULL) return QS_RC_NO_MEMORY;
     qs_buf f = qs_input_buf(in);
     qs_rc rc = qs_pe_parse(f, &a->pe);
     if (rc != QS_RC_OK) return rc == QS_RC_NO_MEMORY ? rc : QS_RC_BAD_ARG;
@@ -448,6 +453,9 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
         lim.imm_watch = a->imm_watch;
         lim.n_imm_watch = a->n_imm_watch;
         lim.record_calls = want_cg;
+        lim.heat_decoded = a->heat_dec;
+        lim.heat_bin_size = qs_heat_bin_size(f.len);
+        lim.heat_bins = qs_heat_bin_count(f.len);
         rc = qs_code_analyze(f, &a->pe, &t, &pd, use_asm, &lim, &code);
         if (rc == QS_RC_OK && want_cg) { /* SPEC D24; written after the findings are final (exposure paths, D25) */
             rc = qs_callgraph_build(&code, &a->pe, &t, &pd, &cg);
@@ -455,6 +463,7 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
         }
         if (rc == QS_RC_OK) {
             have_code = 1;
+            a->heat_code = 1;
             char text[320];
             snprintf(text, sizeof text,
                      "%llu instructions (%llu from entry roots), %llu of %llu code bytes; roots: %u entry, %u pdata, "
@@ -490,12 +499,31 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
     return QS_RC_OK;
 }
 
+qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
+                    const qs_analyze_opts *opts, qs_analysis *a) {
+    qs_rc rc = analyze_inner(in, load_failure_reason, db, impl, opts, a);
+    if (rc != QS_RC_OK || a == NULL || !a->has_input) return rc;
+    qs_json j; /* SPEC D27: the heatmap, for every input that was read */
+    qs_json_init(&j, 0, 0);
+    rc = qs_heatmap_write(&j, a->input_size, a->have_pe ? &a->pe : NULL, a->heat_code ? a->heat_dec : NULL, &a->m);
+    if (rc == QS_RC_OK) rc = qs_json_finish(&j);
+    if (rc == QS_RC_OK) {
+        a->heatmap_json = (char *)malloc(j.len + 1);
+        if (a->heatmap_json) memcpy(a->heatmap_json, j.buf, j.len + 1), a->heatmap_len = j.len;
+        else rc = QS_RC_NO_MEMORY;
+    }
+    qs_json_free(&j);
+    return rc;
+}
+
 void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *info) {
     memset(info, 0, sizeof *info);
     info->result = a->result;
     info->result_reason = a->reason;
     info->call_graph_json = a->call_graph_json;
     info->call_graph_len = a->call_graph_len;
+    info->heatmap_json = a->heatmap_json;
+    info->heatmap_len = a->heatmap_len;
     info->has_input = a->has_input;
     info->input_size = a->input_size;
     memcpy(info->input_sha256, a->input_sha256, 32);

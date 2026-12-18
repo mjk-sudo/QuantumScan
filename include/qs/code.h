@@ -114,6 +114,12 @@ typedef struct qs_code_limits {
     const uint64_t *imm_watch; /* SPEC D23: immediate values to record (NULL = none) */
     uint32_t n_imm_watch;      /* at most 64 */
     int record_calls;          /* fill calls[] and roots[] (call graph input) */
+    /* SPEC D27 heatmap: if heat_decoded != NULL, heat_decoded[b] += file bytes in
+       [b * heat_bin_size, (b + 1) * heat_bin_size) that are part of a decoded instruction
+       (each file byte counted once, even if several executable sections map it) */
+    uint64_t *heat_decoded;
+    uint64_t heat_bin_size;
+    uint32_t heat_bins;
 } qs_code_limits;
 
 qs_code_limits qs_code_limits_default(void);

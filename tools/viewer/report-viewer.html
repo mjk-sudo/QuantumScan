@@ -80,6 +80,12 @@
   .tick.signing { background: var(--signing); height: 16px; top: 24px; }
   .tick.other { background: var(--ink-2); height: 12px; top: 28px; opacity: .6; }
   .scale { display: flex; justify-content: space-between; font: 12px var(--mono); color: var(--ink-2); margin-top: 4px; }
+  /* the heatmap: one column per bin, four rows */
+  .heat { display: grid; grid-template-columns: 11em 1fr; gap: 4px 12px; align-items: center; }
+  .heat .row-label { font-size: 13px; color: var(--ink-2); text-align: right; }
+  .heat svg { display: block; width: 100%; height: 22px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 2px; }
+  .heat .note { grid-column: 2; font-size: 13px; color: var(--ink-2); margin: 2px 0 0; }
+  @media (max-width: 760px) { .heat { grid-template-columns: 1fr; } .heat .row-label { text-align: left; } .heat .note { grid-column: 1; } }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--ink-2); margin-top: 8px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 
@@ -233,7 +239,8 @@ function show(i) {
     el("p", { class: "scope" }, (c.scope && c.scope.statement) || ""));
 
   const read = isObj(c.input) && isObj(c.pe);
-  main.replaceChildren(...[head, read ? byteMap(c) : null, findings(c, evById, read), coverage(c), scope(c)].filter(Boolean));
+  const hm = isObj(reports[i].doc.heatmap) ? heatmap(reports[i].doc.heatmap) : null;
+  main.replaceChildren(...[head, read ? byteMap(c) : null, hm, findings(c, evById, read), coverage(c), scope(c)].filter(Boolean));
   main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
@@ -283,6 +290,80 @@ function byteMap(c) {
       el("span", null, el("i", { style: "background:var(--signing)" }), "inside the code-signing signature (context only, not the program's crypto)"),
       el("span", null, el("i", { style: "background:var(--section)" }), "section"),
       el("span", null, el("i", { style: "background:var(--overlay)" }), "overlay (data after the last section)")));
+}
+
+/* SPEC D27: per-bin counts from the report's "heatmap"; nothing here is computed from guesses. */
+const SVGNS = "http://www.w3.org/2000/svg";
+function sv(tag, attrs, ...kids) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, String(v));
+  for (const k of kids) if (k != null) e.append(k);
+  return e;
+}
+const HEAT_CLASSES = [
+  ["code", "#3F5F8A", "executable section"], ["data", "var(--section)", "other section"],
+  ["header", "#8D9AAD", "PE headers"], ["certificate", "var(--signing)", "code-signing certificate table"],
+  ["other", "var(--overlay)", "outside headers and sections"]];
+function heatmap(h) {
+  const nb = Number(h.bins) || 0, bs = Number(h.bin_size) || 1, size = Number(h.file_size) || 0;
+  const cls = isObj(h.classes) ? h.classes : {};
+  const get = (a, b) => Number(arr(a)[b]) || 0;
+  const binLen = b => Math.max(0, Math.min(bs, size - b * bs));
+  const range = b => hex(b * bs) + "–" + hex(b * bs + binLen(b));
+  const strip = (label, draw) => {
+    const g = sv("svg", { viewBox: `0 0 ${Math.max(nb, 1)} 1`, preserveAspectRatio: "none", role: "img", "aria-label": label });
+    for (let b = 0; b < nb; b++) draw(g, b);
+    return g;
+  };
+  const rect = (b, y, hgt, fill, opacity, tip) =>
+    sv("rect", { x: b, y, width: 1.02, height: hgt, style: `fill:${fill};fill-opacity:${opacity}` }, sv("title", null, tip));
+  // what the bytes are: one stacked column per bin
+  const kinds = strip("What each part of the file is", (g, b) => {
+    const len = binLen(b) || 1;
+    let y = 0;
+    const parts = HEAT_CLASSES.map(([k, col, name]) => [get(cls[k], b), col, name]).filter(p => p[0] > 0);
+    const tip = range(b) + "\n" + parts.map(p => p[2] + ": " + p[0].toLocaleString() + " bytes").join("\n");
+    for (const [n, col] of parts) { g.append(rect(b, y, n / len, col, 1, tip)); y += n / len; }
+  });
+  const decodedTotal = arr(h.decoded).reduce((a, n) => a + (Number(n) || 0), 0);
+  const decoded = strip("Bytes decoded as instructions", (g, b) => {
+    const n = get(h.decoded, b);
+    if (n) g.append(rect(b, 0, 1, "var(--focus)", 0.15 + 0.85 * n / (binLen(b) || 1),
+      range(b) + "\n" + n.toLocaleString() + " of " + binLen(b).toLocaleString() + " bytes decoded as instructions"));
+  });
+  const maxEv = Math.max(1, ...arr(h.evidence).map(Number));
+  let evTotal = 0, supTotal = 0;
+  const evidence = strip("Evidence per part of the file", (g, b) => {
+    const n = get(h.evidence, b), f = get(h.finding_evidence, b), sp = get(h.supported_evidence, b);
+    evTotal += n; supTotal += sp;
+    if (!n) return;
+    const col = sp ? "var(--supported)" : f ? "var(--unresolved)" : "#9AA6B8";
+    g.append(rect(b, 0, 1, col, 0.3 + 0.7 * n / maxEv, range(b) + "\n" + n + " evidence item(s), " + f +
+      " cited by a finding, " + sp + " by a SUPPORTED finding"));
+  });
+  let unTotal = 0;
+  const unanalyzed = strip("Bytes not fully analyzed", (g, b) => {
+    const n = get(h.unanalyzed, b);
+    unTotal += n;
+    if (n) g.append(rect(b, 0, 1, "#B3261E", 0.25 + 0.75 * n / (binLen(b) || 1),
+      range(b) + "\n" + n.toLocaleString() + " bytes in a region that was not fully analyzed"));
+  });
+  return el("section", null, el("h3", null, "Coverage heatmap"),
+    el("p", { class: "scope" }, `Each column is ${bs.toLocaleString()} bytes of the file (${nb} columns). ` +
+      "Hover a column for its exact counts. Darker means more; colors are counts, not scores."),
+    el("div", { class: "heat" },
+      el("span", { class: "row-label" }, "What the bytes are"), kinds,
+      el("span", { class: "row-label" }, "Decoded code"), h.code_decoded ? decoded
+        : el("span", { class: "note" }, "Code was not decoded for this file (not an x64 PE image, or the scan stopped early)."),
+      el("span", { class: "row-label" }, "Evidence"), evidence,
+      el("span", { class: "row-label" }, "Not fully analyzed"), unanalyzed,
+      el("p", { class: "note" }, `${decodedTotal.toLocaleString()} bytes decoded as instructions; ${evTotal} evidence item(s) placed, ` +
+        `${supTotal} of them backing a SUPPORTED finding; ${unTotal.toLocaleString()} bytes not fully analyzed.`)),
+    el("div", { class: "legend" }, ...HEAT_CLASSES.map(([, col, name]) => el("span", null, el("i", { style: "background:" + col }), name)),
+      el("span", null, el("i", { style: "background:var(--supported)" }), "evidence for a SUPPORTED finding"),
+      el("span", null, el("i", { style: "background:var(--unresolved)" }), "evidence for other findings"),
+      el("span", null, el("i", { style: "background:#9AA6B8" }), "evidence not cited by a finding"),
+      el("span", null, el("i", { style: "background:#B3261E" }), "not fully analyzed")));
 }
 
 function findings(c, evById, read) {

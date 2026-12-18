@@ -276,6 +276,10 @@ qs_rc qs_report_write(qs_json *j, const qs_model *m, const qs_report_info *in, i
         qs_json_key(j, "call_graph");
         qs_json_raw(j, in->call_graph_json, in->call_graph_len);
     }
+    if (in->heatmap_json) {
+        qs_json_key(j, "heatmap");
+        qs_json_raw(j, in->heatmap_json, in->heatmap_len);
+    }
     if (!canonical_only) {
         qs_json_key(j, "run_metadata");
         qs_report_write_run_metadata(j, &in->run);

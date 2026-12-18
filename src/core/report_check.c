@@ -2,6 +2,7 @@
 #include "qs/report_check.h"
 #include "qs/report.h"
 #include "qs/callgraph.h"
+#include "qs/heatmap.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,69 @@ static int is_bool(const qs_jv *d, uint32_t n) { return n && (d->v[n].type == QS
    listed function (caller, and callee for internal edges) or a listed import. NULL if valid. */
 static const char *check_functions_edges(const qs_jv *d, uint32_t fn, uint32_t im, uint32_t ed, uint32_t xp,
                                          qs_report_view *v, uint32_t *rvas);
+
+/* SPEC D27: geometry from the input size; per bin, classes add up to the bin length, other counts
+   fit in it; evidence counts are recomputed from the canonical evidence and findings */
+static const char *check_heatmap(const qs_jv *d, uint32_t hm, uint32_t canon) {
+    static const char *const cls[5] = {"certificate", "header", "code", "data", "other"};
+    static const char *const cnts[5] = {"decoded", "unanalyzed", "evidence", "finding_evidence", "supported_evidence"};
+    if (d->v[hm].type != QS_JV_OBJ || d->v[hm].count != 10) return "heatmap members";
+    uint32_t sz = qs_jv_get(d, qs_jv_get(d, canon, "input"), "size");
+    if (!sz || d->v[sz].type != QS_JV_INT || d->v[sz].neg) return "heatmap needs input.size";
+    uint64_t size = d->v[sz].u, bs = qs_heat_bin_size(size);
+    uint32_t nb = qs_heat_bin_count(size);
+    uint32_t fs = qs_jv_get(d, hm, "file_size"), bz = qs_jv_get(d, hm, "bin_size"), bn = qs_jv_get(d, hm, "bins");
+    if (!is_u(d, fs, UINT64_MAX) || d->v[fs].u != size || !is_u(d, bz, UINT64_MAX) || d->v[bz].u != bs ||
+        !is_u(d, bn, UINT32_MAX) || d->v[bn].u != nb)
+        return "heatmap geometry";
+    uint32_t cd = qs_jv_get(d, hm, "code_decoded");
+    if (!is_bool(d, cd)) return "heatmap.code_decoded";
+    uint32_t cl = qs_jv_get(d, hm, "classes");
+    if (!cl || d->v[cl].type != QS_JV_OBJ || d->v[cl].count != 5) return "heatmap.classes";
+    uint32_t a[10];
+    for (int k = 0; k < 10; k++) {
+        a[k] = k < 5 ? qs_jv_get(d, cl, cls[k]) : qs_jv_get(d, hm, cnts[k - 5]);
+        if (!a[k] || d->v[a[k]].type != QS_JV_ARR || d->v[a[k]].count != nb) return "heatmap array length";
+        a[k] = d->v[a[k]].first;
+    }
+    uint64_t *want = (uint64_t *)calloc((size_t)nb * 3 + 1, sizeof *want); /* evidence, finding, supported */
+    uint32_t nev = 0, evs = qs_jv_get(d, canon, "evidence"), fds = qs_jv_get(d, canon, "findings");
+    nev = evs ? d->v[evs].count : 0;
+    uint8_t *cited = (uint8_t *)calloc((size_t)nev + 1, 1);
+    const char *err = NULL;
+    if (!want || !cited) { err = "heatmap: out of memory"; goto out; }
+    for (uint32_t f = fds ? d->v[fds].first : 0; f; f = d->v[f].next) {
+        int sup = qs_jv_str_is(d, qs_jv_get(d, f, "outcome"), "SUPPORTED");
+        uint32_t el = qs_jv_get(d, f, "evidence");
+        for (uint32_t e = el ? d->v[el].first : 0; e; e = d->v[e].next)
+            if (d->v[e].type == QS_JV_INT && d->v[e].u < nev) cited[d->v[e].u] = (uint8_t)(sup ? 2 : cited[d->v[e].u] ? cited[d->v[e].u] : 1);
+    }
+    uint32_t idx = 0;
+    for (uint32_t e = evs ? d->v[evs].first : 0; e; e = d->v[e].next, idx++) {
+        uint32_t fo = qs_jv_get(d, qs_jv_get(d, e, "location"), "file_offset");
+        if (!fo || d->v[fo].type != QS_JV_INT || d->v[fo].u >= size) continue;
+        uint64_t b = d->v[fo].u / bs;
+        want[b]++;
+        if (cited[idx]) want[nb + b]++;
+        if (cited[idx] == 2) want[2 * (size_t)nb + b]++;
+    }
+    for (uint32_t b = 0; b < nb && !err; b++) {
+        uint64_t len = size - (uint64_t)b * bs < bs ? size - (uint64_t)b * bs : bs, sum = 0;
+        for (int k = 0; k < 10; k++) {
+            uint32_t n = a[k];
+            if (d->v[n].type != QS_JV_INT || d->v[n].neg || d->v[n].u > len) { err = "heatmap value"; break; }
+            if (k < 5) sum += d->v[n].u;
+            if (k == 5 && d->v[n].u && d->v[cd].type != QS_JV_TRUE) { err = "heatmap decoded without code analysis"; break; }
+            if (k >= 7 && d->v[n].u != want[(size_t)(k - 7) * nb + b]) { err = "heatmap evidence count"; break; }
+            a[k] = d->v[n].next;
+        }
+        if (!err && sum != len) err = "heatmap classes do not add up to the bin length";
+    }
+out:
+    free(want);
+    free(cited);
+    return err;
+}
 
 static const char *check_call_graph(const qs_jv *d, uint32_t cg, qs_report_view *v) {
     if (d->v[cg].type != QS_JV_OBJ) return "call_graph type";
@@ -168,9 +232,9 @@ int qs_report_check(const char *json, size_t len, qs_report_view *v, const char 
     static const char *const outcomes[] = {"SUPPORTED", "UNRESOLVED", "CONFLICTED"};
     if (qs_jv_parse(&v->doc, json, len, 0) != 0) FAIL("not strict JSON");
     const qs_jv *d = &v->doc;
-    uint32_t cgn = qs_jv_get(d, 0, "call_graph");
-    if (d->v[0].type != QS_JV_OBJ || d->v[0].count != (cgn ? 3u : 2u))
-        FAIL("root must hold schema, canonical and optionally call_graph");
+    uint32_t cgn = qs_jv_get(d, 0, "call_graph"), hmn = qs_jv_get(d, 0, "heatmap");
+    if (d->v[0].type != QS_JV_OBJ || d->v[0].count != 2u + (cgn != 0) + (hmn != 0))
+        FAIL("root must hold schema, canonical and optionally call_graph and heatmap");
     if (!qs_jv_str_is(d, qs_jv_get(d, 0, "schema"), QS_REPORT_SCHEMA)) FAIL("schema id");
     uint32_t c = qs_jv_get(d, 0, "canonical");
     if (c == 0 || d->v[c].type != QS_JV_OBJ) FAIL("canonical missing");
@@ -212,6 +276,11 @@ int qs_report_check(const char *json, size_t len, qs_report_view *v, const char 
     uint32_t ec = qs_jv_get(d, sum, "exit_class");
     if (ec == 0 || d->v[ec].type != QS_JV_INT || d->v[ec].neg || d->v[ec].u != (uint64_t)v->exit_class)
         FAIL("exit_class disagrees with the report content");
+    if (hmn) { /* SPEC D27 */
+        const char *w = check_heatmap(d, hmn, c);
+        if (w) FAIL(w);
+        v->heatmap = hmn;
+    }
     if (cgn) { /* after the findings: exposure paths name them */
         const char *w = check_call_graph(d, cgn, v);
         if (w) FAIL(w);

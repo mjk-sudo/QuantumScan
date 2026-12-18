@@ -399,6 +399,36 @@ static void watched_immediates(void) {
     }
 }
 
+/* SPEC D27: decoded bytes per file bin; a file byte two executable sections map counts once */
+static void heat_bins(void) {
+    uint64_t a[256] = {0}, b[256] = {0}, sa = 0, sb = 0;
+    build(16);
+    QS_CHECK(parse() == 0);
+    qs_code_limits l = qs_code_limits_default();
+    l.heat_decoded = a, l.heat_bin_size = 10, l.heat_bins = 256;
+    qs_code_result r;
+    QS_CHECK(qs_code_analyze((qs_buf){g_file, sizeof g_file}, &g_pe, NULL, NULL, 1, &l, &r) == QS_RC_OK);
+    for (int i = 0; i < 256; i++) {
+        sa += a[i];
+        QS_CHECK(a[i] <= 10);
+    }
+    QS_CHECK(sa == r.decoded_bytes && sa > 0 && a[0x400 / 10] > 0); /* one section: same total */
+    qs_code_free(&r);
+    /* second executable section over the same file bytes, decoded again from a pdata root */
+    build(16);
+    section(1, ".alias", 0x2000, 0x400, SC_TEXT);
+    QS_CHECK(parse() == 0);
+    qs_rf_entry rf = {0};
+    rf.begin = 0x2000, rf.end = 0x2006;
+    g_pd.v = &rf, g_pd.n = 1;
+    l.heat_decoded = b;
+    QS_CHECK(qs_code_analyze((qs_buf){g_file, sizeof g_file}, &g_pe, NULL, &g_pd, 1, &l, &r) == QS_RC_OK);
+    for (int i = 0; i < 256; i++) sb += b[i];
+    QS_CHECK(r.decoded_bytes == 2 * sa); /* per section */
+    QS_CHECK(sb == sa && memcmp(a, b, sizeof a) == 0); /* per file byte */
+    qs_code_free(&r);
+}
+
 static void bad_args(void) {
     qs_code_result r;
     qs_pe empty;
@@ -409,6 +439,6 @@ static void bad_args(void) {
     qs_code_free(NULL);
 }
 
-QS_TEST_MAIN(QS_T(descent_and_references), QS_T(without_pdata_only_entry_code), QS_T(budgets),
+QS_TEST_MAIN(QS_T(heat_bins), QS_T(descent_and_references), QS_T(without_pdata_only_entry_code), QS_T(budgets),
              QS_T(hostile_relocations), QS_T(hostile_targets), QS_T(switch_tables), QS_T(many_overlapping_fragments),
              QS_T(watched_immediates), QS_T(bad_args))

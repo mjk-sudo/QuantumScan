@@ -534,6 +534,11 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
             qs_json_key(&j, "call_graph");
             qs_json_raw(&j, (const char *)b + 8 + gn->off, gn->len);
         }
+        if (v.heatmap) {
+            const qs_jv_node *hn = &v.doc.v[v.heatmap];
+            qs_json_key(&j, "heatmap");
+            qs_json_raw(&j, (const char *)b + 8 + hn->off, hn->len);
+        }
         qs_json_key(&j, "run_metadata");
         qs_report_write_run_metadata(&j, &run);
         qs_json_obj_end(&j);

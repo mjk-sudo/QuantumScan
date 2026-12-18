@@ -23,6 +23,7 @@ typedef struct qs_report_view {
     uint32_t canonical;     /* node of the canonical object */
     uint32_t call_graph;    /* node of the optional "call_graph" object (SPEC D24), 0 if absent */
     uint32_t cg_functions, cg_edges, cg_reachable;
+    uint32_t heatmap;       /* node of the "heatmap" object (SPEC D27), 0 if absent */
     int exit_class;         /* recomputed, 0..3 */
     char result[16];        /* COMPLETE / PARTIAL / UNSUPPORTED / FAILED */
     uint32_t n_evidence, n_findings, n_supported, n_coverage_not_analyzed;

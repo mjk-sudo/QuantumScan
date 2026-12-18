@@ -9,10 +9,27 @@
     "schema": { "const": "quantumscan-report/1" },
     "canonical": { "$ref": "#/$defs/canonical" },
     "call_graph": { "$ref": "#/$defs/call_graph" },
+    "heatmap": { "$ref": "#/$defs/heatmap" },
     "run_metadata": { "$ref": "#/$defs/run_metadata" }
   },
   "$defs": {
     "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "heatmap": {
+      "description": "SPEC D27: per-bin byte classes and counts; bins of bin_size bytes over the input file",
+      "type": "object", "additionalProperties": false,
+      "required": ["file_size", "bin_size", "bins", "code_decoded", "classes", "decoded", "unanalyzed", "evidence", "finding_evidence", "supported_evidence"],
+      "properties": {
+        "file_size": { "$ref": "#/$defs/u64" }, "bin_size": { "$ref": "#/$defs/u64" },
+        "bins": { "type": "integer", "minimum": 0, "maximum": 256 }, "code_decoded": { "type": "boolean" },
+        "classes": {
+          "type": "object", "additionalProperties": false,
+          "required": ["certificate", "header", "code", "data", "other"],
+          "properties": { "certificate": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 }, "header": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 }, "code": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 }, "data": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 }, "other": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 } }
+        },
+        "decoded": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 }, "unanalyzed": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 }, "evidence": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 },
+        "finding_evidence": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 }, "supported_evidence": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "maxItems": 256 }
+      }
+    },
     "call_graph": {
       "type": "object", "additionalProperties": false, "required": ["complete", "resolves", "stats"],
       "properties": {

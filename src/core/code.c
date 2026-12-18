@@ -248,6 +248,30 @@ static int in_sorted(const uint32_t *v, uint32_t n, uint32_t x) {
     return lo < n && v[lo] == x;
 }
 
+/* SPEC D27: decoded bytes per file bin; a file byte mapped by several executable sections counts
+   once (it is skipped in section i if an earlier section j < i maps it and covers it) */
+static void heat_decoded(const ctx *c) {
+    const qs_code_limits *l = c->lim;
+    for (uint32_t i = 0; i < c->nxs; i++) {
+        const exec_sec *s = &c->xs[i];
+        int overlap = 0;
+        for (uint32_t j = 0; j < i; j++)
+            if (c->xs[j].file_lo < s->file_lo + s->backed && s->file_lo < c->xs[j].file_lo + c->xs[j].backed) overlap = 1;
+        for (uint32_t off = 0; off < s->backed; off++) {
+            if (!(off & 7u) && s->covered[off >> 3] == 0) { off += 7; continue; }
+            if (!bit_get(s->covered, off)) continue;
+            uint64_t fo = s->file_lo + off;
+            int dup = 0;
+            for (uint32_t j = 0; overlap && j < i && !dup; j++) {
+                const exec_sec *t = &c->xs[j];
+                dup = fo >= t->file_lo && fo < t->file_lo + t->backed && bit_get(t->covered, (uint32_t)(fo - t->file_lo));
+            }
+            uint64_t b = fo / l->heat_bin_size;
+            if (!dup && b < l->heat_bins) l->heat_decoded[b]++;
+        }
+    }
+}
+
 static int uncovered4(const exec_sec *s, uint32_t off) {
     for (uint32_t k = 0; k < 4; k++)
         if (bit_get(s->covered, off + k)) return 0;
@@ -497,6 +521,7 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
         }
         if (!c.nomem && !out->budget_hit) relocations(&c);
     }
+    if (!c.nomem && c.lim->heat_decoded && c.lim->heat_bin_size) heat_decoded(&c);
     for (uint32_t i = 0; i < c.nxs; i++) free(c.xs[i].seen), free(c.xs[i].covered);
     free(c.xs);
     free(c.work);
