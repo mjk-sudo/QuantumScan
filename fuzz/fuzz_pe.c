@@ -64,7 +64,8 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
 static int report(const qs_input *in, const qs_scan_impl *impl, char **json, size_t *len, int *cls) {
     qs_analysis *a = (qs_analysis *)calloc(1, sizeof *a);
     if (a == NULL) return -1;
-    if (qs_analyze(in, NULL, &g_db, impl, a) != QS_RC_OK) {
+    qs_analyze_opts opts = {1}; /* SPEC D24: the call graph is fuzzed too (MASM vs C, report_check) */
+    if (qs_analyze_ex(in, NULL, &g_db, impl, &opts, a) != QS_RC_OK) {
         free(a);
         return -1;
     }

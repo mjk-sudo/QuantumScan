@@ -1,5 +1,6 @@
 /* T11 analysis pipeline. See analyze.h for the classification rules. */
 #include "qs/analyze.h"
+#include "qs/callgraph.h"
 #include "qs/code.h"
 #include "qs/pe_packing.h"
 #include "qs/pe_pdata.h"
@@ -13,6 +14,7 @@
 void qs_analysis_free(qs_analysis *a) {
     if (a == NULL) return;
     qs_model_free(&a->m);
+    free(a->call_graph_json);
     memset(a, 0, sizeof *a);
 }
 
@@ -283,7 +285,13 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
 
 qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
                  qs_analysis *a) {
+    return qs_analyze_ex(in, load_failure_reason, db, impl, NULL, a);
+}
+
+qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
+                    const qs_analyze_opts *opts, qs_analysis *a) {
     if (a == NULL || db == NULL || impl == NULL) return QS_RC_BAD_ARG;
+    int want_cg = opts && opts->call_graph;
     memset(a, 0, sizeof *a);
     qs_model_init(&a->m, 0);
     if (in == NULL) {
@@ -370,7 +378,25 @@ qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_s
         qs_code_limits lim = qs_code_limits_default();
         lim.imm_watch = a->imm_watch;
         lim.n_imm_watch = a->n_imm_watch;
+        lim.record_calls = want_cg;
         rc = qs_code_analyze(f, &a->pe, &t, &pd, use_asm, &lim, &code);
+        if (rc == QS_RC_OK && want_cg) { /* SPEC D24 */
+            qs_callgraph g;
+            rc = qs_callgraph_build(&code, &a->pe, &t, &pd, &g);
+            if (rc == QS_RC_OK) {
+                qs_json j;
+                qs_json_init(&j, 0, 0);
+                qs_callgraph_write(&j, &g, &t, code.indirect);
+                rc = qs_json_finish(&j);
+                if (rc == QS_RC_OK) {
+                    a->call_graph_json = (char *)malloc(j.len + 1);
+                    if (a->call_graph_json) memcpy(a->call_graph_json, j.buf, j.len + 1), a->call_graph_len = j.len;
+                    else rc = QS_RC_NO_MEMORY;
+                }
+                qs_json_free(&j);
+                qs_callgraph_free(&g);
+            }
+        }
         if (rc == QS_RC_OK) {
             have_code = 1;
             char text[320];
@@ -411,6 +437,8 @@ void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *
     memset(info, 0, sizeof *info);
     info->result = a->result;
     info->result_reason = a->reason;
+    info->call_graph_json = a->call_graph_json;
+    info->call_graph_len = a->call_graph_len;
     info->has_input = a->has_input;
     info->input_size = a->input_size;
     memcpy(info->input_sha256, a->input_sha256, 32);

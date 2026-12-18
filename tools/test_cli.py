@@ -200,6 +200,19 @@ def main():
         rcb, _, _ = run(["--db", DB, found, "--json-dir", jb], state)
         check("option after file: same exit code", rca == rcb == 1, f"{rca} {rcb}")
         check("option after file: report written", len(os.listdir(jb)) == 1 == len(os.listdir(ja)), str(os.listdir(jb)))
+        # --call-graph (SPEC D24): adds "call_graph", changes nothing in the canonical part
+        cg_dir = os.path.join(work, "cg")
+        os.mkdir(cg_dir)
+        rc1, out1, _ = run(["--db", DB, "--jsonl", found, plain], state)
+        rc2, out2, _ = run(["--db", DB, "--jsonl", "--call-graph", "--json-dir", cg_dir, found, plain], state)
+        r1, r2 = jsonl_reports(out1), jsonl_reports(out2)
+        check("call-graph: same exit code", rc1 == rc2, f"{rc1} {rc2}")
+        check("call-graph: canonical part unchanged",
+              [r["canonical"] for r in r1] == [r["canonical"] for r in r2] and len(r1) == 2)
+        check("call-graph: present only when asked",
+              all("call_graph" not in r for r in r1) and all("call_graph" in r for r in r2))
+        v = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, cg_dir], capture_output=True, text=True)
+        check("call-graph: reports validate against schema", v.returncode == 0, v.stdout[-300:])
         # "--" ends options: what follows is a file even if it starts with "--"
         rc, out, _ = run(["--db", DB, "--", "--not-an-option"], state)
         check("'--' then '--name' is scanned as a file (NOT_FOUND, 3)", rc == 3 and "NOT_FOUND" in out, f"rc={rc}")

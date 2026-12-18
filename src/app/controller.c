@@ -5,6 +5,7 @@
  *     --json-dir DIR    write one JSON report per input into DIR
  *     --jsonl           write JSON reports to stdout, one per line (human summary -> stderr)
  *     --cbom-dir DIR    also write one CycloneDX 1.6 CBOM per input into DIR (cbom.h)
+ *     --call-graph      add the interprocedural call graph to each report (callgraph.h, SPEC D24)
  *     --impl masm|c     scanner kernel (default masm); never changes the canonical report
  *     --timeout-ms N    wall-clock limit per file (default 120000)
  *     --mem-mb N        worker memory limit (default 4096)
@@ -48,6 +49,7 @@ typedef struct opts {
     const wchar_t *db, *json_dir, *worker, *fault, *state_dir, *cbom_dir;
     int jsonl;
     const wchar_t *impl;
+    int call_graph;
     uint32_t timeout_ms;
     uint64_t mem_mb, cpu_s;
 } opts;
@@ -281,6 +283,10 @@ static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *inpu
     append_arg(cmd, _countof(cmd), nows);
     append_arg(cmd, _countof(cmd), L"--impl");
     append_arg(cmd, _countof(cmd), o->impl);
+    if (o->call_graph) {
+        append_arg(cmd, _countof(cmd), L"--call-graph");
+        append_arg(cmd, _countof(cmd), L"1");
+    }
     if (o->fault) {
         append_arg(cmd, _countof(cmd), L"--fault");
         append_arg(cmd, _countof(cmd), o->fault);
@@ -515,6 +521,11 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
         qs_json_key(&j, "canonical");
         const qs_jv_node *cn = &v.doc.v[v.canonical];
         qs_json_raw(&j, (const char *)b + 8 + cn->off, cn->len);
+        if (v.call_graph) {
+            const qs_jv_node *gn = &v.doc.v[v.call_graph];
+            qs_json_key(&j, "call_graph");
+            qs_json_raw(&j, (const char *)b + 8 + gn->off, gn->len);
+        }
         qs_json_key(&j, "run_metadata");
         qs_report_write_run_metadata(&j, &run);
         qs_json_obj_end(&j);
@@ -528,6 +539,9 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
         uint32_t rn = qs_jv_get(&v.doc, v.canonical, "result_reason");
         if (rn && v.doc.v[rn].type == QS_JV_STR) qs_jv_str_copy(&v.doc, rn, rr, sizeof rr);
         print_human(&v, rr[0] ? rr : NULL);
+        if (v.call_graph)
+            fprintf(g_human, "  call graph: %u functions (%u reachable from entry/exports), %u edges\n", v.cg_functions,
+                    v.cg_reachable, v.cg_edges);
         qs_report_view_free(&v);
     }
     free(w.out.buf);
@@ -582,7 +596,7 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
 }
 
 static int usage(void) {
-    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--impl masm|c]\n"
+    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--call-graph] [--impl masm|c]\n"
           "                   [--timeout-ms N] [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
           "exit: 0 complete, no SUPPORTED finding (NOT 'no crypto'); 1 SUPPORTED finding; 2 partial;\n"
           "      3 failed/unsupported; 64 usage; 65 signature DB refused\n",
@@ -591,7 +605,7 @@ static int usage(void) {
 }
 
 int wmain(int argc, wchar_t **argv) {
-    opts o = {NULL, NULL, NULL, NULL, NULL, NULL, 0, L"masm", 120000, 4096, 300};
+    opts o = {NULL, NULL, NULL, NULL, NULL, NULL, 0, L"masm", 0, 120000, 4096, 300};
     g_human = stdout;
     /* Options may come before or after the files; "--" ends option parsing. An option whose
        value is missing (end of line, or another "--option") is a usage error, never a file. */
@@ -603,6 +617,7 @@ int wmain(int argc, wchar_t **argv) {
         if (only_files || wcsncmp(a, L"--", 2) != 0) { files[nfiles++] = argv[i]; continue; }
         if (wcscmp(a, L"--") == 0) { only_files = 1; continue; }
         if (wcscmp(a, L"--jsonl") == 0) { o.jsonl = 1; continue; }
+        if (wcscmp(a, L"--call-graph") == 0) { o.call_graph = 1; continue; }
         if (val == NULL || wcsncmp(val, L"--", 2) == 0) {
             fwprintf(stderr, L"quantumscan: option %ls needs a value\n", a);
             return usage();

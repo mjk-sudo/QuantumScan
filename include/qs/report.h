@@ -56,6 +56,8 @@ typedef struct qs_report_info {
     qs_report_db db;
     qs_report_options options;
     qs_report_run run;
+    const char *call_graph_json; /* SPEC D24: written as top-level "call_graph" when not NULL */
+    size_t call_graph_len;
 } qs_report_info;
 
 #ifdef __cplusplus

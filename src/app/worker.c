@@ -136,11 +136,13 @@ int wmain(int argc, wchar_t **argv) {
 #ifdef QS_WORKER_FAULTS
     const wchar_t *fault_s = NULL;
 #endif
+    int call_graph = 0;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (wcscmp(argv[i], L"--input") == 0) input = argv[i + 1];
         else if (wcscmp(argv[i], L"--input-handle") == 0) input_handle = argv[i + 1];
         else if (wcscmp(argv[i], L"--now") == 0) now_s = argv[i + 1];
         else if (wcscmp(argv[i], L"--impl") == 0) impl_s = argv[i + 1];
+        else if (wcscmp(argv[i], L"--call-graph") == 0) call_graph = wcscmp(argv[i + 1], L"1") == 0;
 #ifdef QS_WORKER_FAULTS
         else if (wcscmp(argv[i], L"--fault") == 0) fault_s = argv[i + 1];
 #endif
@@ -183,7 +185,9 @@ int wmain(int argc, wchar_t **argv) {
     }
     qs_analysis *a = (qs_analysis *)calloc(1, sizeof *a);
     if (a == NULL) return QS_WORKER_EXIT_NOMEM;
-    qs_rc rc = qs_analyze(lrc == QS_RC_OK ? &inp : NULL, lrc == QS_RC_OK ? NULL : load_reason(lrc), &db, impl, a);
+    qs_analyze_opts aopts = {call_graph};
+    qs_rc rc = qs_analyze_ex(lrc == QS_RC_OK ? &inp : NULL, lrc == QS_RC_OK ? NULL : load_reason(lrc), &db, impl,
+                             &aopts, a);
     if (rc == QS_RC_NO_MEMORY) return QS_WORKER_EXIT_NOMEM;
     if (rc != QS_RC_OK) return QS_WORKER_EXIT_INTERNAL;
     qs_report_info info;

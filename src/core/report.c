@@ -272,6 +272,10 @@ qs_rc qs_report_write(qs_json *j, const qs_model *m, const qs_report_info *in, i
     qs_json_kstr(j, "schema", QS_REPORT_SCHEMA);
     qs_json_key(j, "canonical");
     canonical(j, m, in);
+    if (in->call_graph_json) {
+        qs_json_key(j, "call_graph");
+        qs_json_raw(j, in->call_graph_json, in->call_graph_len);
+    }
     if (!canonical_only) {
         qs_json_key(j, "run_metadata");
         qs_report_write_run_metadata(j, &in->run);

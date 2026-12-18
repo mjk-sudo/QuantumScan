@@ -53,7 +53,13 @@ typedef struct qs_analysis {
     uint64_t imm_watch[QS_SIGDB_MAX_IMMEDIATES];               /* SPEC D23: the DB's IMMEDIATE values */
     const qs_db_entry *imm_entry[QS_SIGDB_MAX_IMMEDIATES];     /* ... and their entries */
     uint32_t n_imm_watch;
+    char *call_graph_json;    /* SPEC D24: the "call_graph" value (qs_analyze_opts.call_graph), else NULL */
+    size_t call_graph_len;
 } qs_analysis;
+
+typedef struct qs_analyze_opts {
+    int call_graph; /* build the interprocedural call graph (callgraph.h) */
+} qs_analyze_opts;
 
 /* in may be NULL when the input could not be read (then reason says why). Never fails on
  * hostile input: every problem becomes a result / coverage record. Returns QS_RC_NO_MEMORY
@@ -62,6 +68,10 @@ qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_s
                  qs_analysis *a);
 
 /* Fills the canonical parts of a report_info from an analysis and the DB. */
+/* qs_analyze with options (opts may be NULL: defaults). */
+qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
+                    const qs_analyze_opts *opts, qs_analysis *a);
+
 void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *info);
 
 void qs_analysis_free(qs_analysis *a);

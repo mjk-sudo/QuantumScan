@@ -8,9 +8,69 @@
   "properties": {
     "schema": { "const": "quantumscan-report/1" },
     "canonical": { "$ref": "#/$defs/canonical" },
+    "call_graph": { "$ref": "#/$defs/call_graph" },
     "run_metadata": { "$ref": "#/$defs/run_metadata" }
   },
   "$defs": {
+    "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "call_graph": {
+      "type": "object", "additionalProperties": false, "required": ["complete", "resolves", "stats"],
+      "properties": {
+        "complete": { "type": "boolean" },
+        "resolves": { "type": "string" },
+        "stats": {
+          "type": "object", "additionalProperties": false,
+          "required": ["functions", "reachable_functions", "edges", "import_edges", "call_sites", "intra_function_jumps",
+                       "unattributed_sites", "unresolved_memory_calls", "indirect_calls_and_jumps",
+                       "call_targets_outside_code", "lists_omitted"],
+          "properties": {
+            "functions": { "$ref": "#/$defs/u64" }, "reachable_functions": { "$ref": "#/$defs/u64" },
+            "edges": { "$ref": "#/$defs/u64" }, "import_edges": { "$ref": "#/$defs/u64" },
+            "call_sites": { "$ref": "#/$defs/u64" }, "intra_function_jumps": { "$ref": "#/$defs/u64" },
+            "unattributed_sites": { "$ref": "#/$defs/u64" }, "unresolved_memory_calls": { "$ref": "#/$defs/u64" },
+            "indirect_calls_and_jumps": { "$ref": "#/$defs/u64" }, "call_targets_outside_code": { "$ref": "#/$defs/u64" },
+            "lists_omitted": { "type": "boolean" }
+          }
+        },
+        "functions": {
+          "type": "array", "maxItems": 100000,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["rva", "name", "roots", "reachable"],
+            "properties": {
+              "rva": { "$ref": "#/$defs/u32" },
+              "name": { "type": ["string", "null"] },
+              "roots": { "type": "array", "items": { "enum": ["ENTRY", "EXPORT", "TLS", "PDATA", "CALL_TARGET", "ADDRESS_TAKEN", "TAIL_CALL_TARGET", "UNWIND_HANDLER"] } },
+              "reachable": { "type": "boolean" }
+            }
+          }
+        },
+        "imports": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "module", "name", "ordinal", "slot_rva"],
+            "properties": {
+              "id": { "$ref": "#/$defs/u32" }, "module": { "type": ["string", "null"] },
+              "name": { "type": ["string", "null"] }, "ordinal": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/u64" }] },
+              "slot_rva": { "$ref": "#/$defs/u32" }
+            }
+          }
+        },
+        "edges": {
+          "type": "array", "maxItems": 200000,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["caller", "kind", "sites", "first_site"],
+            "properties": {
+              "caller": { "$ref": "#/$defs/u32" },
+              "kind": { "enum": ["CALL", "TAIL_JMP", "IMPORT_CALL", "IMPORT_JMP"] },
+              "callee": { "$ref": "#/$defs/u32" }, "import": { "$ref": "#/$defs/u32" },
+              "sites": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+              "first_site": { "$ref": "#/$defs/u32" }
+            },
+            "oneOf": [{ "required": ["callee"] }, { "required": ["import"] }]
+          }
+        }
+      }
+    },
     "u64": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "strength": { "enum": ["NONE", "WEAK", "MODERATE", "STRONG"] },

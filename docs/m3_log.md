@@ -321,3 +321,46 @@ exclusion). fuzz_pe's DB now has two IMMEDIATE entries.
 variants has no dom2 string and is not named (LibreSSL's `libcrypto.dll` is such a case). A
 constant loaded from data (mbedTLS /Od) or computed is not seen. No detection rate is claimed
 (n < 30).
+
+## Interprocedural call graph (SPEC D24, 2026-12-18)
+
+`quantumscan --call-graph` adds a top-level `call_graph` member to each report: functions,
+the imports they call, and edges (CALL, TAIL_JMP, IMPORT_CALL, IMPORT_JMP), each edge with its
+site count and lowest call-site RVA. Built by `src/core/callgraph.c` from the call/jump sites the
+decoder records (`qs_code_limits.record_calls`); the canonical part of the report is unchanged
+(test_cli compares it with and without the option).
+
+**How functions are found.** Entry point, exports, TLS callbacks, .pdata primaries (chained
+ranges resolve to their primary), direct CALL targets, and three additions, each added after
+measuring a miss against the MAP:
+- address-taken code (a rip-relative or DIR64 pointer to code outside every .pdata interior);
+- tail-call targets (a JMP leaving its .pdata function for code no other range holds; from a
+  leaf without .pdata, a JMP before its own start or past the next start). This fixed import
+  thunks such as `_set_new_mode` and libsodium/wolfSSL wrapper stubs (30 misattributed edges -> 0);
+- exception handlers named in unwind data (`__C_specific_handler`).
+
+**Measured** (24 corpus programs, `tools/check_callgraph.py` against the linker MAP files):
+
+| check | result |
+|---|---|
+| graph functions that start at a MAP function | 14,186 / 14,186 |
+| MAP functions in .text found (recall) | 14,186 / 14,220 (99.76%) |
+| edges attributed to the MAP function holding the site | 40,847 / 40,847 |
+| edge sites re-read from raw bytes (E8/E9/EB, FF 15/25 + IAT slot) | 40,847 / 40,847 |
+| import names equal to the MAP `__imp_` symbol at the slot | 0 mismatches |
+| reachability recomputed by BFS from the report | 0 mismatches |
+
+The 34 MAP functions not found (`_c_exit` x24 and a few library functions) are never called,
+pointed to or jumped to by decoded code. System32: ntdll.dll 4,689 functions / 12,693 edges,
+crypt32.dll 4,151 / 18,052, each scan under 0.5 s (Debug build).
+
+**Tests.** test_callgraph (8 cases, hand-built inputs; includes the controller's checker rejecting
+6 tampered graphs), test_cli (option, canonical unchanged, schema), fuzz_pe now builds the graph
+(MASM and C reports must be identical and pass report_check). Planted bugs: 14/14 caught. One
+planted bug (counting import edges in the BFS) is not catchable with small test files: it only
+matters when an import index equals a function RVA; the code excludes import edges explicitly.
+
+**Limits.** Calls through registers, vtables or other data are counted
+(`indirect_calls_and_jumps`, `unresolved_memory_calls`), not resolved; such callees appear as
+unreached. Over 100,000 functions or 200,000 edges the lists are omitted (`lists_omitted`,
+`complete: false`). No 30-minute fuzz campaign has been run on this code yet.

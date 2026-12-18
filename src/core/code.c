@@ -57,6 +57,34 @@ static exec_sec *sec_of(ctx *c, uint32_t rva) {
 static int bit_get(const uint8_t *b, uint32_t i) { return (b[i >> 3] >> (i & 7)) & 1; }
 static void bit_set(uint8_t *b, uint32_t i) { b[i >> 3] |= (uint8_t)(1u << (i & 7)); }
 
+static void add_call(ctx *c, uint32_t from, uint32_t target, uint8_t kind, int reachable) {
+    qs_code_result *o = c->out;
+    if (!c->lim->record_calls || o->calls_budget_hit) return;
+    if (o->n_calls >= QS_CODE_MAX_CALLS) { o->calls_budget_hit = 1; return; }
+    if (o->n_calls == o->cap_calls) {
+        uint32_t nc = o->cap_calls ? o->cap_calls * 2 : 1024;
+        if (nc > QS_CODE_MAX_CALLS) nc = QS_CODE_MAX_CALLS;
+        qs_code_call *n = (qs_code_call *)realloc(o->calls, (size_t)nc * sizeof *n);
+        if (!n) { c->nomem = 1; return; }
+        o->calls = n;
+        o->cap_calls = nc;
+    }
+    o->calls[o->n_calls++] = (qs_code_call){from, target, kind, (uint8_t)reachable, {0, 0}};
+}
+
+static void add_root(ctx *c, uint32_t rva, uint8_t kind) {
+    qs_code_result *o = c->out;
+    if (!c->lim->record_calls) return;
+    if (o->n_roots == o->cap_roots) {
+        uint32_t nc = o->cap_roots ? o->cap_roots * 2 : 64;
+        qs_code_root *n = (qs_code_root *)realloc(o->roots, (size_t)nc * sizeof *n);
+        if (!n) { c->nomem = 1; return; }
+        o->roots = n;
+        o->cap_roots = nc;
+    }
+    o->roots[o->n_roots++] = (qs_code_root){rva, kind, {0, 0, 0}};
+}
+
 static void push_work(ctx *c, uint32_t rva) {
     if (c->n_work == c->cap_work) {
         uint32_t nc = c->cap_work ? c->cap_work * 2 : 1024;
@@ -141,6 +169,14 @@ static void descend(ctx *c, int reachable) {
             }
             int64_t tgt = (int64_t)next + j.rel;
             int stop = 0;
+            if ((j.kind == QS_X86_K_CALL || j.kind == QS_X86_K_JMP) && tgt >= 0 && tgt <= 0xFFFFFFFFll)
+                add_call(c, rva, (uint32_t)tgt, j.kind == QS_X86_K_CALL ? QS_CCALL_CALL : QS_CCALL_JMP, reachable);
+            if ((j.kind == QS_X86_K_CALL_IND || j.kind == QS_X86_K_JMP_IND) && (j.flags & QS_X86_F_RIPREL)) {
+                int64_t slot = (int64_t)next + j.disp;
+                if (slot >= 0 && (uint64_t)slot < c->pe->size_of_image)
+                    add_call(c, rva, (uint32_t)slot, j.kind == QS_X86_K_CALL_IND ? QS_CCALL_CALL_MEM : QS_CCALL_JMP_MEM,
+                             reachable);
+            }
             switch (j.kind) {
             case QS_X86_K_JMP: stop = 1; /* fall into the target push */
             /* fallthrough */
@@ -329,7 +365,7 @@ static void tls_roots(ctx *c) {
         uint32_t r;
         if (arr > 0xFFFFFFFFu - 8u * (k + 1)) return;
         if (!read_u64(c, arr + 8u * k, &v) || v == 0) return;
-        if (va_to_rva(pe, v, &r)) push_work(c, r), c->out->roots_entry++;
+        if (va_to_rva(pe, v, &r)) push_work(c, r), add_root(c, r, QS_CROOT_TLS), c->out->roots_entry++;
     }
 }
 
@@ -410,10 +446,12 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
     }
     if (!c.nomem) {
         /* pass 1: entry roots (entry point, exported code, TLS callbacks) */
-        if (pe->entry_rva) push_work(&c, pe->entry_rva), out->roots_entry++;
+        if (pe->entry_rva) push_work(&c, pe->entry_rva), add_root(&c, pe->entry_rva, QS_CROOT_ENTRY), out->roots_entry++;
         if (t)
             for (uint32_t i = 0; i < t->num_exports; i++)
-                if (t->exports_v[i].kind == QS_EXPK_CODE) push_work(&c, t->exports_v[i].rva), out->roots_entry++;
+                if (t->exports_v[i].kind == QS_EXPK_CODE)
+                    push_work(&c, t->exports_v[i].rva), add_root(&c, t->exports_v[i].rva, QS_CROOT_EXPORT),
+                        out->roots_entry++;
         tls_roots(&c);
         descend(&c, 1);
         /* pass 2: every .pdata function start not reached yet */
@@ -476,6 +514,8 @@ void qs_code_free(qs_code_result *r) {
     free(r->refs);
     free(r->table_rva);
     free(r->imms);
+    free(r->calls);
+    free(r->roots);
     memset(r, 0, sizeof *r);
 }
 

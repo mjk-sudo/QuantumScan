@@ -66,6 +66,20 @@ typedef struct qs_code_imm {
     uint8_t imm_size;   /* 4 or 8 */
 } qs_code_imm;
 
+/* Call graph input (qs_code_limits.record_calls): every decoded direct CALL/JMP and every
+ * CALL/JMP through a [rip + disp32] memory slot, with where it is and where it goes. */
+enum { QS_CCALL_CALL = 1, QS_CCALL_JMP = 2, QS_CCALL_CALL_MEM = 3, QS_CCALL_JMP_MEM = 4 };
+#define QS_CODE_MAX_CALLS 4000000u /* most call/jump sites recorded (budget) */
+typedef struct qs_code_call {
+    uint32_t from;      /* the instruction */
+    uint32_t target;    /* branch target (CALL/JMP) or the memory slot read (CALL_MEM/JMP_MEM) */
+    uint8_t kind;       /* QS_CCALL_* */
+    uint8_t reachable;  /* decoded from an entry root */
+    uint8_t pad[2];
+} qs_code_call;
+enum { QS_CROOT_ENTRY = 1, QS_CROOT_EXPORT = 2, QS_CROOT_TLS = 3 };
+typedef struct qs_code_root { uint32_t rva; uint8_t kind; uint8_t pad[3]; } qs_code_root;
+
 typedef struct qs_code_result {
     qs_code_ref *refs; /* sorted by (target_rva, kind, reachable desc, from_rva) after analysis */
     uint32_t n_refs, cap_refs;
@@ -86,6 +100,11 @@ typedef struct qs_code_result {
     qs_code_imm *imms;         /* SPEC D23: watched immediates, in decode order */
     uint32_t n_imms, cap_imms;
     int imm_budget_hit;        /* more than QS_CODE_MAX_IMM_HITS hits: the rest not recorded */
+    qs_code_call *calls;       /* record_calls: call/jump sites, in decode order */
+    uint32_t n_calls, cap_calls;
+    int calls_budget_hit;      /* more than QS_CODE_MAX_CALLS sites: the rest not recorded */
+    qs_code_root *roots;       /* record_calls: the entry roots (entry point, exports, TLS callbacks) */
+    uint32_t n_roots, cap_roots;
 } qs_code_result;
 
 typedef struct qs_code_limits {
@@ -94,6 +113,7 @@ typedef struct qs_code_limits {
     uint32_t max_relocs; /* default 4,000,000 */
     const uint64_t *imm_watch; /* SPEC D23: immediate values to record (NULL = none) */
     uint32_t n_imm_watch;      /* at most 64 */
+    int record_calls;          /* fill calls[] and roots[] (call graph input) */
 } qs_code_limits;
 
 qs_code_limits qs_code_limits_default(void);
