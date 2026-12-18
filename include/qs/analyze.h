@@ -50,6 +50,9 @@ typedef struct qs_analysis {
     uint8_t input_sha256[32];
     uint32_t n_matches, n_whole_rejected;
     uint32_t n_oid_value_in_der; /* OID_VALUE matches inside a full DER OID (06 len value): counted once, as OID_DER */
+    uint64_t imm_watch[QS_SIGDB_MAX_IMMEDIATES];               /* SPEC D23: the DB's IMMEDIATE values */
+    const qs_db_entry *imm_entry[QS_SIGDB_MAX_IMMEDIATES];     /* ... and their entries */
+    uint32_t n_imm_watch;
 } qs_analysis;
 
 /* in may be NULL when the input could not be read (then reason says why). Never fails on

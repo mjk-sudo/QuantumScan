@@ -228,6 +228,8 @@ Debug build.
 
 MASM: 1,104 lines in 5 routines (was 537 in 4). Product C (excluding the generated table):
 6,219 lines. Share of product code: about 15% (was about 8%).
+After D22 and D23 (2026-12-18, same count: `src/**/*.asm`, and `src/**/*.c` without the generated
+table): MASM 1,118 lines, product C 6,508 lines; share about 15%.
 
 ## Input paths with a trailing separator (2026-12-17)
 
@@ -246,3 +248,76 @@ Reported by the owner: `quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.
 
 The coverage line keeps reason IO_ERROR for every input that could not be read: the report
 schema's coverage reasons group all of them; the result line gives the exact reason.
+
+## Telling X25519 from Ed25519 (SPEC D23, 2026-12-18)
+
+Owner request: "Tell X25519 from Ed25519". Both algorithms use Curve25519, so the field
+constants of D18 cannot separate them (CURVE25519_UNSPECIFIED).
+
+**What separates them (primary sources, in `E:\QuantumScan-downloads`):**
+- X25519: the Montgomery ladder multiplies by a fixed constant. RFC 7748 §4.1 gives A = 486662,
+  §5 gives a24 = (486662 - 2) / 4 = 121665; libsodium 1.0.22 uses the equivalent ladder form
+  (A + 2) / 4 = 121666 (`crypto_scalarmult/curve25519/ref10/x25519_ref10.c:126`). In compiled
+  code it is an instruction immediate (`imul r32, r/m32, 0x1DB42`, `mov edx, 121666`).
+- Ed25519: RFC 8032 §2 defines dom2 with the 32-octet prefix "SigEd25519 no Ed25519 collisions",
+  stored as bytes by libsodium (`crypto_sign/ed25519/ref10/sign.c:14`).
+- `tools/c25519_constants.py` derives all three from the RFC values and also checks that
+  -121665/121666 mod p equals RFC 8032's d, tying the two RFCs together (ctest test_c25519_db;
+  changing 121666 to 121667 in the DB makes it fail).
+
+**Decoder: immediates (commit 6c8de96).** `qs_x86_job` reports `imm_off`/`imm_size` (former
+padding at +30/+31), from MASM and C. `qs-x86gen` asks Zydis whether a class's length bytes are an
+operand and sets table bit `E_NOIMM` (0x40) on the 24 entries where they are not (moffs of A0-A3,
+the 3DNow! suffix byte, MOV CRn/DRn); no other table byte changed. Zydis cross-check on 44 files
+(24,879,472 offsets, 6,717,706 with an immediate): 0 differences in every category, including the
+new "immediate field differs"; MASM and C twins 0 differences. Vectors regenerated: 4,141
+(stratified by immediate size too); test_x86 checks the immediate of each.
+
+**Matching.** New DB kind IMMEDIATE (`imm` in the TSV): 8 bytes, at least 3 significant bytes, at
+most 64 per DB; kept out of the byte scanner. `qs_code_analyze` compares the 4- or 8-byte
+immediate operand of each decoded instruction (never a branch displacement) with the DB values;
+each instruction is decoded once, so it is recorded once. A hit becomes CODE_IMMEDIATE evidence
+(IMPLEMENTATION group, so UNRESOLVED); its reachability is its own decode root (entry root:
+POTENTIALLY_REACHABLE and flag DECODED_FROM_ENTRY_ROOT; `.pdata` root: REFERENCED). DB rows 410,
+411 (X25519, WEAK) and 420 (ED25519 dom2, MODERATE, BYTES).
+
+**Results on the 24 corpus programs** (findings added; nothing else changed, verify.py 24/24):
+
+| programs | X25519 (immediates) | ED25519 (dom2) |
+|---|---|---|
+| libsodium kx /O1 /O2 /Od | 10, 10, 1, REFERENCED | none |
+| libsodium sign /O1 /O2 /Od | 10, 10, 1, REFERENCED | 1 each, POTENTIALLY_REACHABLE |
+| mbedTLS ecc /O1 /O2 | 1 each, POTENTIALLY_REACHABLE | none |
+| mbedTLS ecc /Od, mbedTLS rsa, wolfSSL, controls | none | none |
+
+- All 44 immediates checked independently (raw bytes, and the function from the linker MAP):
+  `crypto_scalarmult_curve25519_ref10` (libsodium), `ecp_use_curve25519` (/O1) and
+  `mbedtls_ecp_group_load` (/O2, inlined). 0 wrong.
+- libsodium reaches its ladder through a function pointer, so REFERENCED (not POTENTIALLY_REACHABLE)
+  is the right static answer; the mbedTLS group loader is called directly.
+- wolfSSL rsa /O1 holds the bytes `41 DB 01 00` inside a `call rel32`; it is not an operand and is
+  correctly not reported (the reason a byte pattern would not do).
+- mbedTLS ecc /Od keeps the constant in `.rdata` (`curve25519_a24`), not as an immediate: not found.
+- The libsodium sign programs link the X25519 ladder too, so they report both algorithms. That is
+  what the binary contains, not an error; UNRESOLVED says the use is not established.
+
+**False positives, System32 (4,252 files, Debug build):** X25519 only in `cryptoss.dll` (11
+immediates, REFERENCED; also ED25519 dom2 x2) and LibreSSL `libcrypto.dll` (10, POTENTIALLY_REACHABLE),
+the same two files D18's constants found; both implement Curve25519. No other file.
+
+**Full CI:** exit 0. Debug 27/27, Release 25/25, ASan 27/27; 30 s of each of the 6 fuzzers, 0 crashes
+(`fuzz_pe` 2,238 inputs with the two IMMEDIATE entries in its DB).
+
+**Tests.** test_code `watched_immediates` (hand-encoded imul, mov r32, mov r64 imm64, mov r64
+imm32, push imm8, a `call` whose displacement equals the value, data bytes, unreached code; MASM
+and C); test_sigdb `immediate_ok` and 4 refusals; test_analyze `immediate_operand` (a hand-built
+PE, end to end, report validated; making the entry instruction unreachable removes the finding).
+`tools/check_refs.py` now re-reads every CODE_IMMEDIATE from the raw bytes (196 items, 0 bad;
+a report edited to 121665 is caught). Planted bugs: 19, all caught (decoder hit filter, operand
+offset, reachability, watch index, evidence kind/location/length, group, DB policy, scanner
+exclusion). fuzz_pe's DB now has two IMMEDIATE entries.
+
+**Limits.** A library that links both algorithms reports both. Ed25519 code without the ctx/ph
+variants has no dom2 string and is not named (LibreSSL's `libcrypto.dll` is such a case). A
+constant loaded from data (mbedTLS /Od) or computed is not seen. No detection rate is claimed
+(n < 30).

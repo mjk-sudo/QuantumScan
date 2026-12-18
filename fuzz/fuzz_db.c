@@ -34,12 +34,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (size >= 48) memcpy(&now, data + 24, 8), now += 1; /* created + 1: get past expiry often */
     if (qs_sigdb_load(data, size, NULL, 0, now, 0, &db) != QS_DB_OK) return 0;
     if (db.n == 0) die("accepted an empty DB");
+    if (db.n_pats > db.n) die("more scanner patterns than entries");
+    for (uint32_t i = 1; i < db.n_pats; i++)
+        if (db.pats[i].id <= db.pats[i - 1].id) die("scanner ids not increasing");
     for (uint32_t i = 0; i < db.n; i++) {
         const qs_db_entry *e = &db.entries[i];
         if (e->pattern < db.bytes || e->pattern + e->pattern_len > db.bytes + db.size) die("pattern outside DB");
         if (e->kind == 0 || e->kind >= QS_PK_COUNT_) die("bad kind");
         if (e->pattern_len == 0 || e->pattern_len > QS_SCAN_MAX_PATTERN_LEN) die("bad pattern length");
-        if (i && db.pats[i].id <= db.pats[i - 1].id) die("ids not increasing");
+        if (i && e->id <= db.entries[i - 1].id) die("ids not increasing");
+        if (e->kind == QS_PK_IMMEDIATE && e->pattern_len != 8) die("immediate not 8 bytes");
     }
     const qs_scan_impl *impl;
     if (qs_select_impl(QS_IMPL_SCALAR_ASM, &impl) != QS_DONE) die("impl");

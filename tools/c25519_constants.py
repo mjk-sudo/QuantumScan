@@ -1,9 +1,9 @@
-"""Curve25519 field constants for the signature DB (SPEC D18): derive, verify, audit.
+"""Curve25519 constants for the signature DB (SPEC D18, D23): derive, verify, audit.
 
 Usage:
   python -I c25519_constants.py             print the DB lines (TSV) derived below
   python -I c25519_constants.py --check DB  exit 0 only if DB (db/*.tsv) holds exactly these
-                                            patterns (ids 400-405), byte for byte
+                                            patterns (ids 400-499), byte for byte
 
 Two independent sources must agree before a pattern is emitted:
   value           RFC 8032 Table 1 (also RFC 7748 §4.1): d = -121665/121666 mod p,
@@ -16,6 +16,14 @@ Two independent sources must agree before a pattern is emitted:
                   128-bit integers). The limbs are copied from those lines.
 Each limb array is checked to encode exactly the RFC value mod p; the pattern is the array's
 in-memory bytes (little-endian, as x64 stores it).
+
+SPEC D23 (ids 410-411, 420):
+  X25519 ladder constants  RFC 7748 §4.1 A = 486662 and §5 a24 = (A - 2) / 4 = 121665; the
+                  ladder form (A + 2) / 4 = 121666 used by libsodium 1.0.22
+                  crypto_scalarmult/curve25519/ref10/x25519_ref10.c:126. Both are tied to RFC 8032's
+                  d: d = -121665/121666 mod p must hold with the values derived from A.
+  Ed25519 dom2    RFC 8032 §2: "SigEd25519 no Ed25519 collisions", 32 ASCII octets; libsodium 1.0.22
+                  crypto_sign/ed25519/ref10/sign.c:14 DOM2PREFIX stores the same octets.
 """
 import struct
 import sys
@@ -26,6 +34,15 @@ assert D_RFC == (-121665 * pow(121666, -1, P)) % P, "RFC 8032 d formula"
 SQRTM1 = pow(2, (P - 1) // 4, P)
 assert SQRTM1 * SQRTM1 % P == P - 1
 VALUES = {"d": D_RFC, "2d": 2 * D_RFC % P, "sqrt(-1)": SQRTM1}
+
+A_RFC7748 = 486662  # RFC 7748 §4.1
+assert (A_RFC7748 - 2) % 4 == 0 and (A_RFC7748 + 2) % 4 == 0
+A24 = (A_RFC7748 - 2) // 4       # RFC 7748 §5
+A24_PLUS = (A_RFC7748 + 2) // 4  # libsodium's ladder form
+assert A24 == 121665 and A24_PLUS == 121666, "RFC 7748 §5 states a24 = 121665"
+assert D_RFC == (-A24 * pow(A24_PLUS, -1, P)) % P, "both constants tie to RFC 8032 d"
+DOM2 = b"SigEd25519 no Ed25519 collisions"
+assert len(DOM2) == 32, "RFC 8032 §2: 32 octets"
 
 FE25_POS = [0, 26, 51, 77, 102, 128, 153, 179, 204, 230]
 FE25 = {  # fe_25_5/constants.h
@@ -56,6 +73,14 @@ def entries():
                    f"crypto_core/ed25519/ref10/{rep}/constants.h:{LINES[(rep, name)]}")
             out.append((ident, "hex", "CURVE25519_UNSPECIFIED", "MODERATE", "-", pack(limbs[name]).hex().upper(), src))
             ident += 1
+    out.append((410, "imm", "X25519", "WEAK", "-", A24,
+                "RFC 7748 section 5 (lines 430-431): a24 = (486662 - 2) / 4 = 121665 for X25519"))
+    out.append((411, "imm", "X25519", "WEAK", "-", A24_PLUS,
+                "RFC 7748 section 4.1 (line 189) A = 486662, (A + 2) / 4 = 121666; the ladder form used by "
+                "libsodium 1.0.22 crypto_scalarmult/curve25519/ref10/x25519_ref10.c:126 (fe25519_mul32 by 121666)"))
+    out.append((420, "hex", "ED25519", "MODERATE", "-", DOM2.hex().upper(),
+                'RFC 8032 section 2 (lines 228-232): dom2 prefix "SigEd25519 no Ed25519 collisions", 32 ASCII '
+                "octets; stored this way by libsodium 1.0.22 crypto_sign/ed25519/ref10/sign.c:14 DOM2PREFIX"))
     return out
 
 

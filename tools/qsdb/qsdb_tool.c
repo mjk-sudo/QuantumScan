@@ -8,7 +8,8 @@
  *   qsdb-tool pubkey-header PUBFILE SIGNER OUT.h
  *
  * Manifest: UTF-8 text, one entry per line, 7 TAB-separated fields, '#' comments:
- *   id  kind(ansi|utf16le|oid|hex)  algorithm  strength  flags(whole|-)  value  source
+ *   id  kind(ansi|utf16le|oid|oidval|hex|imm)  algorithm  strength  flags(whole|-)  value  source
+ *   imm: decimal value of an instruction immediate operand, stored as 8 bytes little-endian
  * The private key never leaves the key file and is wiped from memory after use.
  * Exit codes: 0 ok, 1 usage, 2 I/O or build error, 3 DB refused.
  */
@@ -226,6 +227,12 @@ static int cmd_build(int argc, wchar_t **argv) {
                 if (hi < 0 || lo < 0) err = 1;
                 else pat[pl++] = (uint8_t)(hi << 4 | lo);
             }
+        } else if (strcmp(f[1], "imm") == 0) {
+            kind = QS_PK_IMMEDIATE;
+            char *ie = NULL;
+            unsigned long long v = _strtoui64(f[5], &ie, 10);
+            if (!*f[5] || *ie || f[5][0] == '-') err = 1;
+            for (int i = 0; i < 8; i++) pat[pl++] = (uint8_t)(v >> (8 * i));
         } else {
             kind = 0;
         }

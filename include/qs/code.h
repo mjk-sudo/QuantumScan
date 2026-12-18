@@ -14,7 +14,11 @@
  *     function holds an indirect JMP decoded from an entry root;
  *   - records every [rip + disp32] operand target (code -> data/code references);
  *   - reads the base relocation table: every DIR64 slot holds an absolute pointer, recorded as
- *     a data -> target reference.
+ *     a data -> target reference;
+ *   - (SPEC D23) records decoded instructions whose 4- or 8-byte immediate operand equals a
+ *     watched value (qs_code_limits.imm_watch). A branch displacement is not an operand; a
+ *     4-byte immediate is compared as its unsigned 32-bit value. Each instruction is decoded
+ *     once, so each is recorded at most once.
  * What a reference means (and does not):
  *   - "reachable" = the referencing instruction was decoded from an ENTRY root by following
  *     direct control flow only. It is a static, path-insensitive claim: POTENTIALLY reachable.
@@ -51,6 +55,17 @@ typedef struct qs_code_ref {
     uint8_t pad;
 } qs_code_ref;
 
+#define QS_CODE_MAX_IMM_HITS 65536u /* most immediate hits recorded (budget) */
+
+typedef struct qs_code_imm {
+    uint32_t rva;       /* the instruction */
+    uint32_t watch;     /* index into qs_code_limits.imm_watch */
+    uint8_t reachable;  /* decoded from an entry root */
+    uint8_t ilen;       /* instruction length */
+    uint8_t imm_off;    /* offset of the immediate inside the instruction */
+    uint8_t imm_size;   /* 4 or 8 */
+} qs_code_imm;
+
 typedef struct qs_code_result {
     qs_code_ref *refs; /* sorted by (target_rva, kind, reachable desc, from_rva) after analysis */
     uint32_t n_refs, cap_refs;
@@ -68,12 +83,17 @@ typedef struct qs_code_result {
     uint32_t relocs_other;     /* relocation entries of other types (counted, not used) */
     int reloc_status;          /* QS_TBL_*: ABSENT, ANALYZED, PARTIAL (budget) or MALFORMED */
     int budget_hit;            /* instruction or reference budget reached */
+    qs_code_imm *imms;         /* SPEC D23: watched immediates, in decode order */
+    uint32_t n_imms, cap_imms;
+    int imm_budget_hit;        /* more than QS_CODE_MAX_IMM_HITS hits: the rest not recorded */
 } qs_code_result;
 
 typedef struct qs_code_limits {
     uint64_t max_insns;  /* default 40,000,000 */
     uint32_t max_refs;   /* default 8,000,000 */
     uint32_t max_relocs; /* default 4,000,000 */
+    const uint64_t *imm_watch; /* SPEC D23: immediate values to record (NULL = none) */
+    uint32_t n_imm_watch;      /* at most 64 */
 } qs_code_limits;
 
 qs_code_limits qs_code_limits_default(void);

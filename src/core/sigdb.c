@@ -26,7 +26,8 @@ const char *qs_sigdb_rc_name(qs_sigdb_rc rc) {
 }
 
 const char *qs_pat_kind_name(uint32_t k) {
-    static const char *const t[] = {"UNKNOWN", "ANSI", "UTF16LE", "OID_DER", "BYTES", "OID_VALUE"};
+    static const char *const t[] = {"UNKNOWN", "ANSI", "UTF16LE", "OID_DER", "BYTES", "OID_VALUE", "IMMEDIATE"};
+    _Static_assert(sizeof t / sizeof t[0] == QS_PK_COUNT_, "kind names");
     return k < QS_PK_COUNT_ ? t[k] : "UNKNOWN";
 }
 
@@ -70,6 +71,7 @@ static qs_sigdb_rc parse_records(qs_sigdb *db, qs_buf pay) {
         off += 8u + len;
     }
     if (n == 0) return QS_DB_BAD_RECORD;
+    uint32_t n_imm = 0;
     db->entries = (qs_db_entry *)calloc(n, sizeof *db->entries);
     db->pats = (qs_pattern *)calloc(n, sizeof *db->pats);
     uint32_t *idx = (uint32_t *)malloc(n * sizeof *idx);
@@ -113,7 +115,13 @@ static qs_sigdb_rc parse_records(qs_sigdb *db, qs_buf pay) {
          * on a byte with bit 7 clear (the last byte of the last arc) */
         if (e->kind == QS_PK_OID_VALUE && (e->pattern_len < 5 || (e->pattern[e->pattern_len - 1] & 0x80)))
             rc = QS_DB_BAD_RECORD;
-        db->pats[k] = (qs_pattern){e->pattern, e->pattern_len, e->id};
+        /* an immediate is an 8-byte value; at least 3 significant bytes (smaller values occur by chance) */
+        if (e->kind == QS_PK_IMMEDIATE && (e->pattern_len != 8 || (e->pattern[2] == 0 && e->pattern[3] == 0 &&
+                                                                  e->pattern[4] == 0 && e->pattern[5] == 0 &&
+                                                                  e->pattern[6] == 0 && e->pattern[7] == 0)))
+            rc = QS_DB_BAD_RECORD;
+        if (e->kind != QS_PK_IMMEDIATE) db->pats[db->n_pats++] = (qs_pattern){e->pattern, e->pattern_len, e->id};
+        else if (++n_imm > QS_SIGDB_MAX_IMMEDIATES) rc = QS_DB_TOO_LARGE;
         idx[k] = k;
     }
     if (rc == QS_DB_OK) {
@@ -218,7 +226,7 @@ qs_sigdb_rc qs_sigdb_load(const uint8_t *data, uint64_t size, const qs_trusted_k
     out->expiry = expiry;
     memcpy(out->signer, data + s[0].signer_off, s[0].signer_len);
     out->signer[s[0].signer_len] = 0;
-    if (qs_db_init(&out->scan, out->pats, out->n, out->file_sha256) != QS_DONE) {
+    if (qs_db_init(&out->scan, out->pats, out->n_pats, out->file_sha256) != QS_DONE) {
         qs_sigdb_free(out);
         return QS_DB_BAD_RECORD;
     }

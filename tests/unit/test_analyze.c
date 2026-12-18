@@ -43,6 +43,7 @@ static const uint8_t P_C25D[40] = {0xB6, 0x78, 0x59, 0xFF, 0x85, 0x72, 0xD3, 0x0
                                    0x6A, 0x00, 0x29, 0xC0, 0x01, 0x00, 0x98, 0xE8, 0x79, 0xFF, 0xBC, 0x3C, 0xA0, 0xFF,
                                    0x99, 0x71, 0xCE, 0xFF, 0x00, 0xB7, 0xE2, 0xFE, 0xB4, 0x0D, 0x48, 0xFF};
 static int g_ready;
+static const uint8_t P_IMM[8] = {0x42, 0xDB, 0x01, 0, 0, 0, 0, 0}; /* 121666 */
 
 static const uint8_t P_RSA[] = {'R', 'S', 'A'};
 static const uint8_t P_ECDH[] = {'E', 0, 'C', 0, 'D', 0, 'H', 0};
@@ -62,6 +63,7 @@ static int setup(void) {
     qs_dbb_pattern(&b, 30, QS_PK_OID_DER, QS_STR_STRONG, QS_ALG_RSA, 0, P_OID, sizeof P_OID, "src-c", 5);
     qs_dbb_pattern(&b, 50, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_RSA, 0, P_OID + 2, sizeof P_OID - 2, "src-e", 5);
     qs_dbb_pattern(&b, 60, QS_PK_BYTES, QS_STR_MODERATE, QS_ALG_CURVE25519_UNSPECIFIED, 0, P_C25D, sizeof P_C25D, "src-f", 5);
+    qs_dbb_pattern(&b, 70, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, 0, P_IMM, sizeof P_IMM, "src-g", 5);
     int ok = qs_dbb_seal(&b) == QS_RC_OK;
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
@@ -653,6 +655,95 @@ static void curve25519_constant(void) {
     free(p);
 }
 
+/* SPEC D23: a hand-built x64 PE (layout as in tests/unit/test_code.c).
+ *   .text va 1000 (file 400): 1000 69 C1 42 DB 01 00  imul eax,ecx,121666   entry point
+ *                              1006 C3                 ret
+ *                              1040 BA 42 DB 01 00 C3  mov edx,121666; ret  no root reaches it
+ *   .data va 2000 (file 600): 42 DB 01 00 00 00 00 00  the value as data
+ * Only the decoded entry instruction is evidence: one X25519 IMPLEMENTATION finding, UNRESOLVED,
+ * WEAK, POTENTIALLY_REACHABLE; nothing in the API group; data bytes and undecoded code ignored. */
+static uint8_t *g_pef;
+static void W16(uint32_t o, uint32_t v) { uint16_t x = (uint16_t)v; memcpy(g_pef + o, &x, 2); }
+static void W32(uint32_t o, uint32_t v) { memcpy(g_pef + o, &v, 4); }
+static void imm_pe(uint8_t *f) {
+    memset(f, 0, 0x800);
+    g_pef = f;
+    f[0] = 'M', f[1] = 'Z';
+    W32(0x3C, 0x80);
+    memcpy(f + 0x80, "PE\0\0", 4);
+    uint32_t coff = 0x84, opt = coff + 20;
+    W16(coff, 0x8664), W16(coff + 2, 2), W16(coff + 16, 240), W16(coff + 18, 0x0022);
+    W16(opt, 0x20B);
+    W32(opt + 16, 0x1000);
+    W32(opt + 24, 0x40000000u), W32(opt + 28, 1); /* ImageBase 0x140000000 */
+    W32(opt + 32, 0x1000), W32(opt + 36, 0x200), W32(opt + 56, 0x3000), W32(opt + 60, 0x400), W32(opt + 108, 16);
+    static const struct { const char *n; uint32_t va, raw, ch; } sec[2] = {{".text", 0x1000, 0x400, 0x60000020u},
+                                                                          {".data", 0x2000, 0x600, 0xC0000040u}};
+    for (int i = 0; i < 2; i++) {
+        uint32_t t = opt + 240 + 40u * (uint32_t)i;
+        memcpy(f + t, sec[i].n, strlen(sec[i].n));
+        W32(t + 8, 0x200), W32(t + 12, sec[i].va), W32(t + 16, 0x200), W32(t + 20, sec[i].raw), W32(t + 36, sec[i].ch);
+    }
+    memset(f + 0x400, 0xCC, 0x200);
+    static const uint8_t c1000[] = {0x69, 0xC1, 0x42, 0xDB, 0x01, 0x00, 0xC3}, c1040[] = {0xBA, 0x42, 0xDB, 0x01, 0x00, 0xC3};
+    memcpy(f + 0x400, c1000, sizeof c1000);
+    memcpy(f + 0x440, c1040, sizeof c1040);
+    memcpy(f + 0x600, P_IMM, sizeof P_IMM);
+}
+
+static void immediate_operand(void) {
+    QS_REQUIRE(setup());
+    static uint8_t f[0x800];
+    imm_pe(f);
+    for (int impl = 0; impl < 2; impl++) {
+        qs_analysis a;
+        char *js = NULL;
+        size_t jl;
+        QS_REQUIRE(run(f, sizeof f, impl ? QS_IMPL_SCALAR_ASM : QS_IMPL_SCALAR_C, &a, &js, &jl));
+        QS_CHECK_EQ_U64(a.result, QS_FILE_COMPLETE);
+        QS_CHECK_EQ_U64(a.n_imm_watch, 1);
+        const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_X25519, QS_AC_IMPLEMENTATION);
+        QS_REQUIRE(h);
+        QS_CHECK_EQ_U64(h->n_ev, 1);
+        QS_CHECK_EQ_U64(h->outcome, QS_OUT_UNRESOLVED);
+        QS_CHECK_EQ_U64(h->strength, QS_STR_WEAK);
+        QS_CHECK_EQ_U64(h->reach, QS_REACH_POTENTIALLY_REACHABLE);
+        QS_CHECK(find_hyp(&a.m, QS_ALG_X25519, QS_AC_API_DEPENDENCY) == NULL);
+        uint32_t n_imm = 0;
+        for (uint32_t i = 0; i < a.m.n_ev; i++) {
+            const qs_evidence *e = &a.m.ev[i];
+            if (e->kind != QS_EV_CODE_IMMEDIATE) continue;
+            n_imm++;
+            QS_CHECK_EQ_U64(e->loc.rva, 0x1000);
+            QS_CHECK_EQ_U64(e->loc.file_offset, 0x400);
+            QS_CHECK_EQ_U64(e->length, 6);
+            QS_CHECK_EQ_U64(e->rule_id, 70);
+            QS_CHECK(e->flags & QS_EVF_DECODED_FROM_ENTRY);
+        }
+        QS_CHECK_EQ_U64(n_imm, 1);
+        QS_CHECK(strstr(js, "\"CODE_IMMEDIATE\"") != NULL);
+        QS_CHECK(strstr(js, "immediate 121666 (4-byte operand at instruction +2)") != NULL);
+        QS_CHECK(strstr(js, "\"DECODED_FROM_ENTRY_ROOT\"") != NULL);
+        QS_CHECK_EQ_U64(qs_report_exit_class(&a.m, a.result), 0);
+        qs_report_view v;
+        const char *why = NULL;
+        QS_CHECK(qs_report_check(js, jl, &v, &why) == 0);
+        if (!why) qs_report_view_free(&v);
+        free(js);
+        qs_analysis_free(&a);
+    }
+    /* the entry instruction made unreachable (entry = ret): no evidence, no finding */
+    f[0x400] = 0xC3;
+    qs_analysis a;
+    char *js = NULL;
+    size_t jl;
+    QS_REQUIRE(run(f, sizeof f, QS_IMPL_SCALAR_ASM, &a, &js, &jl));
+    QS_CHECK(find_hyp(&a.m, QS_ALG_X25519, QS_AC_IMPLEMENTATION) == NULL);
+    QS_CHECK(strstr(js, "CODE_IMMEDIATE") == NULL);
+    free(js);
+    qs_analysis_free(&a);
+}
+
 static void check_rejects(void) {
     QS_REQUIRE(setup());
     size_t n;
@@ -690,4 +781,5 @@ static void check_rejects(void) {
 
 QS_TEST_MAIN(QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
-             QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant))
+             QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
+             QS_T(immediate_operand))

@@ -337,6 +337,68 @@ static void many_overlapping_fragments(void) {
     free(rf);
 }
 
+/* SPEC D23: watched immediates. Hand-encoded (Intel SDM operand encodings; each also checked by
+ * the Zydis cross-check of the decoder):
+ *   1000  E8 1B 00 00 00                 call 1020          entry root
+ *   1005  C3
+ *   1020  69 C1 42 DB 01 00              imul eax,ecx,121666   imm +2, 4 bytes   reachable
+ *   1026  BA 41 DB 01 00                 mov edx,121665        imm +1, 4 bytes   reachable
+ *   102B  48 B8 42 DB 01 00 00 00 00 00  mov rax,121666 (imm64) imm +2, 8 bytes  reachable
+ *   1035  48 C7 C0 42 DB 01 00           mov rax,121666 (imm32) imm +3, 4 bytes  reachable
+ *   103C  6A 42                          push 42h              1-byte immediate: never compared
+ *   103E  C3
+ *   1040  05 42 DB 01 00                 add eax,121666        .pdata start only: not reachable
+ *   1045  E8 42 DB 01 00                 call rel32 = 121666   a displacement, not an operand
+ *   104A  C3
+ *   1060  BA 42 DB 01 00 C3              mov edx,121666        no root reaches it: not decoded
+ *   .data 2000: 42 DB 01 00              data bytes: never compared */
+static void watched_immediates(void) {
+    build(16);
+    memset(g_file + 0x400, 0xCC, 0x200);
+    static const uint8_t c1000[] = {0xE8, 0x1B, 0x00, 0x00, 0x00, 0xC3};
+    static const uint8_t c1020[] = {0x69, 0xC1, 0x42, 0xDB, 0x01, 0x00, 0xBA, 0x41, 0xDB, 0x01, 0x00,
+                                    0x48, 0xB8, 0x42, 0xDB, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                    0x48, 0xC7, 0xC0, 0x42, 0xDB, 0x01, 0x00, 0x6A, 0x42, 0xC3};
+    static const uint8_t c1040[] = {0x05, 0x42, 0xDB, 0x01, 0x00, 0xE8, 0x42, 0xDB, 0x01, 0x00, 0xC3};
+    static const uint8_t c1060[] = {0xBA, 0x42, 0xDB, 0x01, 0x00, 0xC3};
+    putb(0x1000, c1000, sizeof c1000);
+    putb(0x1020, c1020, sizeof c1020);
+    putb(0x1040, c1040, sizeof c1040);
+    putb(0x1060, c1060, sizeof c1060);
+    u32(0x600, 121666);
+    QS_CHECK(parse() == 0);
+    g_rf[0].begin = 0x1040, g_rf[0].end = 0x104B;
+    g_pd.n = 1;
+    static const uint64_t watch[] = {121665, 121666, 0x42};
+    for (int use_asm = 0; use_asm < 2; use_asm++) {
+        qs_code_limits lim = qs_code_limits_default();
+        lim.imm_watch = watch;
+        lim.n_imm_watch = 3;
+        qs_code_result r;
+        QS_CHECK(qs_code_analyze((qs_buf){g_file, sizeof g_file}, &g_pe, NULL, &g_pd, use_asm, &lim, &r) == QS_RC_OK);
+        QS_CHECK_EQ_U64(r.n_imms, 5);
+        QS_CHECK(!r.imm_budget_hit);
+        static const qs_code_imm want[5] = {{0x1020, 1, 1, 6, 2, 4}, {0x1026, 0, 1, 5, 1, 4}, {0x102B, 1, 1, 10, 2, 8},
+                                            {0x1035, 1, 1, 7, 3, 4}, {0x1040, 1, 0, 5, 1, 4}};
+        for (uint32_t i = 0; i < 5 && i < r.n_imms; i++) {
+            const qs_code_imm *h = &r.imms[i];
+            QS_CHECK_EQ_U64(h->rva, want[i].rva);
+            QS_CHECK_EQ_U64(h->watch, want[i].watch);
+            QS_CHECK_EQ_U64(h->reachable, want[i].reachable);
+            QS_CHECK_EQ_U64(h->ilen, want[i].ilen);
+            QS_CHECK_EQ_U64(h->imm_off, want[i].imm_off);
+            QS_CHECK_EQ_U64(h->imm_size, want[i].imm_size);
+        }
+        qs_code_free(&r);
+        QS_CHECK(r.imms == NULL && r.n_imms == 0);
+        /* no watch list: nothing recorded, the rest unchanged */
+        QS_CHECK(qs_code_analyze((qs_buf){g_file, sizeof g_file}, &g_pe, NULL, &g_pd, use_asm, NULL, &r) == QS_RC_OK);
+        QS_CHECK_EQ_U64(r.n_imms, 0);
+        QS_CHECK_EQ_U64(r.insns, 11); /* 2 + 6 + 3 */
+        qs_code_free(&r);
+    }
+}
+
 static void bad_args(void) {
     qs_code_result r;
     qs_pe empty;
@@ -348,4 +410,5 @@ static void bad_args(void) {
 }
 
 QS_TEST_MAIN(QS_T(descent_and_references), QS_T(without_pdata_only_entry_code), QS_T(budgets),
-             QS_T(hostile_relocations), QS_T(hostile_targets), QS_T(switch_tables), QS_T(many_overlapping_fragments), QS_T(bad_args))
+             QS_T(hostile_relocations), QS_T(hostile_targets), QS_T(switch_tables), QS_T(many_overlapping_fragments),
+             QS_T(watched_immediates), QS_T(bad_args))

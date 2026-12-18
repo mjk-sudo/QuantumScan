@@ -223,8 +223,16 @@ thing that can differ between them is the walking logic, which is what the tests
   values that all point back into the same function and never into the middle of a decoded
   instruction) and decodes their targets. Checked against the linker's MAP files: 289 of 289
   detected tables are real; 284 of 357 real tables are found.
-- *What is not done?* Resolving other indirect calls (virtual calls, function pointers), naming X25519 vs
-  Ed25519 from code, packed samples, a production signing key for Release builds.
+- *How do you tell X25519 from Ed25519?* Both use the same curve, so the shared field constants
+  cannot tell them apart. X25519's Montgomery ladder multiplies by a fixed small number, 121665 or
+  121666 (RFC 7748: (486662 ∓ 2) / 4). The MASM decoder reports each instruction's immediate
+  operand, so `imul eax, ecx, 121666` counts, but the same 4 bytes as data or inside a `call`
+  displacement do not (a wolfSSL program has exactly such a `call`, correctly ignored). Ed25519 is
+  named by its RFC 8032 "dom2" prefix string. Checked against the linker: all 44 corpus hits are
+  inside the X25519 ladder function, and across 4,252 System32 files only the two DLLs that really
+  implement Curve25519 match.
+- *What is not done?* Resolving other indirect calls (virtual calls, function pointers), packed
+  samples, a production signing key for Release builds.
 
 ## 8. Running the demo
 
@@ -235,6 +243,6 @@ powershell -ExecutionPolicy Bypass -File E:\QuantumScan\scripts\demo.ps1 -Pause
 Eight steps, each run live: bcrypt.dll (exit 1), kernel32.dll (exit 0, signature-only),
 mbedTLS / libsodium / a no-crypto control, MASM vs C identical, report + CBOM validated, the
 DER walker on bcrypt's certificate, the x86 decoder + reachability on the two libsodium programs
-(X25519: constants present, NO_REFERENCE_FOUND; Ed25519: three instructions reference them,
-POTENTIALLY_REACHABLE), and a non-PE file (exit 3, UNSUPPORTED / NOT_PE).
+(both link the X25519 ladder: 10 `imul ..., 121666` instructions; only the sign program has the
+Ed25519 dom2 prefix and code referencing the Ed25519 constants), and a non-PE file (exit 3, UNSUPPORTED / NOT_PE).
 It needs the Debug build; steps 3 and 7 are skipped if the corpus samples are not on E:.

@@ -370,6 +370,23 @@ static void r_len_mismatch(qs_db_builder *b) {
     qs_dbb_record(b, QS_REC_PATTERN, v, 15); /* one byte short of 12 + 3 + 1 */
 }
 static void r_empty(qs_db_builder *b) { (void)b; }
+/* IMMEDIATE policy (SPEC D23): exactly 8 bytes, >= 3 significant bytes, at most 64 per DB */
+static const uint8_t IMM_121666[8] = {0x42, 0xDB, 0x01, 0, 0, 0, 0, 0};
+static void r_imm_len(qs_db_builder *b) { qs_dbb_pattern(b, 1, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, 0, IMM_121666, 4, "s", 1); }
+static void r_imm_small(qs_db_builder *b) {
+    static const uint8_t v[8] = {0xFF, 0xFF, 0, 0, 0, 0, 0, 0}; /* 65535: two significant bytes */
+    qs_dbb_pattern(b, 1, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, 0, v, 8, "s", 1);
+}
+static void r_imm_whole(qs_db_builder *b) {
+    qs_dbb_pattern(b, 1, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, QS_PATF_WHOLE_STRING, IMM_121666, 8, "s", 1);
+}
+static void r_imm_many(qs_db_builder *b) {
+    for (uint32_t i = 0; i <= QS_SIGDB_MAX_IMMEDIATES; i++) {
+        uint8_t v[8] = {0, 0, 1, 0, 0, 0, 0, 0};
+        v[0] = (uint8_t)i;
+        qs_dbb_pattern(b, i + 1, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, 0, v, 8, "s", 1);
+    }
+}
 
 static void records(void) {
     keys();
@@ -382,7 +399,9 @@ static void records(void) {
         {"OID length", r_bad_oid, QS_DB_BAD_RECORD},       {"unknown record type", r_type, QS_DB_BAD_RECORD},
         {"reserved != 0", r_reserved, QS_DB_BAD_RECORD},   {"value length", r_len_mismatch, QS_DB_BAD_RECORD},
         {"empty payload", r_empty, QS_DB_BAD_RECORD},      {"OID value < 5 bytes", r_oidval_short, QS_DB_BAD_RECORD},
-        {"OID value open arc", r_oidval_open, QS_DB_BAD_RECORD}, {"whole-string OID value", r_oidval_whole, QS_DB_BAD_RECORD}};
+        {"OID value open arc", r_oidval_open, QS_DB_BAD_RECORD}, {"whole-string OID value", r_oidval_whole, QS_DB_BAD_RECORD},
+        {"immediate not 8 bytes", r_imm_len, QS_DB_BAD_RECORD}, {"immediate < 3 bytes", r_imm_small, QS_DB_BAD_RECORD},
+        {"whole-string immediate", r_imm_whole, QS_DB_BAD_RECORD}, {"65 immediates", r_imm_many, QS_DB_TOO_LARGE}};
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
         qs_db_builder b;
         qs_dbb_init(&b, T_VERSION, T_CREATED, T_EXPIRY);
@@ -396,5 +415,37 @@ static void records(void) {
     fprintf(stdout, "    %zu record-level refusals checked\n", sizeof t / sizeof t[0]);
 }
 
+/* IMMEDIATE entries load but stay out of the byte scanner: the value bytes in a buffer give no match */
+static void immediate_ok(void) {
+    keys();
+    qs_db_builder b;
+    qs_dbb_init(&b, T_VERSION, T_CREATED, T_EXPIRY);
+    qs_dbb_pattern(&b, 5, QS_PK_ANSI, QS_STR_WEAK, QS_ALG_RSA, 0, P_RSA, 3, "s", 1);
+    qs_dbb_pattern(&b, 6, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, 0, IMM_121666, 8, "s", 1);
+    static const uint8_t v64[8] = {0, 0, 0, 0, 0, 0, 0, 0x80}; /* 2^63: significant bytes high up */
+    qs_dbb_pattern(&b, 7, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, 0, v64, 8, "s", 1);
+    finish1(&b, 0);
+    qs_sigdb db;
+    QS_REQUIRE(qs_sigdb_load(b.buf, b.len, g_keys, 2, T_NOW, 0, &db) == QS_DB_OK);
+    QS_CHECK_EQ_U64(db.n, 3);
+    QS_CHECK_EQ_U64(db.n_pats, 1);
+    QS_CHECK_EQ_U64(db.pats[0].id, 5);
+    QS_CHECK_STR_EQ(qs_pat_kind_name(db.entries[1].kind), "IMMEDIATE");
+    uint8_t buf[32] = {0};
+    memcpy(buf + 4, IMM_121666, 8);
+    memcpy(buf + 20, P_RSA, 3);
+    const qs_scan_impl *im;
+    QS_REQUIRE(qs_select_impl(QS_IMPL_AUTO, &im) == QS_DONE);
+    qs_cursor cur;
+    qs_cursor_init(&cur, sizeof buf, &db.scan);
+    qs_match m[4];
+    uint32_t cnt = 0, req = 0;
+    QS_CHECK_EQ_U64(qs_scan(im, buf, sizeof buf, &db.scan, &cur, m, 4, &cnt, UINT64_MAX, &req), QS_DONE);
+    QS_CHECK_EQ_U64(cnt, 1);
+    QS_CHECK(m[0].offset == 20 && m[0].id == 5);
+    qs_sigdb_free(&db);
+    qs_dbb_free(&b);
+}
+
 QS_TEST_MAIN(QS_T(ecdsa_encoding), QS_T(oid_der), QS_T(good), QS_T(truncation_and_flips), QS_T(refusals),
-             QS_T(multi_sig), QS_T(records), QS_T(oid_value_ok))
+             QS_T(multi_sig), QS_T(records), QS_T(oid_value_ok), QS_T(immediate_ok))

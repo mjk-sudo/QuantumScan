@@ -53,7 +53,8 @@ static void location(qs_json *j, const qs_location *l) {
 static void ev_flags(qs_json *j, uint32_t fl) {
     static const struct { uint32_t bit; const char *name; } f[] = {
         {QS_EVF_CODE_SIGNING_CONTEXT, "CODE_SIGNING_CONTEXT"}, {QS_EVF_WHOLE_STRING, "WHOLE_STRING"},
-        {QS_EVF_IN_PACKED_REGION, "IN_PACKED_REGION"}, {QS_EVF_TOOL_DERIVED, "TOOL_DERIVED"}};
+        {QS_EVF_IN_PACKED_REGION, "IN_PACKED_REGION"}, {QS_EVF_TOOL_DERIVED, "TOOL_DERIVED"},
+        {QS_EVF_DECODED_FROM_ENTRY, "DECODED_FROM_ENTRY_ROOT"}};
     qs_json_key(j, "flags");
     qs_json_arr_begin(j);
     for (size_t i = 0; i < sizeof f / sizeof f[0]; i++)

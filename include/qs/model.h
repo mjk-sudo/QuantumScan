@@ -32,6 +32,7 @@ typedef enum qs_ev_kind {
     QS_EV_KEY_MATERIAL,
     QS_EV_PACKING_INDICATOR,
     QS_EV_CODE_REFERENCE, /* M3: an instruction or relocated pointer that references other evidence */
+    QS_EV_CODE_IMMEDIATE, /* SPEC D23: a decoded instruction whose immediate operand is a DB value */
     QS_EV_KIND_COUNT_
 } qs_ev_kind;
 
@@ -41,6 +42,7 @@ typedef enum qs_strength { QS_STR_NONE = 0, QS_STR_WEAK = 1, QS_STR_MODERATE = 2
 #define QS_EVF_WHOLE_STRING         0x0002u /* NUL-terminated on both sides */
 #define QS_EVF_IN_PACKED_REGION     0x0004u
 #define QS_EVF_TOOL_DERIVED         0x0008u /* depends on undocumented, tool-observed layout */
+#define QS_EVF_DECODED_FROM_ENTRY   0x0010u /* CODE_IMMEDIATE: the instruction was decoded from an entry root */
 
 typedef enum qs_rel_kind {
     QS_REL_CONTAINED_IN = 1,

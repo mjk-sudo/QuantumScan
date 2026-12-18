@@ -68,6 +68,27 @@ static void push_work(ctx *c, uint32_t rva) {
     c->work[c->n_work++] = rva;
 }
 
+static void check_imm(ctx *c, const qs_x86_job *j, const uint8_t *base, uint32_t off, uint32_t rva, int reachable) {
+    const qs_code_limits *l = c->lim;
+    if (!l->imm_watch || !l->n_imm_watch || j->rel_size || (j->imm_size != 4 && j->imm_size != 8)) return;
+    uint64_t v = 0;
+    for (uint32_t k = 0; k < j->imm_size; k++) v |= (uint64_t)base[off + j->imm_off + k] << (8 * k);
+    for (uint32_t w = 0; w < l->n_imm_watch && w < 64; w++) {
+        if (l->imm_watch[w] != v) continue;
+        qs_code_result *o = c->out;
+        if (o->n_imms >= QS_CODE_MAX_IMM_HITS) { o->imm_budget_hit = 1; return; }
+        if (o->n_imms == o->cap_imms) {
+            uint32_t nc = o->cap_imms ? o->cap_imms * 2 : 64;
+            qs_code_imm *ni = (qs_code_imm *)realloc(o->imms, (size_t)nc * sizeof *ni);
+            if (!ni) { c->nomem = 1; return; }
+            o->imms = ni;
+            o->cap_imms = nc;
+        }
+        o->imms[o->n_imms++] = (qs_code_imm){rva, w, (uint8_t)reachable, j->ilen, j->imm_off, j->imm_size};
+        return;
+    }
+}
+
 static void add_ref(ctx *c, uint32_t target, uint32_t from, uint8_t kind, uint8_t reachable, uint8_t ilen) {
     qs_code_result *o = c->out;
     if (o->n_refs >= c->lim->max_refs) { o->budget_hit = 1; return; }
@@ -111,6 +132,7 @@ static void descend(ctx *c, int reachable) {
                 if (!bit_get(s->covered, off + k)) bit_set(s->covered, off + k), o->decoded_bytes++;
             o->insns++;
             if (reachable) o->insns_reachable++;
+            check_imm(c, &j, base, off, rva, reachable);
             uint64_t next = (uint64_t)rva + j.ilen;
             if (j.flags & QS_X86_F_RIPREL) {
                 int64_t t = (int64_t)next + j.disp;
@@ -453,6 +475,7 @@ void qs_code_free(qs_code_result *r) {
     if (!r) return;
     free(r->refs);
     free(r->table_rva);
+    free(r->imms);
     memset(r, 0, sizeof *r);
 }
 

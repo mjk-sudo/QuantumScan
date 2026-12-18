@@ -57,9 +57,14 @@ typedef enum qs_pat_kind {
     QS_PK_BYTES = 4,
     QS_PK_OID_VALUE = 5, /* content bytes of a DER OBJECT IDENTIFIER, without tag and length: how C
                             libraries (mbedTLS, wolfSSL) store OIDs in their tables. >= 5 bytes. */
+    QS_PK_IMMEDIATE = 6, /* SPEC D23: an instruction's immediate operand equal to this value (8 bytes,
+                            little-endian). Matched on decoded code (src/core/code.c), never by the
+                            byte scanner; a branch displacement is not an operand. At most
+                            QS_SIGDB_MAX_IMMEDIATES per DB. */
     QS_PK_COUNT_
 } qs_pat_kind;
 
+#define QS_SIGDB_MAX_IMMEDIATES 64u
 #define QS_PATF_WHOLE_STRING 0x01u /* only a NUL-delimited whole-string match counts */
 #define QS_PATF_KNOWN_ 0x01u
 
@@ -108,7 +113,8 @@ typedef struct qs_sigdb {
     char signer[QS_SIGDB_MAX_SIGNER + 1];
     uint32_t n;
     qs_db_entry *entries;
-    qs_pattern *pats; /* scanner view, same order and ids as entries */
+    qs_pattern *pats; /* scanner view: the entries the byte scanner runs (all but IMMEDIATE), in id order */
+    uint32_t n_pats;
     qs_db scan;
 } qs_sigdb;
 

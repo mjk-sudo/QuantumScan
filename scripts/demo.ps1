@@ -62,7 +62,7 @@ if ($sec) {
 }
 
 if (Test-Path $samples) {
-    Step '7. MASM x86 decoder + reachability: which program USES the Curve25519 constants?'
+    Step '7. MASM x86 decoder: X25519 vs Ed25519, and which program USES the Curve25519 constants?'
     New-Item -ItemType Directory -Force "$out\reach" | Out-Null
     $kx = "$samples\libsodium-1.0.22-sodium_kx-O2.exe"; $sign = "$samples\libsodium-1.0.22-sodium_sign-O2.exe"
     & $qs --db $db --json-dir "$out\reach" $kx $sign | Out-Null
@@ -71,9 +71,12 @@ for f in sorted(glob.glob(sys.argv[1]+'/*.json')):
     c=json.load(open(f))['canonical']; print(f.split('_',1)[1][:-5])
     print('   ', [l['label'] for l in c['coverage'] if l['stage']=='INSTRUCTIONS'][0][:96])
     for d in c['findings']: print('    finding', d['algorithm'], d['outcome'], '-> reachability', d['reachability'])
+    imm=[e for e in c['evidence'] if e['kind']=='CODE_IMMEDIATE']
+    if imm: print('      X25519 ladder:', len(imm), 'instructions, first at RVA', hex(imm[0]['location']['rva']), '-', imm[0]['text'])
     for e in c['evidence']:
         if e['kind']=='CODE_REFERENCE': print('      instruction at RVA', hex(e['location']['rva']), e['text'])" "$out\reach"
-    Write-Host 'Both files contain the constants; only the Ed25519 program has code that references them'
+    Write-Host 'Both programs link the X25519 ladder (immediate 121666, RFC 7748); only the sign program holds'
+    Write-Host 'the Ed25519 dom2 prefix (RFC 8032) and code that references the Ed25519 constants.'
     Write-Host '(the linker MAP agrees: the X25519 program links no function that uses them).'
     python -I (Join-Path $root 'tools\check_refs.py') "$out\reach" $kx $sign
 }

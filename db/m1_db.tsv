@@ -62,3 +62,11 @@
 403	hex	CURVE25519_UNSPECIFIED	MODERATE	-	A3785913CA4D0300BD6E153B28A8010029C00160A2E70500BB3CA063C6390700FFB6E2CE36200500	RFC 8032 Table 1 / 5.1.3: edwards25519 d; layout libsodium 1.0.22 crypto_core/ed25519/ref10/fe_51/constants.h:2
 404	hex	CURVE25519_UNSPECIFIED	MODERATE	-	59F1B226949B06007ADD2A7650500300528003C044CF0300777940C78C730600FF6DC59D6D400200	RFC 8032 Table 1 / 5.1.3: edwards25519 2d; layout libsodium 1.0.22 crypto_core/ed25519/ref10/fe_51/constants.h:9
 405	hex	CURVE25519_UNSPECIFIED	MODERATE	-	B0A00E4A271B06009D188FFCA5D50000600CBD9C5EEF07009E4C80A6958507001DFC044832B80200	RFC 8032 Table 1 / 5.1.3: edwards25519 sqrt(-1); layout libsodium 1.0.22 crypto_core/ed25519/ref10/fe_51/constants.h:14
+#
+# --- X25519 Montgomery ladder constant as an instruction immediate (SPEC D23; matched on decoded code only) ---
+# WEAK: a 4-byte value can occur by chance; only a decoded 4/8-byte immediate operand counts, never data bytes.
+410	imm	X25519	WEAK	-	121665	RFC 7748 section 5 (lines 430-431): a24 = (486662 - 2) / 4 = 121665 for X25519
+411	imm	X25519	WEAK	-	121666	RFC 7748 section 4.1 (line 189) A = 486662, (A + 2) / 4 = 121666; the ladder form used by libsodium 1.0.22 crypto_scalarmult/curve25519/ref10/x25519_ref10.c:126 (fe25519_mul32 by 121666)
+#
+# --- Ed25519 domain-separation prefix dom2 (Ed25519ctx / Ed25519ph), as raw bytes ---
+420	hex	ED25519	MODERATE	-	53696745643235353139206E6F204564323535313920636F6C6C6973696F6E73	RFC 8032 section 2 (lines 228-232): dom2 prefix "SigEd25519 no Ed25519 collisions", 32 ASCII octets; stored this way by libsodium 1.0.22 crypto_sign/ed25519/ref10/sign.c:14 DOM2PREFIX

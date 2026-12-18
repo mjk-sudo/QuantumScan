@@ -98,6 +98,12 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
     qs_model *m = &a->m;
     for (uint32_t k = 0; k < n; k++) {
         qs_evidence target = m->ev[ev[k]]; /* copy: adding evidence may move m->ev */
+        if (target.kind == QS_EV_CODE_IMMEDIATE) {
+            /* the evidence is an instruction itself (SPEC D23): its own decode root decides */
+            if (target.flags & QS_EVF_DECODED_FROM_ENTRY) *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
+            else if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
+            continue;
+        }
         if (!(target.loc.validity & QS_LOC_HAS_RVA) || target.length == 0) continue;
         uint32_t first, cnt = qs_code_refs_in(code, target.loc.rva, target.length, &first);
         if (cnt == 0) continue;
@@ -215,6 +221,37 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     } while (rc == QS_RC_OK && !budget_hit && st != QS_DONE);
     free(out);
 
+    /* SPEC D23: instructions whose immediate operand is a DB value (decoded by qs_code_analyze) */
+    for (uint32_t i = 0; code && rc == QS_RC_OK && !budget_hit && i < code->n_imms; i++) {
+        const qs_code_imm *h = &code->imms[i];
+        if (h->watch >= a->n_imm_watch) { rc = QS_RC_BAD_ARG; break; }
+        const qs_db_entry *e = a->imm_entry[h->watch];
+        if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }
+        qs_evidence ev;
+        memset(&ev, 0, sizeof ev);
+        if (qs_pe_rva_to_loc(&a->pe, h->rva, &ev.loc) != QS_RC_OK) continue;
+        ev.kind = QS_EV_CODE_IMMEDIATE;
+        ev.subtype = e->kind;
+        ev.strength = e->strength;
+        ev.rule_id = e->id;
+        ev.rule_version = QS_RULE_DB_MATCH_VERSION;
+        ev.length = h->ilen;
+        if (h->reachable) ev.flags |= QS_EVF_DECODED_FROM_ENTRY;
+        if (pk->outcome != QS_PACK_NOT_INDICATED && (ev.loc.validity & QS_LOC_IN_SECTION))
+            for (uint32_t p = 0; p < pk->n_hits; p++)
+                if (pk->hits[p].ind == QS_PI_HIGH_ENTROPY_EXEC && pk->hits[p].section == ev.loc.section_id)
+                    ev.flags |= QS_EVF_IN_PACKED_REGION;
+        char text[160];
+        snprintf(text, sizeof text, "immediate %llu (%u-byte operand at instruction +%u)",
+                 (unsigned long long)a->imm_watch[h->watch], h->imm_size, h->imm_off);
+        uint32_t idx;
+        rc = qs_model_add_evidence(m, &ev, text, &idx);
+        if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
+        if (rc != QS_RC_OK) break;
+        if (group_add(&impl_g[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+    }
+    if (code && code->imm_budget_hit) budget_hit = 1;
+
     if (rc == QS_RC_OK)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                    budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, NULL);
@@ -321,7 +358,19 @@ qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_s
     int have_code = 0;
     if (rc == QS_RC_OK) {
         int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0;
-        rc = qs_code_analyze(f, &a->pe, &t, &pd, use_asm, NULL, &code);
+        /* SPEC D23: the DB's IMMEDIATE entries are matched on decoded instructions */
+        for (uint32_t i = 0; i < db->n && a->n_imm_watch < QS_SIGDB_MAX_IMMEDIATES; i++) {
+            const qs_db_entry *e = &db->entries[i];
+            if (e->kind != QS_PK_IMMEDIATE || e->pattern_len != 8) continue;
+            uint64_t v = 0;
+            for (int k = 0; k < 8; k++) v |= (uint64_t)e->pattern[k] << (8 * k);
+            a->imm_watch[a->n_imm_watch] = v;
+            a->imm_entry[a->n_imm_watch++] = e;
+        }
+        qs_code_limits lim = qs_code_limits_default();
+        lim.imm_watch = a->imm_watch;
+        lim.n_imm_watch = a->n_imm_watch;
+        rc = qs_code_analyze(f, &a->pe, &t, &pd, use_asm, &lim, &code);
         if (rc == QS_RC_OK) {
             have_code = 1;
             char text[320];

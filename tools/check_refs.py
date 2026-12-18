@@ -1,4 +1,4 @@
-"""Independent check of CODE_REFERENCE evidence (M3, SPEC D20), without the decoder.
+"""Independent check of CODE_REFERENCE and CODE_IMMEDIATE evidence (M3, SPEC D20, D23), without the decoder.
 
 usage: python -I tools/check_refs.py REPORT_DIR FILE|DIR...
        python -I tools/check_refs.py --scan QUANTUMSCAN DB OUT_DIR FILE|DIR...   (scans first; ctest)
@@ -10,8 +10,12 @@ For every CODE_REFERENCE evidence item in a report, from the raw bytes of the sc
     rva + length + disp32 == target (the RVA in the evidence text);
   - subtype 2 (DIR64 pointer): the 8 bytes at the evidence's file offset, minus ImageBase, == target.
   - the REFERENCES relation from it must point at evidence whose [rva, rva+length) holds target.
+  - CODE_IMMEDIATE (SPEC D23): the instruction is `length` bytes at the evidence's file offset;
+    the immediate its text names ("immediate V (S-byte operand at instruction +O)") must lie
+    inside it and its S bytes, little-endian, must equal V.
   - a hypothesis is POTENTIALLY_REACHABLE only if some reference to its evidence says
-    "an entry root", and NO_REFERENCE_FOUND only if none of its evidence is referenced.
+    "an entry root" or one of its CODE_IMMEDIATE items is DECODED_FROM_ENTRY_ROOT, and
+    NO_REFERENCE_FOUND only if none of its evidence is referenced and none is CODE_IMMEDIATE.
 Exit 0 if every item checks out (and at least one was checked), else 1.
 """
 import glob
@@ -75,6 +79,20 @@ def main():
 
         referenced = {}  # evidence id -> set of "entry"/"other"
         for e in ev.values():
+            if e["kind"] != "CODE_IMMEDIATE":
+                continue
+            checked += 1
+            m = re.fullmatch(r"immediate (\d+) \(([48])-byte operand at instruction \+(\d+)\)", e.get("text", ""))
+            off, n = e["location"].get("file_offset"), e["length"]
+            if not m or off is None:
+                fail(f"evidence {e['id']}: immediate text or location")
+                continue
+            v, sz, io = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if io < 1 or io + sz > n or int.from_bytes(data[off + io:off + io + sz], "little") != v:
+                fail(f"evidence {e['id']}: bytes at {off:#x}+{io} are not the {sz}-byte value {v}")
+            # the instruction itself is the evidence: its decode root gives its reachability
+            referenced.setdefault(e["id"], set()).add("entry" if "DECODED_FROM_ENTRY_ROOT" in e["flags"] else "other")
+        for e in ev.values():
             if e["kind"] != "CODE_REFERENCE":
                 continue
             checked += 1
@@ -109,10 +127,10 @@ def main():
             kinds = set().union(*[referenced.get(i, set()) for i in ids]) if ids else set()
             reach = hy.get("reachability")
             if reach == "POTENTIALLY_REACHABLE" and "entry" not in kinds:
-                fail(f"finding {hy.get('id')}: POTENTIALLY_REACHABLE without an entry-root reference")
+                fail(f"finding {hy.get('id')}: POTENTIALLY_REACHABLE without an entry-root reference or immediate")
             if reach == "NO_REFERENCE_FOUND" and kinds:
                 fail(f"finding {hy.get('id')}: NO_REFERENCE_FOUND but its evidence is referenced")
-    print(f"check_refs: {checked} references checked, {bad} bad")
+    print(f"check_refs: {checked} references and immediates checked, {bad} bad")
     sys.exit(0 if checked and not bad else 1)
 
 
