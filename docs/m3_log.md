@@ -419,3 +419,10 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Corpus trials: mbedTLS RSA /Od vs /O2: no change (exit 0). mbedTLS RSA vs ECC /O2: X25519 ADDED. libsodium kx vs sign /O2: ED25519 ADDED, CURVE25519_UNSPECIFIED reachability and exposure changed. wolfSSL RSA /Od vs /O2: exposure changed for RSA, ECDSA, EC_UNSPECIFIED (inlining).
 - Tests: test_impact 3 cases (pairing in order, address-only evidence change is no change, evidence multiset, each field alone, reached_from names with the same count, no call graph on one side); 11/11 planted bugs caught (6 survived the first version of the tests; single-change cases added). test_cli: 6 --compare checks (same report -> 0, findings added -> 1, not a report -> 3, usage -> 64).
 - Limits: findings with the same key pair in report order (a reordering inside one key can show as CHANGED); `reached_from` lists at most 4096 names (counted beyond); exported functions are named by one export name; ordinal-only exports share the name "<export by ordinal>".
+
+## Output and accuracy pass (SPEC D29, 2026-12-21)
+
+- DB 48 -> 60 entries: 12 names from `bcrypt.h` (lines 462-687, 829), each checked against the header by script. bcrypt: RSA, FFDH, DSA now SUPPORTED (were UNRESOLVED on the WEAK names alone); rsaenh RSA, dssenh FFDH+DSA SUPPORTED; kernel32 and notepad still no finding.
+- Dependency chains: first test run showed a redundant chain back into a module the import already reaches directly (b -> c!G -> b!F -> c!G2); rule tightened (a module reached directly or by a shorter chain is done) in the code and in the checker. Unit test with 4 modules, a cycle, two crypto functions in one module and an unreached finding; 7/7 compiling planted bugs caught.
+- certutil + crypt32 + ncrypt + bcrypt: 70 imports reach crypto directly, 99 chains through a further module, e.g. certutil -> crypt32!CryptSignMessage -> ncrypt!NCryptSignHash.
+- HTML report checked in the browser pane: 4 reports + map listed, map page renders 5 sections, no console errors. Data is embedded as JSON (`</` escaped) and shown with text nodes only.

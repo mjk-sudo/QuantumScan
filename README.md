@@ -41,7 +41,8 @@ quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.dll
 | `--json-dir DIR` / `--jsonl` | a JSON report per file (always with a coverage **heatmap**) |
 | `--cbom-dir DIR` | a CycloneDX 1.6 CBOM per file |
 | `--call-graph` | the interprocedural call graph and **exposure paths** (entry point to crypto code) |
-| `--dep-map FILE` | the **cross-module** map: which imports lead to crypto in the other scanned DLLs |
+| `--dep-map FILE` | the **cross-module** map: which imports lead to crypto in the other scanned DLLs, and the **dependency chains** through further DLLs (printed in the terminal too) |
+| `--heatmap` | prints the **coverage heatmap** of each file in the terminal |
 | `--impl masm\|c` | the MASM routines (default) or their C twins: same results |
 
 Compare two builds of a program (**change impact**):
@@ -50,7 +51,15 @@ Compare two builds of a program (**change impact**):
 quantumscan.exe --compare old\report.json new\report.json --out impact.json
 ```
 
-Open reports in a browser, offline: `tools\viewer\report-viewer.html`.
+**All outputs in one folder, plus one HTML page** (opens when done):
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\report.ps1 C:\Windows\System32\certutil.exe C:\Windows\System32\crypt32.dll
+```
+
+It writes `report.html`, `console.txt`, `json\`, `cbom\` and `dependency-map.json` to
+`E:\QuantumScan-reports\<date-time>\` (or `-Out DIR`). Reports can also be opened in
+`tools\viewer\report-viewer.html`.
 
 Exit codes: 0 complete, no SUPPORTED finding (this is **not** "no crypto"); 1 SUPPORTED
 finding; 2 partial; 3 failed or not a PE; 64 usage; 65 signature DB refused. `--compare`:
@@ -63,13 +72,13 @@ powershell -ExecutionPolicy Bypass -File scripts\demo.ps1 -Pause
 scripts\ci.cmd
 ```
 
-The demo runs 12 steps on real files. `ci.cmd` builds Debug, Release and ASan, runs all unit,
+The demo runs 13 steps on real files. `ci.cmd` builds Debug, Release and ASan, runs all unit,
 command-line and schema tests in each, and runs every fuzzer for 30 seconds.
 
 ## Documents
 
 - `docs/VIVA_NOTES.md`: the assembly routines explained, and likely questions
-- `docs/SPEC.md`: the specification and decision log (D1 to D28)
+- `docs/SPEC.md`: the specification and decision log (D1 to D29)
 - `docs/M1_REPORT.md`: milestone 1 report; `docs/m2_log.md`, `docs/m3_log.md`: later work, with measured results
 
 ## Limits

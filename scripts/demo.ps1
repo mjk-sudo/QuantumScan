@@ -89,17 +89,17 @@ r=json.load(open(glob.glob(sys.argv[1]+'/*.json')[0])); x=r['call_graph']['expos
 print('finding', x['algorithm'], ':', x['sinks_total'], 'code uses,', x['reachable_sinks'], 'reachable from', x['reached_from_total'], 'exported functions')
 p=[s for s in x['sinks'] if s['path']][0]['path']; print('  shortest path:', ' -> '.join((st['name'] or hex(st['rva'])) for st in p))" "$out\cg"
 
-Step '9. Cross-module map: certutil.exe -> crypt32 / ncrypt / bcrypt (imports that lead to crypto)'
+Step '9. Cross-module map: certutil.exe -> crypt32 / ncrypt / bcrypt, and the chains to crypto'
 $dm = Join-Path $out 'deps.json'
-& $qs --db $db --dep-map $dm C:\Windows\System32\certutil.exe C:\Windows\System32\crypt32.dll C:\Windows\System32\ncrypt.dll C:\Windows\System32\bcrypt.dll | Select-String 'dependency map'
-python -I -c "import json,sys
-d=json.load(open(sys.argv[1])); n=[m['file'] for m in d['modules']]
-for x in d['dependencies']: print(' ', n[x['from']], '->', n[x['to']], ':', x['imported_functions'], 'imports,', x['resolved_exports'], 'resolved,', x['resolved_through_forwarders'], 'via forwarders')
-print('  imports that reach crypto code:', len(d['crypto_reach']), ' e.g.', [(c['import'], [f['algorithm'] for f in c['findings']]) for c in d['crypto_reach'][:2]])" $dm
+$lines = @(& $qs --db $db --dep-map $dm C:\Windows\System32\certutil.exe C:\Windows\System32\crypt32.dll C:\Windows\System32\ncrypt.dll C:\Windows\System32\bcrypt.dll)
+$k = [array]::FindIndex($lines, [Predicate[string]]{ param($l) $l -like 'dependency map:*' })
+$c = [array]::FindIndex($lines, [Predicate[string]]{ param($l) $l -like 'dependency chains*' })
+$lines[$k..($k + 6)]; Write-Host '  ...'; $lines[$c..($c + 8)]
+Write-Host "Full lists in $dm"
 
-Step '10. Evidence coverage heatmap (in every report): open it in the viewer'
+Step '10. Evidence coverage heatmap of bcrypt.dll (also in every JSON report and the HTML page)'
+& $qs --db $db --heatmap C:\Windows\System32\bcrypt.dll | Select-String -Pattern 'heatmap:|    (file|evidence|not read) '
 python -I (Join-Path $root 'tools\check_heatmap.py') "$out\cg"
-Write-Host "Viewer: start $root\tools\viewer\report-viewer.html  then pick $out\cg\*.json (section 'Coverage heatmap')"
 
 if (Test-Path $samples) {
     Step '11. Change impact: what changed between two builds? (mbedTLS RSA program vs ECC program)'
@@ -115,4 +115,8 @@ $junk = Join-Path $out 'not_a_pe.bin'
 [IO.File]::WriteAllBytes($junk, [byte[]](1..64))
 Scan @($junk)
 Write-Host 'Exit 3: reported as UNSUPPORTED (NOT_PE), never treated as clean.'
+Step '13. Everything in one folder and one HTML page (scripts\report.ps1)'
+& (Join-Path $PSScriptRoot 'report.ps1') -Out "$out\html" C:\Windows\System32\certutil.exe C:\Windows\System32\crypt32.dll C:\Windows\System32\ncrypt.dll C:\Windows\System32\bcrypt.dll |
+    Select-Object -Last 2
+Write-Host "Opened $out\html\report.html (files, findings, heatmap, dependency map and chains)"
 Write-Host "`nDemo done. Output in $out"

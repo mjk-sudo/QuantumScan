@@ -17,6 +17,18 @@
 108	utf16le	ECDH	MODERATE	whole	ECDH_P256	Windows SDK 10.0.26100.0 shared/bcrypt.h:851 BCRYPT_ECDH_P256_ALGORITHM; Microsoft Learn CNG Algorithm Identifiers (2026-05-30)
 109	utf16le	ECDH	MODERATE	whole	ECDH_P384	Windows SDK 10.0.26100.0 shared/bcrypt.h:852 BCRYPT_ECDH_P384_ALGORITHM; Microsoft Learn CNG Algorithm Identifiers (2026-05-30)
 110	utf16le	ECDH	MODERATE	whole	ECDH_P521	Windows SDK 10.0.26100.0 shared/bcrypt.h:853 BCRYPT_ECDH_P521_ALGORITHM; Microsoft Learn CNG Algorithm Identifiers (2026-05-30)
+111	utf16le	RSA	MODERATE	whole	RSA_SIGN	Windows SDK 10.0.26100.0 shared/bcrypt.h:829 BCRYPT_RSA_SIGN_ALGORITHM (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+112	utf16le	RSA	MODERATE	whole	RSAPUBLICBLOB	Windows SDK 10.0.26100.0 shared/bcrypt.h:462 BCRYPT_RSAPUBLIC_BLOB (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+113	utf16le	RSA	MODERATE	whole	RSAPRIVATEBLOB	Windows SDK 10.0.26100.0 shared/bcrypt.h:463 BCRYPT_RSAPRIVATE_BLOB (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+114	utf16le	RSA	MODERATE	whole	RSAFULLPRIVATEBLOB	Windows SDK 10.0.26100.0 shared/bcrypt.h:490 BCRYPT_RSAFULLPRIVATE_BLOB (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+115	utf16le	RSA	MODERATE	whole	CAPIPUBLICBLOB	Windows SDK 10.0.26100.0 shared/bcrypt.h:464 LEGACY_RSAPUBLIC_BLOB (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+116	utf16le	RSA	MODERATE	whole	CAPIPRIVATEBLOB	Windows SDK 10.0.26100.0 shared/bcrypt.h:465 LEGACY_RSAPRIVATE_BLOB (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+117	utf16le	FFDH	MODERATE	whole	DHPUBLICBLOB	Windows SDK 10.0.26100.0 shared/bcrypt.h:595 BCRYPT_DH_PUBLIC_BLOB (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+118	utf16le	FFDH	MODERATE	whole	DHPRIVATEBLOB	Windows SDK 10.0.26100.0 shared/bcrypt.h:596 BCRYPT_DH_PRIVATE_BLOB (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+119	utf16le	FFDH	MODERATE	whole	DHParameters	Windows SDK 10.0.26100.0 shared/bcrypt.h:610 BCRYPT_DH_PARAMETERS (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+120	utf16le	DSA	MODERATE	whole	DSAPUBLICBLOB	Windows SDK 10.0.26100.0 shared/bcrypt.h:625 BCRYPT_DSA_PUBLIC_BLOB (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+121	utf16le	DSA	MODERATE	whole	DSAPRIVATEBLOB	Windows SDK 10.0.26100.0 shared/bcrypt.h:626 BCRYPT_DSA_PRIVATE_BLOB (RSA/DH/DSA-specific CNG name, read 2026-12-21)
+122	utf16le	DSA	MODERATE	whole	DSAParameters	Windows SDK 10.0.26100.0 shared/bcrypt.h:687 BCRYPT_DSA_PARAMETERS (RSA/DH/DSA-specific CNG name, read 2026-12-21)
 #
 # --- OBJECT IDENTIFIERs (DER-encoded by qsdb-tool from the dotted form; encoder tested against RFC 8017 App. C's printed DER prefix) ---
 200	oid	RSA	MODERATE	-	1.2.840.113549.1.1.1	RFC 8017 App. A.1 and App. C: rsaEncryption = pkcs-1 1

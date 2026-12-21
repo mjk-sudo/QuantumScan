@@ -241,6 +241,16 @@ def main():
         check("dep-map: written, one module per input",
               ok and dm.get("schema") == "quantumscan-depmap/1" and len(dm.get("modules", [])) == 2, err3[-200:])
         check("dep-map: reports carry the call graph", all("call_graph" in r for r in jsonl_reports(out3)))
+        check("dep-map: prints the import lines and the chains",
+              "imports that lead to crypto code" in err3 and "dependency chains through further modules" in err3, err3[-300:])
+        # --heatmap (SPEC D27): three strips per file in the terminal, report unchanged
+        rc4, out4, _ = run(["--db", DB, "--heatmap", found, plain], state)
+        check("heatmap: printed for each file", rc4 == rc1 and out4.count("  heatmap: ") == 2 and out4.count("    file      |") == 2,
+              out4[-400:])
+        rc5, out5, _ = run(["--db", DB, "--jsonl", "--heatmap", found], state)
+        rc6, out6, _ = run(["--db", DB, "--jsonl", found], state)
+        check("heatmap: stdout reports identical with and without it", rc5 == rc6 and
+              [r["canonical"] for r in jsonl_reports(out5)] == [r["canonical"] for r in jsonl_reports(out6)])
         rc4, _, err4 = run(["--db", DB, found, "--dep-map"], state)
         check("dep-map: missing file name -> 64", rc4 == 64 and "--dep-map needs a value" in err4, f"rc={rc4}")
         # "--" ends options: what follows is a file even if it starts with "--"

@@ -240,7 +240,7 @@ thing that can differ between them is the walking logic, which is what the tests
 powershell -ExecutionPolicy Bypass -File E:\QuantumScan\scripts\demo.ps1 -Pause
 ```
 
-Twelve steps, each run live: bcrypt.dll (exit 1), kernel32.dll (exit 0, signature-only),
+Thirteen steps, each run live: bcrypt.dll (exit 1), kernel32.dll (exit 0, signature-only),
 mbedTLS / libsodium / a no-crypto control, MASM vs C identical, report + CBOM validated, the
 DER walker on bcrypt's certificate, the x86 decoder + reachability on the two libsodium programs
 (both link the X25519 ladder: 10 `imul ..., 121666` instructions; only the sign program has the
@@ -249,7 +249,7 @@ Steps 8 to 11 show the analyses built on the decoder: crypt32's call graph (4,15
 and the shortest path from an exported function to its RSA code; the certutil -> crypt32 /
 ncrypt / bcrypt dependency map (23 imports resolved through ncrypt's forwarders to bcrypt); the
 coverage heatmap re-checked from the raw file; and `--compare` between the mbedTLS RSA and ECC
-programs (X25519 ADDED, exit 1).
+programs (X25519 ADDED, exit 1). Step 13 writes everything into one folder and opens one HTML page.
 It needs the Debug build; steps 3, 7 and 11 are skipped if the corpus samples are not on E:.
 
 ## 9. The analyses on top of the decoder (SPEC D24 to D28)

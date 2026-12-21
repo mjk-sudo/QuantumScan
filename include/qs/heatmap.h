@@ -13,6 +13,7 @@
  */
 #ifndef QS_HEATMAP_H
 #define QS_HEATMAP_H
+#include <stdio.h>
 #include <stdint.h>
 #include "qs/json.h"
 #include "qs/model.h"
@@ -32,6 +33,9 @@ uint32_t qs_heat_bin_count(uint64_t file_len);
 /* Writes the "heatmap" object. pe may be NULL or not VALID (all bytes then count as other);
    decoded: per-bin decoded byte counts (qs_heat_bin_count entries) or NULL; m must be final. */
 qs_rc qs_heatmap_write(qs_json *j, uint64_t file_len, const qs_pe *pe, const uint64_t *decoded, const qs_model *m);
+
+/* Print the "heatmap" of a report as three strips of at most 64 characters (class, evidence, gaps). */
+void qs_heatmap_print(FILE *f, const char *report_json, size_t len);
 
 #ifdef __cplusplus
 }

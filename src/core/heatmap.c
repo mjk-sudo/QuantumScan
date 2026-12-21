@@ -128,3 +128,54 @@ out:
     free(cited);
     return rc;
 }
+
+/* ---- terminal strip (one character per column of up to 64 columns) ---- */
+#include <stdio.h>
+#include "qs/jsonv.h"
+
+static void hm_arr(const qs_jv *d, uint32_t a, uint64_t *out, uint32_t n) {
+    uint32_t k = 0;
+    for (uint32_t x = a ? d->v[a].first : 0; x && k < n; x = d->v[x].next, k++)
+        out[k] = d->v[x].type == QS_JV_INT ? d->v[x].u : 0;
+}
+
+void qs_heatmap_print(FILE *f, const char *report_json, size_t len) {
+    qs_jv d;
+    if (!f || !report_json || qs_jv_parse(&d, report_json, len, 0) != 0) return;
+    uint32_t h = qs_jv_get(&d, 0, "heatmap"), cl = qs_jv_get(&d, h, "classes"), nb = qs_jv_get(&d, h, "bins");
+    uint32_t bins = nb && d.v[nb].type == QS_JV_INT && d.v[nb].u <= 256 ? (uint32_t)d.v[nb].u : 0;
+    if (!h || !cl || !bins) { qs_jv_free(&d); return; }
+    static uint64_t v[10][256];
+    const char *ck[5] = {"certificate", "header", "code", "data", "other"};
+    const char *ok[5] = {"decoded", "unanalyzed", "evidence", "finding_evidence", "supported_evidence"};
+    for (int i = 0; i < 5; i++) {
+        memset(v[i], 0, sizeof v[i]), memset(v[5 + i], 0, sizeof v[5 + i]);
+        hm_arr(&d, qs_jv_get(&d, cl, ck[i]), v[i], bins);
+        hm_arr(&d, qs_jv_get(&d, h, ok[i]), v[5 + i], bins);
+    }
+    uint32_t group = (bins + 63) / 64, cols = (bins + group - 1) / group, any_gap = 0;
+    char map[65], ev[65], gap[65];
+    for (uint32_t c = 0; c < cols; c++) {
+        uint64_t s[10] = {0};
+        for (uint32_t b = c * group; b < bins && b < (c + 1) * group; b++)
+            for (int i = 0; i < 10; i++) s[i] += v[i][b];
+        /* largest class wins; code is 'C' when at least half of its bytes were decoded */
+        int best = 4;
+        for (int i = 0; i < 4; i++)
+            if (s[i] > s[best]) best = i;
+        map[c] = s[best] == 0 ? ' ' : best == 0 ? 'S' : best == 1 ? 'H' : best == 3 ? 'D' : best == 4 ? '.'
+               : 2 * s[5] >= s[2] ? 'C' : 'c';
+        ev[c] = s[9] ? '!' : s[8] ? '*' : s[7] ? '+' : ' ';
+        gap[c] = s[6] ? 'x' : ' ';
+        any_gap |= s[6] != 0;
+    }
+    map[cols] = ev[cols] = gap[cols] = 0;
+    uint32_t bs = qs_jv_get(&d, h, "bin_size"), fs = qs_jv_get(&d, h, "file_size");
+    fprintf(f, "  heatmap: %llu bytes, %llu per column  (H header, C code decoded, c code not decoded, D data, "
+               "S signature, . other)\n",
+            (unsigned long long)(fs ? d.v[fs].u : 0), (unsigned long long)((bs ? d.v[bs].u : 0) * group));
+    fprintf(f, "    file      |%s|\n", map);
+    fprintf(f, "    evidence  |%s|  ! SUPPORTED finding  * other finding  + evidence only\n", ev);
+    if (any_gap) fprintf(f, "    not read  |%s|  x part of the file not fully analyzed\n", gap);
+    qs_jv_free(&d);
+}

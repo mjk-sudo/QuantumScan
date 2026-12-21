@@ -6,6 +6,7 @@
  *     --jsonl           write JSON reports to stdout, one per line (human summary -> stderr)
  *     --cbom-dir DIR    also write one CycloneDX 1.6 CBOM per input into DIR (cbom.h)
  *     --call-graph      add the interprocedural call graph to each report (callgraph.h, SPEC D24)
+ *     --heatmap         print the evidence coverage heatmap of each file (heatmap.h, SPEC D27)
  *     --dep-map FILE    write the cross-module dependency map of all inputs to FILE (depmap.h, SPEC D26;
  *                       turns --call-graph on)
  *     --impl masm|c     scanner kernel (default masm); never changes the canonical report
@@ -37,6 +38,7 @@
 #include "qs/cbom.h"
 #include "qs/depmap.h"
 #include "qs/impact.h"
+#include "qs/heatmap.h"
 #include "qs/input.h"
 #include "qs/json.h"
 #include "qs/model.h"
@@ -54,6 +56,7 @@ typedef struct opts {
     int jsonl;
     const wchar_t *impl;
     int call_graph;
+    int heatmap;
     uint32_t timeout_ms;
     uint64_t mem_mb, cpu_s;
 } opts;
@@ -560,6 +563,7 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
     }
     free(w.out.buf);
     if (json == NULL) return 3;
+    if (o->heatmap) qs_heatmap_print(g_human, json, json_len);
     if (o->jsonl) {
         fwrite(json, 1, json_len, stdout);
         fputc('\n', stdout);
@@ -618,7 +622,7 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
 }
 
 static int usage(void) {
-    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--call-graph] [--dep-map FILE]\n"
+    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--call-graph] [--heatmap] [--dep-map FILE]\n"
           "                   [--impl masm|c]\n"
           "                   [--timeout-ms N] [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
           "exit: 0 complete, no SUPPORTED finding (NOT 'no crypto'); 1 SUPPORTED finding; 2 partial;\n"
@@ -743,7 +747,7 @@ static int compare_main(int argc, wchar_t **argv) {
 }
 
 int wmain(int argc, wchar_t **argv) {
-    opts o = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, L"masm", 0, 120000, 4096, 300};
+    opts o = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, L"masm", 0, 0, 120000, 4096, 300};
     g_human = stdout;
     for (int i = 1; i < argc && wcscmp(argv[i], L"--") != 0; i++) /* compare mode, wherever --compare is */
         if (wcscmp(argv[i], L"--compare") == 0) return compare_main(argc, argv);
@@ -758,6 +762,7 @@ int wmain(int argc, wchar_t **argv) {
         if (wcscmp(a, L"--") == 0) { only_files = 1; continue; }
         if (wcscmp(a, L"--jsonl") == 0) { o.jsonl = 1; continue; }
         if (wcscmp(a, L"--call-graph") == 0) { o.call_graph = 1; continue; }
+        if (wcscmp(a, L"--heatmap") == 0) { o.heatmap = 1; continue; }
         if (val == NULL || wcsncmp(val, L"--", 2) == 0) {
             fwprintf(stderr, L"quantumscan: option %ls needs a value\n", a);
             return usage();
@@ -836,6 +841,7 @@ int wmain(int argc, wchar_t **argv) {
         FILE *f = ok ? _wfopen(o.dep_map, L"wb") : NULL;
         if (f && fwrite(dj.buf, 1, dj.len, f) == dj.len && fclose(f) == 0) {
             fprintf(g_human, "dependency map: %u modules written\n", g_dm_n);
+            qs_depmap_print(g_human, dj.buf, dj.len, 25);
         } else {
             if (f) fclose(f);
             fprintf(g_human, "dependency map: NOT written\n");

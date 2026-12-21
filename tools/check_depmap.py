@@ -6,7 +6,10 @@ REPORT_DIR holds the reports of the same run (quantumscan --dep-map F --json-dir
 Recomputes, from the reports alone, every dependency count, unresolved import and crypto_reach
 entry (import resolution by file name and export name or alias, forwarders "module.name" up to
 4 hops, BFS over CALL/TAIL_JMP inside the target module to the functions holding a finding's
-code uses) and compares with the map. Exit 1 on any difference.
+code uses) and compares with the map. crypto_chains: recomputes, per import, the shortest chain
+of imported functions (at most 6 modules) to each further module whose reached functions hold a
+finding's code use, compares the set (from, import, to, length), and checks every listed chain link
+by link and its algorithms. Exit 1 on any difference.
 """
 import collections
 import glob
@@ -113,6 +116,89 @@ def main():
             if best:
                 reach.append((a, im["name"], tb, b, hops, rva, sorted(callers[im["id"]]),
                               sorted((fid, info[tb]["alg"][fid], v[1], v[0]) for fid, v in best.items())))
+    # ---- crypto_chains ----
+    def reached(m, rva):
+        dist = {rva: 0}
+        q = collections.deque([rva])
+        while q:
+            x = q.popleft()
+            for c in info[m]["adj"][x]:
+                if c not in dist:
+                    dist[c] = dist[x] + 1
+                    q.append(c)
+        return dist
+    memo = {}
+
+    def node(m, rva):  # -> (findings ids, {(module, rva): set of import names used})
+        if (m, rva) in memo:
+            return memo[(m, rva)]
+        dist = reached(m, rva)
+        fids = {fid for fr, fid in info[m]["sinks"] if fr in dist}
+        succ = collections.defaultdict(set)
+        cg = info[m]["cg"]
+        by_id = {im["id"]: im for im in cg["imports"]}
+        for e in cg["edges"]:
+            if "import" in e and e["caller"] in dist:
+                im = by_id[e["import"]]
+                b = mod_named(im["module"]) if im["module"] is not None else None
+                if isinstance(b, int) and im["name"] is not None:
+                    rr = resolve(b, im["name"])
+                    if rr:
+                        succ[(rr[0], rr[1])].add(im["name"])
+        memo[(m, rva)] = (fids, succ)
+        return memo[(m, rva)]
+
+    chains = set()
+    for a, ia in enumerate(info):
+        if ia is None:
+            continue
+        for im in ia["cg"]["imports"]:
+            b = mod_named(im["module"]) if im["module"] is not None else None
+            if not isinstance(b, int) or im["name"] is None:
+                continue
+            rr = resolve(b, im["name"])
+            if rr is None:
+                continue
+            start = (rr[0], rr[1])
+            dep = {start: 1}
+            q = collections.deque([start])
+            done = set()
+            while q:
+                v = q.popleft()
+                fids, succ = node(*v)
+                if fids and v[0] not in done:
+                    done.add(v[0])
+                    if dep[v] >= 2:
+                        chains.add((a, im["name"], v[0], dep[v]))
+                if dep[v] >= 6:
+                    continue
+                for w in succ:
+                    if w not in dep:
+                        dep[w] = dep[v] + 1
+                        q.append(w)
+    got_chains = set()
+    link_bad = 0
+    for x in dm.get("crypto_chains", []):
+        L = x["links"]
+        got_chains.add((x["from"], x["import"], x["to"], len(L)))
+        ia = info[x["from"]]
+        im0 = [im for im in ia["cg"]["imports"] if im["name"] == x["import"]]
+        ok = any(isinstance(mod_named(im["module"]), int) and
+                 resolve(mod_named(im["module"]), im["name"])[:2] == (L[0]["module"], L[0]["export_rva"])
+                 for im in im0 if resolve(mod_named(im["module"]), im["name"]) if isinstance(mod_named(im["module"]), int))
+        for k in range(1, len(L)):
+            _, succ = node(L[k - 1]["module"], L[k - 1]["export_rva"])
+            ok = ok and L[k]["function"] in succ.get((L[k]["module"], L[k]["export_rva"]), ())
+        fids, _ = node(L[-1]["module"], L[-1]["export_rva"])
+        algs = sorted({info[L[-1]["module"]]["alg"][f] for f in fids})
+        ok = ok and L[-1]["module"] == x["to"] and sorted(x["algorithms"]) == algs and len(set(x["algorithms"])) == len(x["algorithms"])
+        if not ok:
+            link_bad += 1
+            if link_bad <= 5:
+                print("    bad chain:", json.dumps(x)[:200])
+    if dm.get("crypto_chains_total", 0) != len(dm.get("crypto_chains", [])):
+        print("    crypto_chains_total", dm.get("crypto_chains_total"), "!= listed", len(dm.get("crypto_chains", [])))
+        link_bad += 1
     got_deps = [(x["from"], x["to"], x["imported_functions"], x["resolved_exports"], x["resolved_through_forwarders"],
                  x["call_sites"]) for x in dm["dependencies"]]
     got_unres = [(x["from"], x["to"], x["name"]) for x in dm["unresolved_imports"]]
@@ -128,6 +214,13 @@ def main():
             bad += 1
             for x in sorted(set(map(repr, want)) ^ set(map(repr, got)))[:5]:
                 print("   ", x[:200])
+    same = chains == got_chains
+    print(f"{'crypto_chains':20} recomputed {len(chains):5}  in map {len(got_chains):5}  {'MATCH' if same else 'DIFFER'}"
+          f"; links checked: {len(dm.get('crypto_chains', [])) - link_bad} ok, {link_bad} bad")
+    if not same:
+        for y in sorted(map(repr, chains ^ got_chains))[:5]:
+            print("   ", y[:200])
+    bad += (not same) + (link_bad > 0)
     sys.exit(1 if bad else 0)
 
 

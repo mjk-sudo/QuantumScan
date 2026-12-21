@@ -181,14 +181,21 @@ function readFiles(list) {
     f.text().then(t => {
       let doc;
       try { doc = JSON.parse(t); } catch { errs.append(el("div", null, f.name + ": not valid JSON.")); return; }
-      if (!isObj(doc) || doc.schema !== "quantumscan-report/1" || !isObj(doc.canonical)) {
-        errs.append(el("div", null, f.name + ": not a QuantumScan report (schema quantumscan-report/1).")); return;
-      }
-      reports.push({ name: f.name, doc });
-      renderList();
-      if (current < 0) show(0);
+      const why = addDoc(f.name, doc);
+      if (why) errs.append(el("div", null, f.name + ": " + why));
     });
   }
+}
+/* A report, a dependency map (--dep-map) or a change-impact document (--compare). */
+function addDoc(name, doc) {
+  if (!isObj(doc)) return "not a QuantumScan document.";
+  if (doc.schema === "quantumscan-report/1" && isObj(doc.canonical)) reports.push({ name, doc, kind: "report" });
+  else if (doc.schema === "quantumscan-depmap/1" && Array.isArray(doc.modules)) reports.push({ name, doc, kind: "depmap" });
+  else if (doc.schema === "quantumscan-impact/1" && Array.isArray(doc.changes)) reports.push({ name, doc, kind: "impact" });
+  else return "not a QuantumScan report, dependency map or impact document.";
+  renderList();
+  if (current < 0) show(0);
+  return null;
 }
 document.getElementById("pick").addEventListener("change", e => readFiles(e.target.files));
 const drop = document.getElementById("drop");
@@ -197,6 +204,8 @@ const drop = document.getElementById("drop");
 drop.addEventListener("drop", e => readFiles(e.dataTransfer.files));
 
 function fileLabel(r) {
+  if (r.kind === "depmap") return "Dependency map (" + r.doc.modules.length + " files)";
+  if (r.kind === "impact") return "Change impact";
   const p = r.doc.run_metadata && typeof r.doc.run_metadata.input_path === "string" ? r.doc.run_metadata.input_path : r.name;
   return p.split(/[\\/]/).pop();
 }
@@ -205,9 +214,10 @@ function renderList() {
   const ul = document.getElementById("files");
   ul.replaceChildren();
   reports.forEach((r, i) => {
-    const s = r.doc.canonical.summary || {};
+    const s = r.kind === "report" ? (r.doc.canonical.summary || {}) : {};
+    const tag = r.kind === "report" ? "exit " + s.exit_class : r.kind === "depmap" ? "map" : "diff";
     const b = el("button", { type: "button", "aria-current": String(i === current), title: fileLabel(r) },
-      el("span", { class: "fname" }, fileLabel(r)), el("span", { class: "xc" }, "exit " + s.exit_class));
+      el("span", { class: "fname" }, fileLabel(r)), el("span", { class: "xc" }, tag));
     b.addEventListener("click", () => show(i));
     ul.append(el("li", null, b));
   });
@@ -216,6 +226,8 @@ function renderList() {
 /* ---- one report ---- */
 function show(i) {
   current = i; renderList();
+  if (reports[i].kind === "depmap") return showDepmap(reports[i].doc);
+  if (reports[i].kind === "impact") return showImpact(reports[i].doc);
   const c = reports[i].doc.canonical, md = reports[i].doc.run_metadata || {};
   const main = document.getElementById("main");
   const s = c.summary || {};
@@ -243,6 +255,66 @@ function show(i) {
   main.replaceChildren(...[head, read ? byteMap(c) : null, hm, findings(c, evById, read), coverage(c), scope(c)].filter(Boolean));
   main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
+}
+
+function table(head, rows) {
+  const t = el("table", null, el("thead", null, el("tr", null, head.map(h => el("th", null, h)))));
+  const tb = el("tbody");
+  for (const row of rows) tb.append(el("tr", null, row.map(c => el("td", null, c))));
+  t.append(tb);
+  return t;
+}
+function uniq(a) { return [...new Set(arr(a).map(String))]; }
+function finish(...secs) {
+  const main = document.getElementById("main");
+  main.replaceChildren(...secs.filter(Boolean));
+  main.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+}
+
+/* Dependency map: which scanned file imports from which, and the import chains that reach crypto. */
+function showDepmap(d) {
+  const mods = arr(d.modules), nm = i => (mods[i] && mods[i].file) || "?";
+  const head = el("header", { class: "rep" }, el("h2", null, "Dependency map"),
+    el("p", { class: "verdict" }, mods.length + " files scanned together. A chain is a path of calls through imported " +
+      "functions to code that uses a crypto finding: it shows the code is potentially reachable, not that it runs."),
+    el("p", { class: "scope" }, String(d.resolves || "")));
+  const files = el("section", null, el("h3", null, "Files"),
+    table(["File", "Findings", "SUPPORTED"], mods.map(m => [m.file, arr(m.findings).length,
+      arr(m.findings).filter(f => f.outcome === "SUPPORTED").map(f => f.algorithm).join(" ") || "none"])));
+  const deps = el("section", null, el("h3", null, "Imports between the files"),
+    table(["From", "To", "Imported functions", "Resolved", "Via forwarders", "Call sites"],
+      arr(d.dependencies).map(x => [nm(x.from), nm(x.to), x.imported_functions, x.resolved_exports,
+        x.resolved_through_forwarders, x.call_sites])));
+  const reach = el("section", null, el("h3", null, "Imports that lead to crypto in the imported file (" + arr(d.crypto_reach).length + ")"),
+    table(["From", "Imported function", "Crypto reached"], arr(d.crypto_reach).map(x => [nm(x.from),
+      nm(x.imported_from) + "!" + x["import"] + (x.forwarder_hops ? " (forwarded to " + nm(x.to) + ")" : ""),
+      uniq(arr(x.findings).map(f => f.algorithm)).join(" ")])));
+  const ch = el("section", null, el("h3", null, "Dependency chains through further files (" + (d.crypto_chains_total || 0) + ")"),
+    table(["Chain", "Crypto reached at the end"], arr(d.crypto_chains).map(x => [
+      el("span", { class: "mono" }, [nm(x.from)].concat(arr(x.links).map(l => nm(l.module) + "!" + l["function"])).join("  →  ")),
+      uniq(x.algorithms).join(" ")])));
+  const un = arr(d.unscanned_modules).length || arr(d.unresolved_imports).length
+    ? el("section", null, el("h3", null, "Not followed"),
+        el("p", null, arr(d.unscanned_modules).length + " imported DLLs were not scanned with these files; " +
+          arr(d.unresolved_imports).length + " imports did not resolve (by ordinal, or not exported). Scan those DLLs too to follow them."),
+        table(["From", "DLL not scanned", "Imported functions"], arr(d.unscanned_modules).map(x => [nm(x.from), x.module, x.imported_functions])))
+    : null;
+  finish(head, files, deps, reach, ch, un);
+}
+
+/* Change impact (--compare): findings added, removed or changed between two reports. */
+function showImpact(d) {
+  const s = d.summary || {}, o = d.old || {}, n = d.new || {};
+  const head = el("header", { class: "rep" }, el("h2", null, "Change impact"),
+    el("p", { class: "verdict" }, (s.added || 0) + " findings added, " + (s.removed || 0) + " removed, " + (s.changed || 0) +
+      " changed, " + (s.unchanged || 0) + " unchanged. SUPPORTED: " + (s.supported_before || 0) + " before, " + (s.supported_after || 0) + " after."),
+    el("div", { class: "meta" }, el("span", null, "Old " + (o.report || "?")), el("span", null, "New " + (n.report || "?"))),
+    el("p", { class: "scope" }, d.same_db === false ? "The two reports used different signature DBs: a change can come from the DB." : ""));
+  const t = el("section", null, el("h3", null, "Changes"),
+    table(["Change", "Algorithm", "Class", "What changed"], arr(d.changes).map(c => [c.change, c.algorithm, c.asset_class,
+      arr(c.differences).join(", ") || (c.change === "ADDED" ? "new finding" : "finding gone")])));
+  finish(head, t);
 }
 
 /* The file to scale: sections, overlay, and a tick per located evidence item. */
@@ -416,6 +488,14 @@ function scope(c) {
   return el("section", null, el("h3", null, "Not performed in this version"),
     el("p", null, "None of the findings above cover these analyses:"), ul);
 }
+/* Data embedded by tools/make_html_report.py: shown without picking files. */
+(function () {
+  const emb = document.getElementById("qs-embedded");
+  if (!emb) return;
+  let list;
+  try { list = JSON.parse(emb.textContent); } catch { return; }
+  for (const x of arr(list)) if (isObj(x)) addDoc(String(x.name), x.doc);
+})();
 </script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 /* Cross-module cryptographic dependency map (SPEC D26): see depmap.h. */
 #include "qs/depmap.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,6 +22,8 @@ typedef struct mod {
     fwd *fw; uint32_t n_fw;             /* sorted by name */
     pair *edges; uint32_t n_edges;      /* internal CALL/TAIL_JMP, sorted by caller */
     pair *sinks; uint32_t n_sinks;      /* (sink function, finding id) */
+    pair *iedges; uint32_t n_iedges;    /* (caller, import id): calls to imported functions, sorted by caller */
+    uint32_t *impnode; uint32_t n_imp;  /* import id -> its JSON node (0 = none) */
 } mod;
 
 static span str_of(const qs_jv *d, uint32_t n) {
@@ -124,6 +127,20 @@ static int load(mod *m, const char *text, size_t len) {
         m->edges[m->n_edges++] = (pair){(uint32_t)u_of(d, qs_jv_get(d, s, "caller")), (uint32_t)u_of(d, ce)};
     }
     if (m->n_edges > 1) qsort(m->edges, m->n_edges, sizeof *m->edges, pair_cmp);
+    m->n_imp = d->v[m->im].count;
+    m->impnode = (uint32_t *)calloc((size_t)m->n_imp + 1, sizeof *m->impnode);
+    m->iedges = (pair *)malloc(((size_t)ne + 1) * sizeof *m->iedges);
+    if (!m->impnode || !m->iedges) return -1;
+    for (uint32_t s = d->v[m->im].first; s; s = d->v[s].next) {
+        uint64_t id = u_of(d, qs_jv_get(d, s, "id"));
+        if (id < m->n_imp) m->impnode[id] = s;
+    }
+    for (uint32_t s = d->v[m->ed].first; s; s = d->v[s].next) {
+        uint32_t ie = qs_jv_get(d, s, "import");
+        if (ie && d->v[ie].type == QS_JV_INT && d->v[ie].u < m->n_imp)
+            m->iedges[m->n_iedges++] = (pair){(uint32_t)u_of(d, qs_jv_get(d, s, "caller")), (uint32_t)d->v[ie].u};
+    }
+    if (m->n_iedges > 1) qsort(m->iedges, m->n_iedges, sizeof *m->iedges, pair_cmp);
     for (uint32_t x = d->v[m->xp].first; x; x = d->v[x].next) {
         uint32_t fid = (uint32_t)u_of(d, qs_jv_get(d, x, "finding")), sf = qs_jv_get(d, x, "sink_functions");
         for (uint32_t q = d->v[sf].first; q; q = d->v[q].next) m->sinks[m->n_sinks++] = (pair){(uint32_t)d->v[q].u, fid};
@@ -138,6 +155,8 @@ static void unload(mod *m) {
     free(m->fw);
     free(m->edges);
     free(m->sinks);
+    free(m->iedges);
+    free(m->impnode);
     memset(m, 0, sizeof *m);
 }
 
@@ -192,10 +211,10 @@ static int resolve(const mod *ms, uint32_t n, uint32_t b, span name, uint32_t *m
 }
 
 /* breadth-first from `start` in module m; dist[i] = calls to reach funcs[i] (UINT32_MAX = no) */
-static void bfs(const mod *m, uint32_t start, uint32_t *dist, uint32_t *queue) {
+static uint32_t bfs(const mod *m, uint32_t start, uint32_t *dist, uint32_t *queue) {
     for (uint32_t i = 0; i < m->n_funcs; i++) dist[i] = UINT32_MAX;
     uint32_t s = fidx(m, start), qh = 0, qt = 0;
-    if (s == UINT32_MAX) return;
+    if (s == UINT32_MAX) return 0;
     dist[s] = 0, queue[qt++] = s;
     while (qh < qt) {
         uint32_t f = queue[qh++], rva = m->funcs[f];
@@ -210,6 +229,7 @@ static void bfs(const mod *m, uint32_t start, uint32_t *dist, uint32_t *queue) {
             if (x != UINT32_MAX && dist[x] == UINT32_MAX) dist[x] = dist[f] + 1, queue[qt++] = x;
         }
     }
+    return qt; /* queue[0..qt) = the functions reached, in BFS order */
 }
 
 /* index of the scanned module whose file name equals the import's module name; UINT32_MAX none,
@@ -230,6 +250,82 @@ static span finding_alg(const mod *m, uint32_t id) {
         if (k == id) return str_of(&m->d, qs_jv_get(&m->d, f, "algorithm"));
     span none = {NULL, 0};
     return none;
+}
+
+/* ---- dependency chains across modules (SPEC D26 addendum) ----
+   A node is an exported function (module, rva) that some scanned module imports. Expanding a node
+   follows CALL/TAIL_JMP inside its module (bfs) and records (1) the findings whose code uses lie in a
+   function reached and (2) the imported functions those reached functions call, resolved to their
+   own (module, rva) node. A chain is the shortest node path from an import of module `from` to a
+   node with findings, at least two modules deep (one module deep is crypto_reach). */
+#define CH_MAX_NODES 65536u
+#define CH_HASH (1u << 18)
+typedef struct cnode { uint32_t m, rva; span name; uint32_t s0, ns, f0, nf; int done; } cnode;
+typedef struct cgraph {
+    cnode *v; uint32_t n, cap;
+    uint32_t *succ; uint32_t ns, scap;
+    uint32_t *fl; uint32_t nfl, fcap;
+    uint32_t *hash;
+    int full, oom;
+} cgraph;
+
+static int grow(void **p, uint32_t *cap, uint32_t need, size_t el) {
+    if (need <= *cap) return 1;
+    uint32_t nc = *cap ? *cap : 256;
+    while (nc < need) nc *= 2;
+    void *q = realloc(*p, (size_t)nc * el);
+    if (!q) return 0;
+    *p = q, *cap = nc;
+    return 1;
+}
+
+static uint32_t node_get(cgraph *g, uint32_t m, uint32_t rva, span name) {
+    uint32_t h = ((m * 2654435761u) ^ (rva * 40503u)) & (CH_HASH - 1);
+    for (uint32_t k; (k = g->hash[h]) != 0; h = (h + 1) & (CH_HASH - 1))
+        if (g->v[k - 1].m == m && g->v[k - 1].rva == rva) return k - 1;
+    if (g->n >= CH_MAX_NODES) { g->full = 1; return UINT32_MAX; }
+    if (!grow((void **)&g->v, &g->cap, g->n + 1, sizeof *g->v)) { g->oom = 1; return UINT32_MAX; }
+    cnode c = {m, rva, name, 0, 0, 0, 0, 0};
+    g->v[g->n] = c;
+    g->hash[h] = ++g->n;
+    return g->n - 1;
+}
+
+static void expand(cgraph *g, const mod *ms, uint32_t n, uint32_t id, uint32_t *dist, uint32_t *queue) {
+    if (g->v[id].done) return;
+    const mod *m = &ms[g->v[id].m];
+    uint32_t qt = bfs(m, g->v[id].rva, dist, queue), f0 = g->nfl, s0 = g->ns;
+    for (uint32_t k = 0; k < m->n_sinks; k++) {
+        uint32_t x = fidx(m, m->sinks[k].a), dup = 0;
+        if (x == UINT32_MAX || dist[x] == UINT32_MAX) continue;
+        for (uint32_t q = f0; q < g->nfl && !dup; q++) dup = g->fl[q] == m->sinks[k].b;
+        if (dup) continue;
+        if (!grow((void **)&g->fl, &g->fcap, g->nfl + 1, sizeof *g->fl)) { g->oom = 1; break; }
+        g->fl[g->nfl++] = m->sinks[k].b;
+    }
+    for (uint32_t q = 0; q < qt && !g->oom; q++) {
+        uint32_t rva = m->funcs[queue[q]], lo = 0, hi = m->n_iedges;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            if (m->iedges[mid].a < rva) lo = mid + 1;
+            else hi = mid;
+        }
+        for (uint32_t k = lo; k < m->n_iedges && m->iedges[k].a == rva; k++) {
+            uint32_t s = m->impnode[m->iedges[k].b], cb, r2, hops, dup = 0;
+            if (!s) continue;
+            span nm = str_of(&m->d, qs_jv_get(&m->d, s, "name"));
+            uint32_t b0 = module_named(ms, n, str_of(&m->d, qs_jv_get(&m->d, s, "module")));
+            if (b0 >= n || !nm.p || !resolve(ms, n, b0, nm, &cb, &r2, &hops)) continue;
+            uint32_t t = node_get(g, cb, r2, nm);
+            if (t == UINT32_MAX) continue;
+            for (uint32_t z = s0; z < g->ns && !dup; z++) dup = g->succ[z] == t;
+            if (dup) continue;
+            if (!grow((void **)&g->succ, &g->scap, g->ns + 1, sizeof *g->succ)) { g->oom = 1; break; }
+            g->succ[g->ns++] = t;
+        }
+    }
+    cnode *c = &g->v[id];
+    c->f0 = f0, c->nf = g->nfl - f0, c->s0 = s0, c->ns = g->ns - s0, c->done = 1;
 }
 
 qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens, const char *const *names,
@@ -254,7 +350,8 @@ qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens
     qs_json_kstr(j, "schema", QS_DEPMAP_SCHEMA);
     qs_json_kstr(j, "resolves", "imports that code calls, by scanned file name (case-insensitive) and export name; "
                                 "reach inside the imported module follows CALL and TAIL_JMP edges to functions "
-                                "holding code uses of a finding (POTENTIALLY reachable)");
+                                "holding code uses of a finding (POTENTIALLY reachable); crypto_chains continue "
+                                "through the imports those functions call, shortest chain per target module");
     /* modules */
     qs_json_key(j, "modules");
     qs_json_arr_begin(j);
@@ -436,12 +533,153 @@ qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens
         }
     }
     qs_json_arr_end(j);
+
+    /* crypto_chains: imports that reach crypto through further modules */
+    {
+        cgraph g;
+        memset(&g, 0, sizeof g);
+        g.hash = (uint32_t *)calloc(CH_HASH, sizeof *g.hash);
+        uint32_t *par = (uint32_t *)malloc((size_t)CH_MAX_NODES * sizeof *par);
+        uint32_t *stamp = (uint32_t *)calloc(CH_MAX_NODES, sizeof *stamp);
+        uint32_t *dep = (uint32_t *)malloc((size_t)CH_MAX_NODES * sizeof *dep);
+        uint32_t *bq = (uint32_t *)malloc((size_t)CH_MAX_NODES * sizeof *bq);
+        uint32_t *mst = (uint32_t *)calloc((size_t)n + 1, sizeof *mst);
+        uint64_t total = 0;
+        uint32_t sv = 0;
+        if (!g.hash || !par || !stamp || !dep || !bq || !mst) g.oom = 1;
+        qs_json_key(j, "crypto_chains");
+        qs_json_arr_begin(j);
+        for (uint32_t a = 0; a < n && !g.oom; a++) {
+            if (!ms[a].has_cg) continue;
+            const qs_jv *d = &ms[a].d;
+            for (uint32_t s = d->v[ms[a].im].first; s && !g.oom; s = d->v[s].next) {
+                uint32_t b0 = module_named(ms, n, str_of(d, qs_jv_get(d, s, "module"))), r, b, hops;
+                span nm = str_of(d, qs_jv_get(d, s, "name"));
+                if (b0 >= n || !nm.p || !resolve(ms, n, b0, nm, &b, &r, &hops)) continue;
+                uint32_t n0 = node_get(&g, b, r, nm);
+                if (n0 == UINT32_MAX) continue;
+                sv++;
+                uint32_t qh = 0, qt = 0;
+                bq[qt++] = n0, stamp[n0] = sv, par[n0] = UINT32_MAX, dep[n0] = 1;
+                while (qh < qt && !g.oom) {
+                    uint32_t v = bq[qh++];
+                    expand(&g, ms, n, v, dist, queue);
+                    const cnode *c = &g.v[v];
+                    /* a module whose crypto is reached directly (crypto_reach) or by a shorter chain is done */
+                    if (c->nf && mst[c->m] != sv && (mst[c->m] = sv, dep[v] >= 2)) {
+                        if (total++ < QS_DEPMAP_MAX_CHAINS) {
+                            uint32_t path[QS_DEPMAP_MAX_CHAIN_LINKS + 1], np = 0;
+                            for (uint32_t w = v; w != UINT32_MAX && np <= QS_DEPMAP_MAX_CHAIN_LINKS; w = par[w]) path[np++] = w;
+                            qs_json_obj_begin(j);
+                            qs_json_ku64(j, "from", a);
+                            qs_json_key(j, "import");
+                            raw_str(j, nm);
+                            qs_json_key(j, "links");
+                            qs_json_arr_begin(j);
+                            while (np) {
+                                const cnode *l = &g.v[path[--np]];
+                                qs_json_obj_begin(j);
+                                qs_json_ku64(j, "module", l->m);
+                                qs_json_key(j, "function");
+                                raw_str(j, l->name);
+                                qs_json_ku64(j, "export_rva", l->rva);
+                                qs_json_obj_end(j);
+                            }
+                            qs_json_arr_end(j);
+                            qs_json_ku64(j, "to", c->m);
+                            qs_json_key(j, "algorithms");
+                            qs_json_arr_begin(j);
+                            for (uint32_t q = 0; q < c->nf; q++) {
+                                span al = finding_alg(&ms[c->m], g.fl[c->f0 + q]);
+                                int dup = 0;
+                                for (uint32_t z = 0; z < q && !dup; z++)
+                                    dup = span_cmp(al, finding_alg(&ms[c->m], g.fl[c->f0 + z])) == 0;
+                                if (!dup) raw_str(j, al);
+                            }
+                            qs_json_arr_end(j);
+                            qs_json_obj_end(j);
+                        }
+                    }
+                    if (dep[v] >= QS_DEPMAP_MAX_CHAIN_LINKS) continue;
+                    for (uint32_t q = 0; q < g.v[v].ns; q++) {
+                        uint32_t w = g.succ[g.v[v].s0 + q];
+                        if (stamp[w] == sv) continue;
+                        stamp[w] = sv, par[w] = v, dep[w] = dep[v] + 1, bq[qt++] = w;
+                    }
+                }
+            }
+        }
+        qs_json_arr_end(j);
+        qs_json_ku64(j, "crypto_chains_total", total);
+        qs_json_kbool(j, "chain_search_truncated", g.full);
+        if (g.oom) rc = QS_RC_NO_MEMORY;
+        free(g.v), free(g.succ), free(g.fl), free(g.hash), free(par), free(stamp), free(dep), free(bq), free(mst);
+    }
     qs_json_obj_end(j);
-    rc = j->err;
+    if (rc == QS_RC_OK) rc = j->err;
 out:
     for (uint32_t i = 0; i < n; i++) unload(&ms[i]);
     free(ms);
     free(dist);
     free(queue);
     return rc;
+}
+
+/* ---- human-readable lines ---- */
+static span mod_file(const qs_jv *d, uint32_t mods, uint64_t idx) {
+    uint64_t k = 0;
+    for (uint32_t m = mods ? d->v[mods].first : 0; m; m = d->v[m].next, k++)
+        if (k == idx) return str_of(d, qs_jv_get(d, m, "file"));
+    span none = {"?", 1};
+    return none;
+}
+
+static void print_algs(FILE *f, const qs_jv *d, uint32_t arr, const char *key) {
+    uint32_t k = 0;
+    for (uint32_t x = arr ? d->v[arr].first : 0; x; x = d->v[x].next, k++) {
+        span al = str_of(d, key ? qs_jv_get(d, x, key) : x);
+        int dup = 0, z = 0;
+        for (uint32_t y = d->v[arr].first; y != x && !dup; y = d->v[y].next, z++)
+            dup = span_cmp(al, str_of(d, key ? qs_jv_get(d, y, key) : y)) == 0;
+        if (!dup) fprintf(f, " %.*s", (int)al.n, al.p);
+    }
+}
+
+void qs_depmap_print(FILE *f, const char *json, size_t len, uint32_t max_lines) {
+    qs_jv d;
+    if (!f || !json || qs_jv_parse(&d, json, len, 0) != 0) return;
+    uint32_t mods = qs_jv_get(&d, 0, "modules"), cr = qs_jv_get(&d, 0, "crypto_reach"),
+             ch = qs_jv_get(&d, 0, "crypto_chains");
+    uint32_t ncr = cr ? d.v[cr].count : 0, nch = ch ? d.v[ch].count : 0, k = 0;
+    fprintf(f, "imports that lead to crypto code in the imported module (%u):\n", ncr);
+    for (uint32_t x = ncr ? d.v[cr].first : 0; x && k < max_lines; x = d.v[x].next, k++) {
+        span a = mod_file(&d, mods, u_of(&d, qs_jv_get(&d, x, "from"))),
+             b = mod_file(&d, mods, u_of(&d, qs_jv_get(&d, x, "imported_from"))),
+             t = mod_file(&d, mods, u_of(&d, qs_jv_get(&d, x, "to"))), nm = str_of(&d, qs_jv_get(&d, x, "import"));
+        fprintf(f, "  %.*s -> %.*s!%.*s", (int)a.n, a.p, (int)b.n, b.p, (int)nm.n, nm.p);
+        if (u_of(&d, qs_jv_get(&d, x, "forwarder_hops"))) fprintf(f, " (forwarded to %.*s)", (int)t.n, t.p);
+        fputs(" :", f);
+        print_algs(f, &d, qs_jv_get(&d, x, "findings"), "algorithm");
+        fputc('\n', f);
+    }
+    if (ncr > k) fprintf(f, "  ... %u more in the --dep-map file\n", ncr - k);
+    uint64_t total = u_of(&d, qs_jv_get(&d, 0, "crypto_chains_total"));
+    fprintf(f, "dependency chains through further modules (%llu):\n", (unsigned long long)total);
+    k = 0;
+    for (uint32_t x = nch ? d.v[ch].first : 0; x && k < max_lines; x = d.v[x].next, k++) {
+        span a = mod_file(&d, mods, u_of(&d, qs_jv_get(&d, x, "from")));
+        fprintf(f, "  %.*s", (int)a.n, a.p);
+        uint32_t ln = qs_jv_get(&d, x, "links");
+        for (uint32_t l = ln ? d.v[ln].first : 0; l; l = d.v[l].next) {
+            span m = mod_file(&d, mods, u_of(&d, qs_jv_get(&d, l, "module"))),
+                 fn = str_of(&d, qs_jv_get(&d, l, "function"));
+            fprintf(f, " -> %.*s!%.*s", (int)m.n, m.p, (int)fn.n, fn.p);
+        }
+        fputs(" :", f);
+        print_algs(f, &d, qs_jv_get(&d, x, "algorithms"), NULL);
+        fputc('\n', f);
+    }
+    if (total > k) fprintf(f, "  ... %llu more in the --dep-map file\n", (unsigned long long)(total - k));
+    if (total == 0 && ncr == 0) fputs("  (none found: a call through a function pointer is not followed)\n", f);
+    qs_jv_free(&d);
 }
