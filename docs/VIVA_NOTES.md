@@ -264,3 +264,28 @@ It needs the Debug build; steps 3, 7 and 11 are skipped if the corpus samples ar
 
 Likely question: *is the call graph complete?* No. Calls through registers or function pointers
 are counted but not followed, so "no path" never means "unreachable". Data flow is not done.
+
+## 10. Post-quantum assessment (SPEC D30): questions a cryptographer will ask
+
+Every finding now carries an assessment computed only from cited standards (docs/sources.md §13).
+The checker recomputes it from the findings, and `tools/check_pqc.py` recomputes it a second way:
+72 of 72 findings agreed on the 24-program corpus and 400 System32 DLLs.
+
+- **"Why is P-521 as bad as P-256 here?"** Classical strength differs (SP 800-57 Table 2: 128,
+  192, 256 bits) and the report shows it. Against a cryptanalytically relevant quantum computer
+  both fall to Shor's algorithm, which runs in polynomial time in the key size, so a larger curve
+  does not buy quantum security. IR 8547 deprecates them on the same dates.
+- **"What key size does the RSA finding have?"** Not claimed. A CNG name or an OID names the
+  algorithm, not a key; the report says "key size not determined".
+- **"Why is X25519 'not named' but Ed25519 dated 2030/2035?"** IR 8547 Table 2 lists EdDSA
+  (Ed25519 is EdDSA on edwards25519, RFC 8032). Table 4 lists Elliptic Curve DH under SP 800-56A
+  and does not name X25519. Both are still broken by Shor; the report keeps to what the document says.
+- **"Harvest now, decrypt later?"** Flagged for key establishment only (IR 8547 §3.1.3): recorded
+  traffic can be decrypted once the key exchange falls. Signatures need replacing before forgery
+  becomes possible, not before.
+- **"What replaces them?"** ML-KEM (FIPS 203; ML-KEM-768 is NIST's default) for key establishment;
+  ML-DSA (FIPS 204) or SLH-DSA (FIPS 205) for signatures.
+- **"Is this a risk score?"** No. The tool reports facts with their sources and leaves priority
+  to the reader; there are no weights.
+- **"Did you test runtime behaviour?"** Deliberately not: a scanner for possibly hostile files
+  must never run them. Every finding is static evidence, and the output says so once.

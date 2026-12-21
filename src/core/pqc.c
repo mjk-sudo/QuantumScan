@@ -3,7 +3,7 @@
  *           Table 4 (key establishment), Sec. 4.1.1/4.1.2 (deprecated after 2030, disallowed
  *           after 2035), Table 3/5 and Sec. 4.1.2 (ML-KEM-768 default), Sec. 3.1.3 (harvest now,
  *           decrypt later), Sec. 1 (OMB M-26-15 dates).
- *   SP80057 NIST SP 800-57 Part 1 Rev. 5 (S16), Table 2: ECC f=256-383 -> 128, 384-511 -> 192, 512+ -> 256.
+ *   SP80057 NIST SP 800-57 Part 1 Rev. 5 (S20), Table 2: ECC f=256-383 -> 128, 384-511 -> 192, 512+ -> 256.
  *   RFC5480 Sec. 2.1.1.1 curve OIDs; RFC7748 Sec. 4.1 curve25519 (~128-bit level); RFC8032 Sec. 1 Ed25519
  *           (~128-bit level; EdDSA instance on edwards25519); bcrypt.h CNG names ECDH_P256 ... (S4). */
 #include "qs/pqc.h"

@@ -32,6 +32,7 @@ Sources:
 - **S18** libsodium 1.0.22 source (the T12 corpus download, SHA-256 adbdd8f1…3349, minisign-verified): `crypto_core/ed25519/ref10/fe_25_5/constants.h` and `fe_51/constants.h`.
 - **S19** Zydis 4.1.1 (github.com/zyantific/zydis, tag v4.1.1, commit a2278f1d254e492f6a6b39f6cb5d1f5d515659dc, MIT): release archive SHA-256 45c6d4d4…1514; and its pinned Zycore submodule, commit 0b2432ced0884fd152b471d97ecf0258ff4d859f (archive SHA-256 698e4623…7467). Both archive commits matched the GitHub API for the tag and the submodule pin. Used only as a build-time oracle: `tools/x86gen` probes it to generate `src/decode/x86_tables.c`, `tools/x86xcheck` compares the decoders with it. Not linked into the product. Built with `ZYDIS_FEATURE_KNC=OFF`; Knights Corner encodings that 4.1.1 still decodes (VEX mask branches) are excluded by ISA in both tools. Fetched 2026-12-17.
 - **S16** RFC 9562, "Universally Unique IDentifiers (UUIDs)", rfc-editor.org text, SHA-256 04187010…8042. Fetched 2026-12-17.
+- **S20** NIST SP 800-57 Part 1 Rev. 5, "Recommendation for Key Management: Part 1 - General" (May 2020), nvlpubs.nist.gov PDF, SHA-256 cc323910…b7ad; text via pdftotext. Fetched 2026-12-21.
 
 ---
 
@@ -214,6 +215,21 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | libsodium stores d, 2d, sqrt(-1) as fe_25_5 (int32[10], limbs at bits 0,26,51,77,102,128,153,179,204,230) or fe_51 (uint64[5], 51-bit limbs) | VERIFIED: every limb array encodes the RFC value mod p | S18 constants.h lines 2/9/13 and 2/9/14 |
 | Which layout an MSVC build uses: fe_25_5 (fe_51 needs HAVE_TI_MODE) | VERIFIED | S18 ed25519_ref10.c:45-50; corpus binaries contain fe_25_5 only |
 | The constants do not say X25519 vs Ed25519: the X25519-only driver links ge25519_scalarmult_base | VERIFIED | corpus manifest sodium_kx (linker MAP) |
+
+## 13. Post-quantum assessment (SPEC D30)
+
+| Fact | Status | Source |
+|---|---|---|
+| FIPS 186 signature algorithms and SP 800-56A/B key-establishment schemes are vulnerable to Shor's algorithm on a cryptanalytically relevant quantum computer | VERIFIED | S15 §2.1.1, §2.1.2 |
+| Table 2 (signatures: ECDSA, EdDSA, RSA) and Table 4 (key establishment: Finite Field DH and MQV, Elliptic Curve DH and MQV, RSA): deprecated after 2030, disallowed after 2035 | VERIFIED | S15 §4.1.1, §4.1.2 |
+| Replacements: ML-KEM (FIPS 203), "ML-KEM-768 as the default parameter set"; ML-DSA (FIPS 204), SLH-DSA (FIPS 205), LMS/HSS and XMSS (SP 800-208) | VERIFIED | S15 Tables 3, 5; §4.1.2 |
+| "Harvest now, decrypt later" applies to key establishment; authentication may transition at a different time | VERIFIED | S15 §3.1.3 |
+| OMB M-26-15: PQC for key establishment by 2030-12-31 and for signatures by 2031-12-31 in the Government's most sensitive systems | VERIFIED (as quoted in S15) | S15 §1 |
+| Ed25519 is EdDSA (RFC 8032) on edwards25519, so Table 2's EdDSA row applies; DSA and X25519 are not named | VERIFIED | S15 §2.1.1, S17 RFC 8032 Abstract |
+| ECC strength: f = 256-383 -> 128 bits, 384-511 -> 192, 512+ -> 256 (P-256, P-384, P-521) | VERIFIED | S20 Table 2 |
+| curve25519 "~128-bit security level"; Ed25519 "around the 128-bit security level" | VERIFIED | S17 RFC 7748 §4.1, RFC 8032 §1 |
+| Which DB rule names a role (RSA_SIGN, ECDSA_P*, ecdsa-with-SHA*, id-RSASSA-PSS, sha256WithRSAEncryption: signature; ECDH_P*, id-ecDH, dhpublicnumber, id-RSAES-OAEP, id-X25519, the X25519 ladder constant: key establishment) and which a curve | POLICY (from each rule's own source in §7, §12) | `src/core/pqc.c` role_of / param_of |
+| RSA/DH/DSA key sizes are not claimed: a name or OID does not carry a key | POLICY | §9 rule: claim no more than the source |
 
 ## 10. Still open (not needed until later tasks)
 

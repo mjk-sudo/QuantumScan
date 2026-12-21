@@ -113,6 +113,40 @@
   summary { cursor: pointer; color: var(--ink-2); font-size: 14px; }
   .notdone { columns: 2 220px; font-size: 14px; padding-left: 18px; margin: 6px 0 0; }
   @media (prefers-reduced-motion: no-preference) { ul.files button { transition: background .12s; } }
+  /* charts (SPEC D30) */
+  .scroll { overflow-x: auto; }
+  svg.chart { display: block; max-width: 100%; height: auto; font-family: var(--sans); }
+  svg.chart .lbl { font-size: 12.5px; fill: var(--ink); }
+  svg.chart .lbl.head { font-weight: 600; fill: var(--ink-2); }
+  svg.chart .lbl.on { fill: #fff; font-weight: 600; font-size: 12px; paint-order: stroke; stroke: rgba(0,0,0,.25); stroke-width: 2px; }
+  svg.chart .lbl.val, svg.chart .lbl.small, svg.chart .lbl.tick-l { fill: var(--ink-2); font-size: 12px; }
+  svg.chart .lbl.link { cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule); }
+  svg.chart .lbl.node-t { font-weight: 600; }
+  svg.chart .band { fill: var(--sheet); }
+  svg.chart .axis { stroke: var(--rule); stroke-width: 1; }
+  svg.chart .mark { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 3; }
+  svg.chart .dot { fill: var(--ink); stroke: var(--paper); stroke-width: 2; }
+  svg.chart .zone-dep { fill: var(--supported); fill-opacity: .12; }
+  svg.chart .zone-dis { fill: var(--supported); fill-opacity: .28; }
+  svg.chart .node { fill: var(--sheet); stroke: var(--ink-2); stroke-width: 1.2; }
+  svg.chart .node.sup { stroke: var(--supported); stroke-width: 2.5; }
+  svg.chart .edge { fill: none; stroke: var(--ink-2); stroke-opacity: .55; }
+  svg.chart .edge.crypto { stroke: var(--supported); stroke-opacity: .9; }
+  svg.chart .edge-hit { fill: none; stroke: transparent; stroke-width: 12; }
+  svg.chart .hit { cursor: default; outline: none; }
+  svg.chart .hit:focus-visible rect, svg.chart .hit:focus-visible path.edge { stroke: var(--focus); stroke-width: 2.5; }
+  .tip { position: fixed; display: none; z-index: 10; max-width: 360px; padding: 8px 10px; border-radius: 6px; pointer-events: none;
+         background: var(--ink); color: var(--paper); font-size: 13px; line-height: 1.4; box-shadow: 0 4px 14px rgba(29,40,64,.25); }
+  .tip .tip-h { font-weight: 600; margin-bottom: 2px; }
+  .legend i.hatch { background: repeating-linear-gradient(45deg, var(--unresolved) 0 3px, var(--sheet) 3px 5px); }
+  .stats { display: flex; flex-wrap: wrap; gap: 12px 36px; margin-top: 22px; }
+  .stat b { display: block; font-size: 34px; font-weight: 600; line-height: 1; }
+  .stat span { display: block; font-size: 13px; color: var(--ink-2); max-width: 22ch; margin-top: 4px; }
+  p.note { font-size: 13px; color: var(--ink-2); max-width: 80ch; margin: 0 0 8px; }
+  .ovbtn { all: unset; display: block; width: 100%; padding: 8px 10px; margin-top: 14px; border-radius: 4px; cursor: pointer;
+           font-size: 14px; font-weight: 600; border: 1px solid var(--rule); box-sizing: border-box; }
+  .ovbtn[aria-current="true"] { background: var(--ink); color: var(--paper); }
+  .ovbtn:focus-visible { outline: 2px solid var(--focus); }
 </style>
 </head>
 <body>
@@ -194,7 +228,7 @@ function addDoc(name, doc) {
   else if (doc.schema === "quantumscan-impact/1" && Array.isArray(doc.changes)) reports.push({ name, doc, kind: "impact" });
   else return "not a QuantumScan report, dependency map or impact document.";
   renderList();
-  if (current < 0) show(0);
+  if (current === -1) show(0);
   return null;
 }
 document.getElementById("pick").addEventListener("change", e => readFiles(e.target.files));
@@ -213,6 +247,11 @@ function fileLabel(r) {
 function renderList() {
   const ul = document.getElementById("files");
   ul.replaceChildren();
+  if (reports.some(r => r.kind === "report")) {
+    const ob = el("button", { type: "button", class: "ovbtn", "aria-current": String(current === -2) }, "Overview of all reports");
+    ob.addEventListener("click", showOverview);
+    ul.append(el("li", null, ob));
+  }
   reports.forEach((r, i) => {
     const s = r.kind === "report" ? (r.doc.canonical.summary || {}) : {};
     const tag = r.kind === "report" ? "exit " + s.exit_class : r.kind === "depmap" ? "map" : "diff";
@@ -252,7 +291,7 @@ function show(i) {
 
   const read = isObj(c.input) && isObj(c.pe);
   const hm = isObj(reports[i].doc.heatmap) ? heatmap(reports[i].doc.heatmap) : null;
-  main.replaceChildren(...[head, read ? byteMap(c) : null, hm, findings(c, evById, read), coverage(c), scope(c)].filter(Boolean));
+  main.replaceChildren(...[head, read ? byteMap(c) : null, hm, findings(c, evById, read), pqcSection(reports[i].doc), coverage(c), scope(c)].filter(Boolean));
   main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
@@ -300,7 +339,7 @@ function showDepmap(d) {
           arr(d.unresolved_imports).length + " imports did not resolve (by ordinal, or not exported). Scan those DLLs too to follow them."),
         table(["From", "DLL not scanned", "Imported functions"], arr(d.unscanned_modules).map(x => [nm(x.from), x.module, x.imported_functions])))
     : null;
-  finish(head, files, deps, reach, ch, un);
+  finish(head, depGraph(d), files, deps, reach, ch, un);
 }
 
 /* Change impact (--compare): findings added, removed or changed between two reports. */
@@ -460,7 +499,7 @@ function findings(c, evById, read) {
       el("div", null, el("div", { class: "alg" }, f.algorithm), el("div", { class: "outcome " + f.outcome }, f.outcome + ", " + f.strength)),
       el("div", { class: "fdesc" },
         el("div", null, "The file " + (ASSET[f.asset_class] || f.asset_class) + " for " + f.algorithm + "."),
-        el("div", { class: "dims" }, (REACH[f.reachability] || f.reachability) + "; runtime " + String(f.runtime).toLowerCase().replace(/_/g, " ") + "; rule " + (f.rule && f.rule.id) + " v" + (f.rule && f.rule.version)),
+        el("div", { class: "dims" }, (REACH[f.reachability] || f.reachability) + "; static evidence (the file is never run); rule " + (f.rule && f.rule.id) + " v" + (f.rule && f.rule.version)),
         ev)));
   }
   return sec;
@@ -487,6 +526,267 @@ function scope(c) {
   for (const n of np) ul.append(el("li", null, String(n).toLowerCase().replace(/_/g, " ")));
   return el("section", null, el("h3", null, "Not performed in this version"),
     el("p", null, "None of the findings above cover these analyses:"), ul);
+}
+/* ---- charts (SPEC D30). Outcome colors are the page's own; identity is always a text label too. ---- */
+const ALG_ORDER = ["RSA", "FFDH", "DSA", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "CURVE25519_UNSPECIFIED"];
+const ALG_SHORT = { EC_UNSPECIFIED: "EC (curve)", CURVE25519_UNSPECIFIED: "Curve25519", ED25519: "Ed25519" };
+const tip = el("div", { class: "tip", role: "tooltip" });
+document.body.append(tip);
+function hover(node, lines) {
+  const showTip = e => {
+    tip.replaceChildren(...lines.map((l, k) => el("div", k ? null : { class: "tip-h" }, l)));
+    tip.style.display = "block";
+    const r = tip.getBoundingClientRect(), x = e.clientX + 14, y = e.clientY + 14;
+    tip.style.left = Math.min(x, innerWidth - r.width - 8) + "px";
+    tip.style.top = (y + r.height > innerHeight ? e.clientY - r.height - 10 : y) + "px";
+  };
+  node.addEventListener("pointermove", showTip);
+  node.addEventListener("pointerleave", () => { tip.style.display = "none"; });
+  node.addEventListener("focus", e => { const b = e.target.getBoundingClientRect(); showTip({ clientX: b.right, clientY: b.top }); });
+  node.addEventListener("blur", () => { tip.style.display = "none"; });
+}
+function hatchDefs(svg) {
+  svg.append(sv("defs", null, sv("pattern", { id: "hatch", width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
+    sv("rect", { width: 6, height: 6, style: "fill:var(--unresolved)" }), sv("line", { x1: 0, y1: 0, x2: 0, y2: 6, style: "stroke:var(--sheet);stroke-width:2" }))));
+}
+const fillOf = o => o === "SUPPORTED" ? "var(--supported)" : o === "CONFLICTED" ? "var(--conflicted)" : "url(#hatch)";
+const txt = (x, y, s, cls, anchor) => sv("text", { x, y, class: cls || "lbl", "text-anchor": anchor || "start" }, document.createTextNode(s));
+const pqcOf = doc => new Map(arr(doc.pqc_assessment && doc.pqc_assessment.findings).map(p => [p.finding, p]));
+const params = p => arr(p && p.parameters).map(x => x.name + " " + (x.approximate ? "~" : "") + x.classical_security_bits + "-bit").join(", ");
+const nistText = p => p && p.nist_ir_8547 ? (p.nist_ir_8547.listed ? "NIST IR 8547: deprecated after 2030, disallowed after 2035" : "NIST IR 8547: not named") : "";
+
+/* Overview of every loaded report: which files hold which quantum-vulnerable algorithm. */
+function showOverview() {
+  current = -2; renderList();
+  const reps = reports.map((r, i) => ({ r, i })).filter(x => x.r.kind === "report");
+  const cell = new Map(), algs = new Set();
+  let sup = 0, unr = 0, ke = 0, sig = 0, filesSup = 0;
+  for (const { r, i } of reps) {
+    const pq = pqcOf(r.doc);
+    let any = false;
+    for (const f of arr(r.doc.canonical.findings)) {
+      algs.add(f.algorithm);
+      const k = i + "|" + f.algorithm, prev = cell.get(k);
+      if (!prev || f.outcome === "SUPPORTED") cell.set(k, { f, p: pq.get(f.id) });
+      if (f.outcome === "SUPPORTED") { sup++; any = true; } else unr++;
+      const roles = arr(pq.get(f.id) && pq.get(f.id).roles);
+      if (roles.includes("key establishment")) ke++;
+      if (roles.includes("digital signature")) sig++;
+    }
+    if (any) filesSup++;
+  }
+  const cols = ALG_ORDER.filter(a => algs.has(a)).concat([...algs].filter(a => !ALG_ORDER.includes(a)).sort());
+  const head = el("header", { class: "rep" }, el("h2", null, "Overview"),
+    el("p", { class: "verdict" }, `${reps.length} files scanned. ${filesSup} hold SUPPORTED evidence of quantum-vulnerable public-key crypto.`),
+    el("p", { class: "scope" }, "Every algorithm below is broken by Shor's algorithm on a cryptanalytically relevant quantum computer " +
+      "(NIST IR 8547 Sec. 2.1). Findings are static evidence: no file was run."));
+  const stats = el("div", { class: "stats" },
+    ...[[reps.length, "files scanned"], [filesSup, "files with SUPPORTED findings"], [sup, "SUPPORTED findings"],
+        [unr, "UNRESOLVED findings"], [ke, "findings that can do key establishment (harvest now, decrypt later)"]]
+      .map(([n, l]) => el("div", { class: "stat" }, el("b", null, String(n)), el("span", null, l))));
+
+  /* matrix: files x algorithms */
+  const LW = 230, CW = 92, RH = 30, TOP = 46;
+  const W = LW + cols.length * CW, H = TOP + reps.length * RH + 4;
+  const m = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: W, class: "chart", role: "img",
+    "aria-label": "Matrix of files and the algorithms found in each; the table below has the same data." });
+  hatchDefs(m);
+  cols.forEach((a, c) => m.append(txt(LW + c * CW + CW / 2, TOP - 12, ALG_SHORT[a] || a, "lbl head", "middle")));
+  reps.forEach(({ r, i }, row) => {
+    const y = TOP + row * RH;
+    if (row % 2 === 0) m.append(sv("rect", { x: 0, y, width: W, height: RH, class: "band" }));
+    const name = fileLabel(r), t = txt(LW - 12, y + RH / 2 + 5, name.length > 30 ? name.slice(0, 29) + "…" : name, "lbl link", "end");
+    t.addEventListener("click", () => show(i));
+    m.append(t);
+    cols.forEach((a, c) => {
+      const v = cell.get(i + "|" + a);
+      if (!v) return;
+      const g = sv("g", { tabindex: 0, class: "hit" });
+      g.append(sv("rect", { x: LW + c * CW + 4, y: y + 4, width: CW - 8, height: RH - 8, rx: 4, style: "fill:" + fillOf(v.f.outcome) }));
+      g.append(txt(LW + c * CW + CW / 2, y + RH / 2 + 4, String(arr(v.f.evidence).length), "lbl on", "middle"));
+      hover(g, [name + "  ·  " + a, v.f.outcome + " " + v.f.asset_class + ", " + arr(v.f.evidence).length + " evidence item(s)",
+        "reach: " + String(v.f.reachability).toLowerCase().replace(/_/g, " "), params(v.p) || "parameters not in the evidence",
+        nistText(v.p), arr(v.p && v.p.replace_with).map(s => "replace with " + s.split(";")[0]).join(" / ")].filter(Boolean));
+      g.addEventListener("click", () => show(i));
+      m.append(g);
+    });
+  });
+  const matrix = el("section", null, el("h3", null, "Which file holds which algorithm"),
+    el("p", { class: "note" }, "The number in a cell is the evidence count. Hover a cell for details; click a file to open its report."),
+    el("div", { class: "scroll" }, m), legendOutcome());
+
+  /* bars: files per algorithm, SUPPORTED then UNRESOLVED */
+  const per = cols.map(a => {
+    let s = 0, u = 0;
+    for (const { i } of reps) { const v = cell.get(i + "|" + a); if (v) v.f.outcome === "SUPPORTED" ? s++ : u++; }
+    return { a, s, u };
+  });
+  const maxN = Math.max(1, ...per.map(p => p.s + p.u)), BL = 150, BW = 520, BH = 26;
+  const b = sv("svg", { viewBox: `0 0 ${BL + BW + 60} ${per.length * BH + 10}`, width: BL + BW + 60, class: "chart", role: "img",
+    "aria-label": "Number of files per algorithm, split by outcome." });
+  hatchDefs(b);
+  per.forEach(({ a, s, u }, k) => {
+    const y = k * BH + 4, ws = BW * s / maxN, wu = BW * u / maxN;
+    b.append(txt(BL - 10, y + 15, ALG_SHORT[a] || a, "lbl", "end"));
+    const g = sv("g", { tabindex: 0, class: "hit" });
+    g.append(sv("rect", { x: BL, y: y - 2, width: BW, height: BH - 4, style: "fill:transparent" }));
+    if (s) g.append(sv("rect", { x: BL, y, width: Math.max(ws - (u ? 2 : 0), 2), height: BH - 10, rx: 4, style: "fill:var(--supported)" }));
+    if (u) g.append(sv("rect", { x: BL + ws, y, width: Math.max(wu, 2), height: BH - 10, rx: 4, style: "fill:url(#hatch)" }));
+    g.append(txt(BL + ws + wu + 8, y + 13, String(s + u), "lbl val"));
+    hover(g, [ALG_SHORT[a] || a, s + " file(s) SUPPORTED", u + " file(s) UNRESOLVED only"]);
+    b.append(g);
+  });
+  const bars = el("section", null, el("h3", null, "Files per algorithm"), el("div", { class: "scroll" }, b), legendOutcome());
+
+  /* NIST timeline */
+  const tl = timeline(ke, sig);
+  /* table view of the matrix */
+  const rows = [];
+  for (const { r, i } of reps) for (const a of cols) {
+    const v = cell.get(i + "|" + a);
+    if (v) rows.push([fileLabel(r), a, v.f.outcome, arr(v.f.evidence).length, params(v.p) || "-", v.p && v.p.nist_ir_8547 && v.p.nist_ir_8547.listed ? "2030 / 2035" : "not named"]);
+  }
+  const tv = el("section", null, el("details", null, el("summary", null, "Show the data as a table"),
+    table(["File", "Algorithm", "Outcome", "Evidence", "Parameters", "NIST deprecated / disallowed"], rows)));
+  finish(head, stats, matrix, bars, tl, tv);
+}
+
+function legendOutcome() {
+  return el("div", { class: "legend" },
+    el("span", null, el("i", { style: "background:var(--supported)" }), "SUPPORTED: the evidence shows the file uses it"),
+    el("span", null, el("i", { class: "hatch" }), "UNRESOLVED: present, use not shown"));
+}
+
+/* NIST IR 8547 dates on one axis (Sec. 1 and 4.1). */
+function timeline(ke, sig) {
+  const X0 = 30, W = 760, y0 = 2026, y1 = 2037, X = yr => X0 + (yr - y0) / (y1 - y0) * W;
+  const now = new Date(), nowY = now.getFullYear() + (now.getMonth() * 30.4 + now.getDate()) / 365.25;
+  const svg = sv("svg", { viewBox: `0 0 ${W + 70} 170`, width: W + 70, class: "chart", role: "img",
+    "aria-label": "NIST transition timeline: deprecated after 2030, disallowed after 2035; federal PQC deadlines 2030-12-31 and 2031-12-31." });
+  svg.append(sv("rect", { x: X(2031), y: 30, width: X(2036) - X(2031), height: 70, class: "zone-dep" }));
+  svg.append(sv("rect", { x: X(2036), y: 30, width: X(y1) - X(2036), height: 70, class: "zone-dis" }));
+  svg.append(txt(X(2031) + 6, 46, "deprecated", "lbl"), txt(X(2036) + 6, 46, "disallowed", "lbl"));
+  svg.append(sv("line", { x1: X0, x2: X(y1), y1: 100, y2: 100, class: "axis" }));
+  for (let y = y0; y <= y1; y++) {
+    svg.append(sv("line", { x1: X(y), x2: X(y), y1: 100, y2: 105, class: "axis" }));
+    svg.append(txt(X(y), 120, String(y), "lbl tick-l", "middle"));
+  }
+  const mark = (yr, label, sub, row) => {
+    const g = sv("g", { tabindex: 0, class: "hit" });
+    g.append(sv("line", { x1: X(yr), x2: X(yr), y1: 26, y2: 100, class: "mark" }));
+    g.append(sv("circle", { cx: X(yr), cy: 100, r: 5, class: "dot" }));
+    g.append(txt(X(yr) + 6, 140 + row * 16, label, "lbl"));
+    hover(g, [label, sub]);
+    svg.append(g);
+  };
+  mark(nowY, "today", "Date of this view; the scan itself is static.", 0);
+  mark(2031, "2030-12-31 key establishment", "OMB M-26-15: most sensitive federal systems use PQC key establishment (" + ke + " finding(s) can do it).", 1);
+  mark(2032, "2031-12-31 signatures", "OMB M-26-15: most sensitive federal systems use PQC signatures (" + sig + " finding(s) can sign).", 0);
+  return el("section", null, el("h3", null, "NIST transition dates"),
+    el("p", { class: "note" }, "From NIST IR 8547 (Tables 2 and 4): RSA, finite-field and elliptic-curve DH, ECDSA and EdDSA are deprecated after 2030 and disallowed after 2035. " +
+      "Replacements: ML-KEM (FIPS 203; ML-KEM-768 is the default) for key establishment, ML-DSA (FIPS 204) or SLH-DSA (FIPS 205) for signatures."),
+    el("div", { class: "scroll" }, svg));
+}
+
+/* One report: the assessment of each finding, with strengths drawn to scale. */
+function pqcSection(doc) {
+  const pa = doc.pqc_assessment;
+  if (!isObj(pa) || !arr(pa.findings).length) return null;
+  const byId = new Map(arr(doc.canonical.findings).map(f => [f.id, f]));
+  const rows = arr(pa.findings).filter(p => !p.note).map(p => {
+    const f = byId.get(p.finding) || {};
+    const roles = arr(p.roles).map(r => r + (arr(p.roles_evidenced).includes(r) ? " (named in evidence)" : "")).join(" or ");
+    return [el("b", null, p.algorithm), f.outcome || "", roles, params(p) || (p.parameters_note || ""),
+      p.nist_ir_8547.listed ? "deprecated after 2030, disallowed after 2035" : "not named",
+      p.harvest_now_decrypt_later.split(":")[0], arr(p.replace_with).map(s => s.split(" (IR")[0].split(";")[0]).join(" / ")];
+  });
+  /* classical strength today vs after a CRQC: the parameters the evidence names */
+  const ps = [];
+  for (const p of arr(pa.findings)) for (const x of arr(p.parameters)) ps.push({ a: p.algorithm, x });
+  let chart = null;
+  if (ps.length) {
+    const L = 190, W = 420, RH = 24;
+    const s = sv("svg", { viewBox: `0 0 ${L + W + 170} ${ps.length * RH + 28}`, width: L + W + 170, class: "chart", role: "img",
+      "aria-label": "Classical security strength of each curve the evidence names; a quantum computer running Shor's algorithm reduces each to broken." });
+    ps.forEach(({ a, x }, k) => {
+      const y = k * RH + 4, w = W * x.classical_security_bits / 256;
+      s.append(txt(L - 10, y + 14, (ALG_SHORT[a] || a) + " " + x.name, "lbl", "end"));
+      const g = sv("g", { tabindex: 0, class: "hit" });
+      g.append(sv("rect", { x: L, y, width: w, height: RH - 10, rx: 4, style: "fill:var(--ink-2)" }));
+      g.append(txt(L + w + 8, y + 13, (x.approximate ? "~" : "") + x.classical_security_bits + "-bit; Shor breaks it", "lbl val"));
+      hover(g, [a + " " + x.name, (x.approximate ? "about " : "") + x.classical_security_bits + "-bit classical security", x.source,
+        x.evidence_items + " evidence item(s) name this curve", "Shor's algorithm breaks it whatever the size"]);
+      s.append(g);
+    });
+    s.append(sv("line", { x1: L, x2: L + W, y1: ps.length * RH + 8, y2: ps.length * RH + 8, class: "axis" }));
+    [0, 128, 192, 256].forEach(v => s.append(txt(L + W * v / 256, ps.length * RH + 22, String(v), "lbl tick-l", "middle")));
+    chart = el("div", { class: "scroll" }, s);
+  }
+  return el("section", null, el("h3", null, "Post-quantum assessment"),
+    el("p", { class: "note" }, pa.statement),
+    chart ? el("p", { class: "note" }, "Classical security strength of the curves the evidence names (bits; SP 800-57 Table 2, RFC 7748, RFC 8032). " +
+      "Size does not help against a quantum computer: Shor's algorithm breaks all of them.") : null, chart,
+    table(["Algorithm", "Outcome", "Role", "Parameters", "NIST IR 8547", "Harvest now, decrypt later", "Replace with"], rows),
+    el("p", { class: "note" }, "Sources: " + arr(pa.sources).join("; ")));
+}
+
+/* Dependency map drawn as a graph: files in columns by import depth, an edge per import relation. */
+function depGraph(d) {
+  const mods = arr(d.modules), deps = arr(d.dependencies);
+  if (!mods.length || !deps.length) return null;
+  /* longest-path layers: an importer sits left of everything it imports (cycles stop at n rounds) */
+  const n = mods.length, layer = new Array(n).fill(0);
+  for (let round = 0; round < n; round++) {
+    let moved = false;
+    for (const e of deps) if (e.from !== e.to && layer[e.from] + 1 > layer[e.to] && layer[e.from] + 1 < n) { layer[e.to] = layer[e.from] + 1; moved = true; }
+    if (!moved) break;
+  }
+  const cols = [];
+  layer.forEach((l, i) => (cols[l] = cols[l] || []).push(i));
+  const NW = 160, NH = 54, GX = 70, GY = 22, pos = [];
+  cols.forEach((c, l) => c.forEach((i, k) => { pos[i] = { x: 20 + l * (NW + GX), y: 20 + k * (NH + GY) }; }));
+  const W = 100 + cols.length * NW + (cols.length - 1) * GX, H = 40 + Math.max(...cols.map(c => c.length)) * (NH + GY);
+  const reachPairs = new Map();
+  for (const r of arr(d.crypto_reach)) { const k = r.from + ">" + r.imported_from; reachPairs.set(k, (reachPairs.get(k) || new Set())); arr(r.findings).forEach(f => reachPairs.get(k).add(f.algorithm)); }
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: W, class: "chart", role: "img",
+    "aria-label": "Graph of the scanned files and their imports; the tables below list the same edges." });
+  svg.append(sv("defs", null, sv("marker", { id: "arr", viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 9, markerHeight: 9, markerUnits: "userSpaceOnUse", orient: "auto" },
+    sv("path", { d: "M0,0 L8,4 L0,8 z", style: "fill:var(--ink-2)" }))));
+  const maxCalls = Math.max(1, ...deps.map(e => Number(e.call_sites) || 0));
+  for (const e of deps) {
+    if (e.from === e.to || !pos[e.from] || !pos[e.to]) continue;
+    const a = pos[e.from], b = pos[e.to], back = b.x <= a.x;
+    const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2;
+    /* an edge back to the same or an earlier column (a cycle) loops round the right-hand side */
+    const bend = 50 + Math.abs(b.y - a.y) / 4;
+    const dpath = back ? `M${x1},${y1 - 8} C${x1 + bend},${y1 - 8} ${b.x + NW + bend},${y2 + 8} ${b.x + NW},${y2 + 8}`
+      : `M${x1},${y1} C${x1 + GX / 2},${y1} ${x2 - GX / 2},${y2} ${x2},${y2}`;
+    const algs = reachPairs.get(e.from + ">" + e.to);
+    const g = sv("g", { tabindex: 0, class: "hit" });
+    g.append(sv("path", { d: dpath, class: "edge-hit" }));
+    g.append(sv("path", { d: dpath, class: "edge" + (algs ? " crypto" : ""), "marker-end": "url(#arr)",
+      style: "stroke-width:" + (1.5 + 2.5 * Math.log1p(Number(e.call_sites) || 0) / Math.log1p(maxCalls)) }));
+    hover(g, [(mods[e.from] || {}).file + " imports " + (mods[e.to] || {}).file, e.imported_functions + " imported functions, " +
+      e.resolved_exports + " resolved, " + e.call_sites + " call sites", algs ? "leads to crypto code: " + [...algs].join(" ") : "no import here leads to crypto code"]);
+    svg.append(g);
+  }
+  mods.forEach((m, i) => {
+    const p = pos[i]; if (!p) return;
+    const fs = arr(m.findings), supd = uniq(fs.filter(f => f.outcome === "SUPPORTED").map(f => f.algorithm));
+    const g = sv("g", { tabindex: 0, class: "hit" });
+    g.append(sv("rect", { x: p.x, y: p.y, width: NW, height: NH, rx: 6, class: "node" + (supd.length ? " sup" : "") }));
+    g.append(txt(p.x + 10, p.y + 22, m.file.length > 22 ? m.file.slice(0, 21) + "…" : m.file, "lbl node-t"));
+    g.append(txt(p.x + 10, p.y + 40, supd.length ? supd.length + " SUPPORTED alg." : fs.length ? fs.length + " unresolved" : "no findings", "lbl small"));
+    hover(g, [m.file, fs.length + " finding(s)", supd.length ? "SUPPORTED: " + supd.join(" ") : "no SUPPORTED finding",
+      uniq(fs.filter(f => f.outcome !== "SUPPORTED").map(f => f.algorithm)).join(" ")].filter(Boolean));
+    svg.append(g);
+  });
+  return el("section", null, el("h3", null, "Import graph"),
+    el("p", { class: "note" }, "Arrows point from the importing file to the imported one; thicker means more call sites. " +
+      "An amber arrow means some imported function leads to crypto code. Hover for counts."),
+    el("div", { class: "scroll" }, svg),
+    el("div", { class: "legend" }, el("span", null, el("i", { style: "background:var(--supported)" }), "imports that lead to crypto code / file with SUPPORTED findings"),
+      el("span", null, el("i", { style: "background:var(--ink-2)" }), "other imports")));
 }
 /* Data embedded by tools/make_html_report.py: shown without picking files. */
 (function () {

@@ -5,7 +5,7 @@
  * the evidence names (curves) with their classical security strength, the NIST IR 8547
  * transition (deprecated after 2030, disallowed after 2035) where IR 8547 lists the
  * algorithm, whether "harvest now, decrypt later" applies, and the NIST replacement.
- * Every statement is taken from a cited standard (docs/sources.md S15-S17, RFC 5480/7748);
+ * Every statement is taken from a cited standard (docs/sources.md S15, S17, S20 and section 13; RFC 5480);
  * nothing is scored. It is a pure function of the canonical part: report_check recomputes
  * it and refuses a saved report whose copy differs.
  */

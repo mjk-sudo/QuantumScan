@@ -45,6 +45,13 @@ quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.dll
 | `--heatmap` | prints the **coverage heatmap** of each file in the terminal |
 | `--impl masm\|c` | the MASM routines (default) or their C twins: same results |
 
+Every report also carries a **post-quantum assessment** of each finding, printed in the
+terminal too: what breaks it (Shor), the curve and its classical strength where the evidence
+names one, the NIST IR 8547 dates (deprecated after 2030, disallowed after 2035), whether
+"harvest now, decrypt later" applies, and the NIST replacement (ML-KEM-768, ML-DSA, SLH-DSA).
+Each statement cites its standard; nothing is a score. Runtime behaviour is not tested by design:
+QuantumScan never runs a scanned file.
+
 Compare two builds of a program (**change impact**):
 
 ```
@@ -55,7 +62,13 @@ quantumscan.exe --compare old\report.json new\report.json --out impact.json
 
 ```
 powershell -ExecutionPolicy Bypass -File scripts\report.ps1 C:\Windows\System32\certutil.exe C:\Windows\System32\crypt32.dll
+powershell -ExecutionPolicy Bypass -File scripts\report.ps1 "C:\Program Files\SomeApp" -Recurse
 ```
+
+A folder stands for its `.exe`, `.dll` and `.sys` files. The HTML page has an **overview**
+(which file holds which algorithm, files per algorithm, the NIST timeline), a post-quantum
+assessment per file, and the dependency map drawn as an **import graph**. Hover any mark for
+its numbers; each chart has a table with the same data.
 
 It writes `report.html`, `console.txt`, `json\`, `cbom\` and `dependency-map.json` to
 `E:\QuantumScan-reports\<date-time>\` (or `-Out DIR`). Reports can also be opened in
@@ -78,7 +91,7 @@ command-line and schema tests in each, and runs every fuzzer for 30 seconds.
 ## Documents
 
 - `docs/VIVA_NOTES.md`: the assembly routines explained, and likely questions
-- `docs/SPEC.md`: the specification and decision log (D1 to D29)
+- `docs/SPEC.md`: the specification and decision log (D1 to D30)
 - `docs/M1_REPORT.md`: milestone 1 report; `docs/m2_log.md`, `docs/m3_log.md`: later work, with measured results
 
 ## Limits
