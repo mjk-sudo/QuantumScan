@@ -17,7 +17,7 @@ $qs = Join-Path $bin 'quantumscan.exe'
 if (-not (Test-Path $qs)) { Write-Host "Build first: scripts\build.cmd msvc-debug"; exit 1 }
 if (-not $Out) { $Out = Join-Path 'E:\QuantumScan-reports' (Get-Date -Format 'yyyyMMdd-HHmmss') }
 New-Item -ItemType Directory -Force "$Out\json", "$Out\cbom" | Out-Null
-$paths = $Files | ForEach-Object { (Resolve-Path -LiteralPath $_).Path }
+$paths = @($Files | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
 & $qs --db (Join-Path $bin 'm1.qsdb') --call-graph --heatmap --json-dir "$Out\json" --cbom-dir "$Out\cbom" `
     --dep-map "$Out\dependency-map.json" @paths | Tee-Object -FilePath "$Out\console.txt"
 $code = $LASTEXITCODE
