@@ -81,7 +81,36 @@ for f in sorted(glob.glob(sys.argv[1]+'/*.json')):
     python -I (Join-Path $root 'tools\check_refs.py') "$out\reach" $kx $sign
 }
 
-Step '8. Hostile input never crashes the controller: a file that is not a PE'
+Step '8. Call graph and exposure path: which exported function reaches the RSA code? (crypt32.dll)'
+New-Item -ItemType Directory -Force "$out\cg" | Out-Null
+& $qs --db $db --call-graph --json-dir "$out\cg" C:\Windows\System32\crypt32.dll | Select-String 'call graph|result'
+python -I -c "import json,glob,sys
+r=json.load(open(glob.glob(sys.argv[1]+'/*.json')[0])); x=r['call_graph']['exposure_paths'][0]
+print('finding', x['algorithm'], ':', x['sinks_total'], 'code uses,', x['reachable_sinks'], 'reachable from', x['reached_from_total'], 'exported functions')
+p=[s for s in x['sinks'] if s['path']][0]['path']; print('  shortest path:', ' -> '.join((st['name'] or hex(st['rva'])) for st in p))" "$out\cg"
+
+Step '9. Cross-module map: certutil.exe -> crypt32 / ncrypt / bcrypt (imports that lead to crypto)'
+$dm = Join-Path $out 'deps.json'
+& $qs --db $db --dep-map $dm C:\Windows\System32\certutil.exe C:\Windows\System32\crypt32.dll C:\Windows\System32\ncrypt.dll C:\Windows\System32\bcrypt.dll | Select-String 'dependency map'
+python -I -c "import json,sys
+d=json.load(open(sys.argv[1])); n=[m['file'] for m in d['modules']]
+for x in d['dependencies']: print(' ', n[x['from']], '->', n[x['to']], ':', x['imported_functions'], 'imports,', x['resolved_exports'], 'resolved,', x['resolved_through_forwarders'], 'via forwarders')
+print('  imports that reach crypto code:', len(d['crypto_reach']), ' e.g.', [(c['import'], [f['algorithm'] for f in c['findings']]) for c in d['crypto_reach'][:2]])" $dm
+
+Step '10. Evidence coverage heatmap (in every report): open it in the viewer'
+python -I (Join-Path $root 'tools\check_heatmap.py') "$out\cg"
+Write-Host "Viewer: start $root\tools\viewer\report-viewer.html  then pick $out\cg\*.json (section 'Coverage heatmap')"
+
+if (Test-Path $samples) {
+    Step '11. Change impact: what changed between two builds? (mbedTLS RSA program vs ECC program)'
+    New-Item -ItemType Directory -Force "$out\v1", "$out\v2" | Out-Null
+    & $qs --db $db --call-graph --json-dir "$out\v1" "$samples\mbedtls-3.6.8-mbedtls_rsa-O2.exe" | Out-Null
+    & $qs --db $db --call-graph --json-dir "$out\v2" "$samples\mbedtls-3.6.8-mbedtls_ecc-O2.exe" | Out-Null
+    & $qs --compare (Get-ChildItem "$out\v1\*.json")[0].FullName (Get-ChildItem "$out\v2\*.json")[0].FullName --out "$out\impact.json"
+    Write-Host "exit code: $LASTEXITCODE (1 = a finding was added, removed or changed)" -ForegroundColor Yellow
+}
+
+Step '12. Hostile input never crashes the controller: a file that is not a PE'
 $junk = Join-Path $out 'not_a_pe.bin'
 [IO.File]::WriteAllBytes($junk, [byte[]](1..64))
 Scan @($junk)

@@ -240,9 +240,27 @@ thing that can differ between them is the walking logic, which is what the tests
 powershell -ExecutionPolicy Bypass -File E:\QuantumScan\scripts\demo.ps1 -Pause
 ```
 
-Eight steps, each run live: bcrypt.dll (exit 1), kernel32.dll (exit 0, signature-only),
+Twelve steps, each run live: bcrypt.dll (exit 1), kernel32.dll (exit 0, signature-only),
 mbedTLS / libsodium / a no-crypto control, MASM vs C identical, report + CBOM validated, the
 DER walker on bcrypt's certificate, the x86 decoder + reachability on the two libsodium programs
 (both link the X25519 ladder: 10 `imul ..., 121666` instructions; only the sign program has the
 Ed25519 dom2 prefix and code referencing the Ed25519 constants), and a non-PE file (exit 3, UNSUPPORTED / NOT_PE).
-It needs the Debug build; steps 3 and 7 are skipped if the corpus samples are not on E:.
+Steps 8 to 11 show the analyses built on the decoder: crypt32's call graph (4,151 functions)
+and the shortest path from an exported function to its RSA code; the certutil -> crypt32 /
+ncrypt / bcrypt dependency map (23 imports resolved through ncrypt's forwarders to bcrypt); the
+coverage heatmap re-checked from the raw file; and `--compare` between the mbedTLS RSA and ECC
+programs (X25519 ADDED, exit 1).
+It needs the Debug build; steps 3, 7 and 11 are skipped if the corpus samples are not on E:.
+
+## 9. The analyses on top of the decoder (SPEC D24 to D28)
+
+| Feature | Option | How it is checked |
+|---|---|---|
+| Interprocedural call graph | `--call-graph` | against the linker MAP files: 14,186 / 14,186 functions found are real, 40,847 / 40,847 calls credited to the right caller |
+| Exposure paths | `--call-graph` | each path re-derived edge by edge (`tools/check_callgraph.py`); `reached_from` re-derived by reverse search |
+| Cross-module dependency map | `--dep-map FILE` | recomputed independently (`tools/check_depmap.py`): certutil + 10 crypto DLLs, 0 differences |
+| Evidence coverage heatmap | every report | recomputed from the raw file (`tools/check_heatmap.py`): 248 / 248 files match |
+| Change impact | `--compare OLD NEW` | unit tests for each kind of change; two real crypt32 builds from WinSxS |
+
+Likely question: *is the call graph complete?* No. Calls through registers or function pointers
+are counted but not followed, so "no path" never means "unreachable". Data flow is not done.

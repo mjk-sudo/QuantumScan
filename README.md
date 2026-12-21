@@ -1,0 +1,79 @@
+# QuantumScan
+
+A static scanner that finds **quantum-vulnerable public-key cryptography** (RSA, DH, DSA,
+ECDH, ECDSA, X25519, Ed25519) in Windows x64 programs and DLLs. It never runs the files it
+scans: each file is read by a sandboxed worker process and every report is checked again by
+the main program.
+
+The project is for the COAL (Computer Organization and Assembly Language) course. Its core
+routines are written in **MASM x64** (1,118 lines in 5 files), each with a C twin that the
+tests compare it against:
+
+| Routine | File | What it does |
+|---|---|---|
+| Byte scanner | `src/scan/scan_seg.asm` | finds signature patterns; a 256-bit first-byte filter (`bt`) |
+| Histogram | `src/core/histogram.asm` | byte counts for entropy (packing detection) |
+| Text runs | `src/core/textrun.asm` | ASCII / UTF-16 string runs |
+| DER header | `src/core/der_header.asm` | one tag-length-value header of a certificate |
+| x86-64 decoder | `src/decode/x86_decode.asm` | instruction length, branches, RIP-relative operands, immediates |
+
+## Build
+
+Needs Visual Studio 2022 (C and MASM) and CMake. Run this from a normal command prompt; the
+script sets up the Visual Studio environment itself:
+
+```
+scripts\build.cmd msvc-debug
+```
+
+Use the **Debug** build for scanning: the signature DB is signed with a development key that
+only Debug builds trust. Release builds refuse it on purpose.
+
+## Use
+
+```
+cd build\msvc-debug
+quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.dll
+```
+
+| Option | Adds |
+|---|---|
+| `--json-dir DIR` / `--jsonl` | a JSON report per file (always with a coverage **heatmap**) |
+| `--cbom-dir DIR` | a CycloneDX 1.6 CBOM per file |
+| `--call-graph` | the interprocedural call graph and **exposure paths** (entry point to crypto code) |
+| `--dep-map FILE` | the **cross-module** map: which imports lead to crypto in the other scanned DLLs |
+| `--impl masm\|c` | the MASM routines (default) or their C twins: same results |
+
+Compare two builds of a program (**change impact**):
+
+```
+quantumscan.exe --compare old\report.json new\report.json --out impact.json
+```
+
+Open reports in a browser, offline: `tools\viewer\report-viewer.html`.
+
+Exit codes: 0 complete, no SUPPORTED finding (this is **not** "no crypto"); 1 SUPPORTED
+finding; 2 partial; 3 failed or not a PE; 64 usage; 65 signature DB refused. `--compare`:
+0 nothing changed, 1 something changed, 3 invalid report.
+
+## Demo and tests
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\demo.ps1 -Pause
+scripts\ci.cmd
+```
+
+The demo runs 12 steps on real files. `ci.cmd` builds Debug, Release and ASan, runs all unit,
+command-line and schema tests in each, and runs every fuzzer for 30 seconds.
+
+## Documents
+
+- `docs/VIVA_NOTES.md`: the assembly routines explained, and likely questions
+- `docs/SPEC.md`: the specification and decision log (D1 to D28)
+- `docs/M1_REPORT.md`: milestone 1 report; `docs/m2_log.md`, `docs/m3_log.md`: later work, with measured results
+
+## Limits
+
+Static analysis only. Calls through function pointers are counted, not followed. There is no
+data-flow analysis yet. A finding means the evidence is present in the file, not that the
+program uses that algorithm at run time.
