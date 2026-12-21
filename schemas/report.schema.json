@@ -10,6 +10,7 @@
     "canonical": { "$ref": "#/$defs/canonical" },
     "call_graph": { "$ref": "#/$defs/call_graph" },
     "heatmap": { "$ref": "#/$defs/heatmap" },
+    "pqc_assessment": { "$ref": "#/$defs/pqc_assessment" },
     "run_metadata": { "$ref": "#/$defs/run_metadata" }
   },
   "$defs": {
@@ -295,6 +296,154 @@
         "runtime": { "enum": ["NOT_TESTED", "NOT_OBSERVED", "OBSERVED"] },
         "rule": { "$ref": "#/$defs/rule" },
         "evidence": { "type": "array", "items": { "$ref": "#/$defs/u64" }, "minItems": 1 }
+      }
+    },
+    "pqc_assessment": {
+      "description": "Post-quantum assessment of each finding from cited standards (SPEC D30); a pure function of canonical, recomputed by the checker",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "statement",
+        "sources",
+        "findings"
+      ],
+      "properties": {
+        "statement": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "finding",
+              "algorithm"
+            ],
+            "properties": {
+              "finding": {
+                "$ref": "#/$defs/u64"
+              },
+              "algorithm": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              },
+              "hard_problem": {
+                "type": "string"
+              },
+              "quantum_attack": {
+                "type": "string"
+              },
+              "roles": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "digital signature",
+                    "key establishment"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "roles_evidenced": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "digital signature",
+                    "key establishment"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "parameters": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "classical_security_bits",
+                    "approximate",
+                    "evidence_items",
+                    "source"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "classical_security_bits": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "approximate": {
+                      "type": "boolean"
+                    },
+                    "evidence_items": {
+                      "$ref": "#/$defs/u32"
+                    },
+                    "source": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "parameters_note": {
+                "type": "string"
+              },
+              "nist_ir_8547": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "listed",
+                  "where",
+                  "deprecated_after",
+                  "disallowed_after"
+                ],
+                "properties": {
+                  "listed": {
+                    "type": "boolean"
+                  },
+                  "where": {
+                    "type": "string"
+                  },
+                  "deprecated_after": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "disallowed_after": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                }
+              },
+              "harvest_now_decrypt_later": {
+                "type": "string"
+              },
+              "replace_with": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "federal_deadline": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "run_metadata": {

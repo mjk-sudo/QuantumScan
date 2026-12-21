@@ -1,6 +1,7 @@
 /* See cbom.h. Every value copied from the report is type-checked here; strings are re-emitted
  * exactly as the report spelled them (the report writer escapes to ASCII, and jsonv has checked
  * the escapes), so nothing from the scanned file is reinterpreted. */
+#include "qs/pqc.h"
 #include "qs/cbom.h"
 #include "qs/jsonv.h"
 #include "qs/report.h"
@@ -20,7 +21,7 @@ static const struct alg_map {
     {"ECDSA", "signature", "NIST IR 8547 (Oct 2026) Table 2 (ECDSA)"},
     {"EC_UNSPECIFIED", "unknown", "NIST IR 8547 (Oct 2026) Table 2 (ECDSA) and Table 4 (Elliptic Curve DH and MQV)"},
     {"X25519", "key-agree", NULL}, /* not named in IR 8547 */
-    {"ED25519", "signature", NULL}, /* IR 8547 names EdDSA, not Ed25519: not asserted */
+    {"ED25519", "signature", "NIST IR 8547 (Oct 2026) Table 2 (EdDSA; Sec. 2.1.1: FIPS 186 adopts RFC 8032 EdDSA, of which Ed25519 is the edwards25519 instance)"},
     {"DSA", "signature", NULL},     /* not named in IR 8547 */
     {"CURVE25519_UNSPECIFIED", "unknown", NULL}, /* X25519 or Ed25519 not evidenced; IR 8547 names neither */
 };
@@ -182,6 +183,14 @@ static void component(ctx *c, uint32_t f, uint32_t ev_arr, const char *file_name
      * IMPLEMENTATION finding is code inside it */
     if (strcmp(ac, "IMPLEMENTATION") == 0) qs_json_kstr(c->j, "implementationPlatform", "x86_64");
     if (m && m->ir8547) qs_json_ku64(c->j, "nistQuantumSecurityLevel", 0);
+    { /* SPEC D30: curves the evidence names (pqc.h); the weakest one when there are several */
+        const qs_pqc_param *pp[QS_PQC_MAX_PARAMS];
+        uint32_t np = qs_pqc_params(d, qs_jv_get(d, 0, "canonical"), f, pp, QS_PQC_MAX_PARAMS), lo = UINT32_MAX;
+        if (np == 1) qs_json_kstr(c->j, "curve", pp[0]->curve);
+        for (uint32_t k = 0; k < np; k++)
+            if (pp[k]->bits < lo) lo = pp[k]->bits;
+        if (np) qs_json_ku64(c->j, "classicalSecurityLevel", lo);
+    }
     qs_json_obj_end(c->j);
     qs_json_obj_end(c->j);
 

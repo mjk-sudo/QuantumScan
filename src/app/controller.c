@@ -39,6 +39,7 @@
 #include "qs/depmap.h"
 #include "qs/impact.h"
 #include "qs/heatmap.h"
+#include "qs/pqc.h"
 #include "qs/input.h"
 #include "qs/json.h"
 #include "qs/model.h"
@@ -405,7 +406,8 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
     qs_jv_str_copy(d, qs_jv_get(d, f, "runtime"), rt, sizeof rt);
     uint32_t evs = qs_jv_get(d, f, "evidence");
     uint32_t nev = evs ? d->v[evs].count : 0;
-    fprintf(g_human, "    %-10s %-15s %-15s %-8s evidence=%-3u reach=%s runtime=%s\n", oc, ac, alg, st, nev, re, rt);
+    (void)rt; /* always NOT_TESTED: the file is never run (stated once, below the results) */
+    fprintf(g_human, "    %-10s %-15s %-15s %-8s evidence=%-3u reach=%s\n", oc, ac, alg, st, nev, re);
     uint32_t shown = 0;
     for (uint32_t e = evs ? d->v[evs].first : 0; e && shown < 3; e = d->v[e].next, shown++) {
         if (d->v[e].type != QS_JV_INT) continue;
@@ -543,6 +545,8 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
             qs_json_key(&j, "heatmap");
             qs_json_raw(&j, (const char *)b + 8 + hn->off, hn->len);
         }
+        qs_json_key(&j, "pqc_assessment"); /* derived from canonical only (pqc.h, SPEC D30) */
+        qs_pqc_write(&j, &v.doc, v.canonical);
         qs_json_key(&j, "run_metadata");
         qs_report_write_run_metadata(&j, &run);
         qs_json_obj_end(&j);
@@ -563,6 +567,7 @@ static int process_file(const opts *o, const wchar_t *worker, const wchar_t *pat
     }
     free(w.out.buf);
     if (json == NULL) return 3;
+    qs_pqc_print(g_human, json, json_len);
     if (o->heatmap) qs_heatmap_print(g_human, json, json_len);
     if (o->jsonl) {
         fwrite(json, 1, json_len, stdout);
@@ -857,7 +862,9 @@ int wmain(int argc, wchar_t **argv) {
     fprintf(g_human, "exit %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
                      "data-flow analysis, "
                      "DER key walk, .NET IL, runtime observation, non-ASCII strings, signature validity\n"
-                     "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n",
+                     "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n"
+                     "runtime: not tested by design: QuantumScan never runs a scanned file (it may be hostile); "
+                     "every finding is static evidence\n",
             worst, meaning[worst]);
     qs_sigdb_free(&db);
     free(dbb);

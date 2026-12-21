@@ -85,7 +85,8 @@ add_library(qs_core STATIC
   src/core/callgraph.c      # interprocedural call graph (SPEC D24)
   src/core/depmap.c         # cross-module dependency map (SPEC D26)
   src/core/heatmap.c        # evidence coverage heatmap (SPEC D27)
-  src/core/impact.c         # change impact analysis (SPEC D28)
+  src/core/impact.c
+  src/core/pqc.c         # change impact analysis (SPEC D28)
   src/decode/x86_decode.asm) # MASM x64: x86-64 instruction length decoder (M3)
 target_include_directories(qs_core PUBLIC include PRIVATE src)
 target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
@@ -174,6 +175,7 @@ add_test(NAME test_report_schema
 set_tests_properties(test_report_schema PROPERTIES FIXTURES_REQUIRED qs_reports)
 # CycloneDX 1.6 CBOM builder; its output is validated against the official 1.6.2 schema.
 qs_add_unit_test(test_cbom tests/unit/test_cbom.c)
+qs_add_unit_test(test_pqc tests/unit/test_pqc.c)
 target_compile_definitions(test_cbom PRIVATE "QS_TEST_OUT_DIR=\"${CMAKE_BINARY_DIR}/test_out_cbom\"")
 set_tests_properties(test_cbom PROPERTIES FIXTURES_SETUP qs_cboms)
 add_test(NAME test_cbom_schema

@@ -1,0 +1,47 @@
+"""Independent check of pqc_assessment (SPEC D30): recompute roles, curve parameters,
+IR 8547 listing and dates from each report's canonical part with its own tables, and compare.
+Usage: python -I tools/check_pqc.py REPORT_DIR..."""
+import json, sys, glob, os
+P = {'P-256': 128, 'P-384': 192, 'P-521': 256, 'Curve25519': 128, 'edwards25519': 128}
+RULE_PARAM = {**{r: 'P-256' for r in (105, 108, 212, 312)}, **{r: 'P-384' for r in (106, 109, 213, 313)},
+              **{r: 'P-521' for r in (107, 110, 214, 314)}, **{r: 'Curve25519' for r in (240, 400, 401, 402, 403, 404, 405, 410, 411)},
+              241: 'edwards25519', 420: 'edwards25519'}
+SIG = {111, 202, 203, 302, 303, 105, 106, 107, 220, 221, 222, 320, 321, 322, 241, 420}
+KE = {201, 301, 108, 109, 110, 211, 311, 230, 330, 240, 410, 411}
+ALG = {'RSA': ('SK', 1), 'FFDH': ('K', 1), 'DSA': ('S', 0), 'ECDSA': ('S', 1), 'ECDH': ('K', 1),
+       'EC_UNSPECIFIED': ('SK', 1), 'X25519': ('K', 0), 'ED25519': ('S', 1), 'CURVE25519_UNSPECIFIED': ('SK', 0)}
+ORDER = ['P-256', 'P-384', 'P-521', 'Curve25519', 'edwards25519']
+def roles(s): return [x for c, x in (('S', 'digital signature'), ('K', 'key establishment')) if c in s]
+bad = n = 0
+for d in sys.argv[1:]:
+    for f in sorted(glob.glob(os.path.join(d, '*.json'))):
+        r = json.load(open(f, encoding='utf-8'))
+        if 'canonical' not in r: continue
+        c = r['canonical']; ev = {e['id']: e for e in c['evidence']}; pa = r.get('pqc_assessment')
+        if pa is None: print('NO ASSESSMENT', f); bad += 1; continue
+        got = {x['finding']: x for x in pa['findings']}
+        for fd in c['findings']:
+            n += 1; a = got.get(fd['id']); al = ALG.get(fd['algorithm'])
+            if al is None:
+                if 'note' not in a: print('unknown alg without note', f, fd['id']); bad += 1
+                continue
+            rules = [ev[i]['rule']['id'] for i in fd['evidence'] if i in ev]
+            evr = ('S' if any(x in SIG for x in rules) else '') + ('K' if any(x in KE for x in rules) else '')
+            evr = ''.join(ch for ch in evr if ch in al[0])
+            cnt = {}
+            for x in rules:
+                if x in RULE_PARAM: cnt[RULE_PARAM[x]] = cnt.get(RULE_PARAM[x], 0) + 1
+            want_p = [(k, P[k], cnt[k]) for k in ORDER if k in cnt]
+            have_p = [(p['name'], p['classical_security_bits'], p['evidence_items']) for p in a['parameters']]
+            nist = a['nist_ir_8547']
+            want_years = (2030, 2035) if al[1] else (None, None)
+            errs = []
+            if a['roles'] != roles(al[0]): errs.append('roles')
+            if a['roles_evidenced'] != roles(evr): errs.append('roles_evidenced')
+            if have_p != want_p: errs.append(f'params {have_p} != {want_p}')
+            if nist['listed'] != bool(al[1]) or (nist['deprecated_after'], nist['disallowed_after']) != want_years: errs.append('nist')
+            if ('K' in al[0]) != any(s.startswith('ML-KEM') for s in a['replace_with']): errs.append('ML-KEM')
+            if ('S' in al[0]) != any(s.startswith('ML-DSA') for s in a['replace_with']): errs.append('ML-DSA')
+            if errs: bad += 1; print('MISMATCH', os.path.basename(f), fd['id'], fd['algorithm'], errs)
+print(f'{n} findings checked, {bad} mismatches')
+sys.exit(1 if bad else 0)
