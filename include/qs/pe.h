@@ -1,7 +1,7 @@
 #ifndef QS_PE_H
 #define QS_PE_H
 
-/* PE32+ header, section-table and RVA-mapping parser (SPEC §5, M1_PLAN T3).
+/* PE32+ (x64) and PE32 (x86, SPEC D32) header, section-table and RVA-mapping parser (SPEC §5).
  *
  * Every layout constant used here is listed in docs/sources.md §1 and §5.
  * Windows-loader quirks that are NOT in sources.md (rounding of PointerToRawData,
@@ -11,9 +11,10 @@
  * Outcome taxonomy:
  *   VALID        headers and section table are consistent; mapping is defined.
  *   VALID_EMPTY  VALID, but no section has file-backed bytes (header-only image).
- *   MALFORMED    it is a PE32+/AMD64 image, but its structure cannot be trusted.
+ *   MALFORMED    it is an x64 or x86 image, but its structure cannot be trusted.
  *   UNSUPPORTED  not a PE at all, or a PE this milestone does not analyze
- *                (other machine, PE32, ROM, hybrid ARM64EC/ARM64X metadata).
+ *                (other machine, header format that does not match the machine, ROM,
+ *                hybrid ARM64EC/ARM64X/CHPE metadata).
  * Malformed and unsupported files are results, never errors (SPEC §2.5).
  */
 
@@ -28,6 +29,7 @@
 
 /* PE constants (docs/sources.md §1). */
 #define QS_PE_MACHINE_AMD64 0x8664u
+#define QS_PE_MACHINE_I386 0x14Cu
 #define QS_PE_MAGIC_PE32 0x10Bu
 #define QS_PE_MAGIC_PE32PLUS 0x20Bu
 #define QS_PE_MAGIC_ROM 0x107u
@@ -129,6 +131,9 @@ typedef struct qs_pe {
 
     qs_pe_section sections[QS_PE_MAX_SECTIONS];
 } qs_pe;
+
+/* 1 for a 32-bit x86 image: 4-byte thunks and pointers, no .pdata, 32-bit code */
+static __inline int qs_pe_is32(const qs_pe *pe) { return pe->machine == QS_PE_MACHINE_I386; }
 
 #ifdef __cplusplus
 extern "C" {

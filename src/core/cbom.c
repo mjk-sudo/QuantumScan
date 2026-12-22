@@ -4,6 +4,7 @@
 #include "qs/pqc.h"
 #include "qs/cbom.h"
 #include "qs/jsonv.h"
+#include "qs/pe.h"
 #include "qs/report.h"
 
 #include <stdio.h>
@@ -179,9 +180,12 @@ static void component(ctx *c, uint32_t f, uint32_t ev_arr, const char *file_name
     qs_json_key(c->j, "algorithmProperties");
     qs_json_obj_begin(c->j);
     qs_json_kstr(c->j, "primitive", m ? m->primitive : "unknown");
-    /* the file is a PE32+ x64 image (the only kind the scanner analyses); only an
-     * IMPLEMENTATION finding is code inside it */
-    if (strcmp(ac, "IMPLEMENTATION") == 0) qs_json_kstr(c->j, "implementationPlatform", "x86_64");
+    /* only an IMPLEMENTATION finding is code inside it */
+    if (strcmp(ac, "IMPLEMENTATION") == 0) {
+        uint32_t mc = qs_jv_get(d, qs_jv_get(d, qs_jv_get(d, 0, "canonical"), "pe"), "machine");
+        int is32 = is_type(d, mc, QS_JV_INT) && d->v[mc].u == QS_PE_MACHINE_I386;
+        qs_json_kstr(c->j, "implementationPlatform", is32 ? "x86_32" : "x86_64");
+    }
     if (m && m->ir8547) qs_json_ku64(c->j, "nistQuantumSecurityLevel", 0);
     { /* SPEC D30: curves the evidence names (pqc.h); the weakest one when there are several */
         const qs_pqc_param *pp[QS_PQC_MAX_PARAMS];

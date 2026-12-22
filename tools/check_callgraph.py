@@ -28,20 +28,21 @@ import re
 import struct
 import sys
 
-MAP_LINE = re.compile(r"^\s*[0-9a-fA-F]{4}:[0-9a-fA-F]{8}\s+(\S+)\s+([0-9a-fA-F]{16})\s+(.*)$")
+MAP_LINE = re.compile(r"^\s*[0-9a-fA-F]{4}:[0-9a-fA-F]{8}\s+(\S+)\s+([0-9a-fA-F]{16}|[0-9a-fA-F]{8})\s+(.*)$")
 
 
 def pe_sections(b):
     pe = struct.unpack_from("<I", b, 0x3C)[0]
     nsec = struct.unpack_from("<H", b, pe + 6)[0]
     opt = struct.unpack_from("<H", b, pe + 20)[0]
-    base = struct.unpack_from("<Q", b, pe + 24 + 24)[0]
+    pe32 = struct.unpack_from("<H", b, pe + 24)[0] == 0x10B
+    base = struct.unpack_from("<I" if pe32 else "<Q", b, pe + 24 + (28 if pe32 else 24))[0]
     secs = []
     for i in range(nsec):
         o = pe + 24 + opt + 40 * i
         vsz, va, rsz, raw = struct.unpack_from("<IIII", b, o + 8)
         secs.append((va, min(vsz, rsz) if vsz else rsz, raw))
-    return base, secs
+    return base, secs, pe32
 
 
 def rva_bytes(b, secs, rva, n):
@@ -63,6 +64,8 @@ def read_map(path, base):
         rva = va - base
         if name.startswith("__imp_"):
             imps[rva] = name[6:]
+            if len(m.group(2)) == 8 and not name[6:].startswith("?"):  # x86 C name decoration
+                imps[rva] = re.sub(r"^_|@\d+$", "", name[6:])
         elif rest and rest[0] == "f":
             funcs.add(rva)
     return sorted(funcs), imps
@@ -101,7 +104,7 @@ def main():
             continue
         sample = by_hash[sha]
         b = open(sample, "rb").read()
-        base, secs = pe_sections(b)
+        base, secs, pe32 = pe_sections(b)
         funcs = {f["rva"]: f for f in cg["functions"]}
         imports = cg["imports"]
         e_bad = 0
@@ -114,6 +117,8 @@ def main():
                 continue
             disp, ilen = d
             tgt = (e["first_site"] + ilen + disp) & 0xFFFFFFFF
+            if pe32 and "import" in e:  # [abs32], not RIP-relative
+                tgt = (disp - base) & 0xFFFFFFFF
             want = imports[e["import"]]["slot_rva"] if "import" in e else e["callee"]
             if tgt != want or e["caller"] not in funcs or ("callee" in e and e["callee"] not in funcs):
                 e_bad += 1

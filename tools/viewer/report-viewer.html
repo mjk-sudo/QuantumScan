@@ -465,7 +465,7 @@ function heatmap(h) {
     el("div", { class: "heat" },
       el("span", { class: "row-label" }, "What the bytes are"), kinds,
       el("span", { class: "row-label" }, "Decoded code"), h.code_decoded ? decoded
-        : el("span", { class: "note" }, "Code was not decoded for this file (not an x64 PE image, or the scan stopped early)."),
+        : el("span", { class: "note" }, "Code was not decoded for this file (not an x64 or x86 PE image, or the scan stopped early)."),
       el("span", { class: "row-label" }, "Evidence"), evidence,
       el("span", { class: "row-label" }, "Not fully analyzed"), unanalyzed,
       el("p", { class: "note" }, `${decodedTotal.toLocaleString()} bytes decoded as instructions; ${evTotal} evidence item(s) placed, ` +

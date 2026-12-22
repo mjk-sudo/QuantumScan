@@ -9,6 +9,8 @@ For every CODE_REFERENCE evidence item in a report, from the raw bytes of the sc
     4-byte field inside it, read as a signed 32-bit value, must satisfy
     rva + length + disp32 == target (the RVA in the evidence text);
   - subtype 2 (DIR64 pointer): the 8 bytes at the evidence's file offset, minus ImageBase, == target.
+  32-bit images (SPEC D32): subtype 1 is an absolute operand (some 4-byte field of the instruction,
+    minus ImageBase, == target) and subtype 2 a 4-byte HIGHLOW pointer.
   - the REFERENCES relation from it must point at evidence whose [rva, rva+length) holds target.
   - CODE_IMMEDIATE (SPEC D23): the instruction is `length` bytes at the evidence's file offset;
     the immediate its text names ("immediate V (S-byte operand at instruction +O)") must lie
@@ -29,8 +31,15 @@ import subprocess
 import sys
 
 
+def is_pe32(data):
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    return struct.unpack_from("<H", data, pe + 24)[0] == 0x10B
+
+
 def image_base(data):
     pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if is_pe32(data):
+        return struct.unpack_from("<I", data, pe + 24 + 28)[0]
     return struct.unpack_from("<Q", data, pe + 24 + 24)[0]
 
 
@@ -65,7 +74,7 @@ def main():
         if h not in by_hash:
             continue
         name, data = by_hash[h]
-        base = image_base(data)
+        base, pe32 = image_base(data), is_pe32(data)
         ev = {e["id"]: e for e in c.get("evidence", [])}
         rel_to = {}
         for r in c.get("relations", []):
@@ -105,11 +114,12 @@ def main():
             if e["subtype"] == 1:
                 insn = data[off:off + n]
                 ok = len(insn) == n and any(
+                    struct.unpack_from("<I", insn, k)[0] - base == tgt if pe32 else
                     rva + n + struct.unpack_from("<i", insn, k)[0] == tgt for k in range(1, n - 3))
                 if not ok:
                     fail(f"evidence {e['id']}: no disp32 in {insn.hex()} at RVA {rva:#x} gives {tgt:#x}")
             elif e["subtype"] == 2:
-                if n != 8 or struct.unpack_from("<Q", data, off)[0] - base != tgt:
+                if n != (4 if pe32 else 8) or int.from_bytes(data[off:off + n], "little") - base != tgt:
                     fail(f"evidence {e['id']}: pointer at {off:#x} is not ImageBase+{tgt:#x}")
             else:
                 fail(f"evidence {e['id']}: subtype {e['subtype']}")

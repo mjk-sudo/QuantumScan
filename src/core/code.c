@@ -18,6 +18,7 @@
 #define DIR_BASERELOC 5u
 #define DIR_TLS 9u
 #define REL_ABSOLUTE 0u
+#define REL_HIGHLOW 3u /* IMAGE_REL_BASED_HIGHLOW: a 32-bit address (sources.md S4) */
 #define REL_DIR64 10u
 #define MAX_TLS_CALLBACKS 64u
 
@@ -31,7 +32,12 @@ typedef struct exec_sec {
     uint64_t file_lo;
     uint8_t *seen;       /* bit per byte: an instruction was decoded starting here */
     uint8_t *covered;    /* bit per byte: part of a decoded instruction */
+    uint8_t *ends;       /* 32-bit images: bit per byte: an instruction that never falls through ends here */
+    uint8_t *label;      /* images without relocations: bit per byte: a switch table names this address */
 } exec_sec;
+
+typedef struct rel32 { uint32_t slot, target; uint8_t in_table, tab_start; } rel32;
+typedef struct tab32 { uint32_t rva; } tab32;
 
 typedef struct ctx {
     qs_buf f;
@@ -46,12 +52,24 @@ typedef struct ctx {
     const qs_code_limits *lim;
     uint32_t (*decode)(qs_x86_job *);
     int nomem;
+    /* 32-bit images */
+    int is32;
+    rel32 *rl;                  /* HIGHLOW slots with a target inside the image, sorted by slot */
+    uint32_t n_rl;
+    tab32 *tabs;                /* tables indexed by decoded indirect JMPs */
+    uint32_t n_tabs, cap_tabs, next_tab; /* tabs[0..next_tab) are done */
+    uint32_t *imm_ptr;          /* addresses seen as immediates (possible function pointers) */
+    uint32_t n_imm_ptr, cap_imm_ptr;
 } ctx;
 
 static exec_sec *sec_of(ctx *c, uint32_t rva) {
     for (uint32_t i = 0; i < c->nxs; i++)
         if (rva >= c->xs[i].va && rva - c->xs[i].va < c->xs[i].backed) return &c->xs[i];
     return NULL;
+}
+
+static uint32_t rd32(const uint8_t *q) {
+    return (uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24;
 }
 
 static int bit_get(const uint8_t *b, uint32_t i) { return (b[i >> 3] >> (i & 7)) & 1; }
@@ -137,6 +155,81 @@ static void add_ref(ctx *c, uint32_t target, uint32_t from, uint8_t kind, uint8_
     r->pad = 0;
 }
 
+static int va_to_rva(const qs_pe *pe, uint64_t va, uint32_t *rva) {
+    if (va < pe->image_base || va - pe->image_base >= pe->size_of_image) return 0;
+    *rva = (uint32_t)(va - pe->image_base);
+    return 1;
+}
+
+static uint32_t rl_lower(const ctx *c, uint32_t slot) { /* first index with rl[i].slot >= slot */
+    uint32_t lo = 0, hi = c->n_rl;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (c->rl[mid].slot < slot) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+static int push_u32(uint32_t **v, uint32_t *n, uint32_t *cap, uint32_t x) {
+    if (*n == *cap) {
+        uint32_t nc = *cap ? *cap * 2 : 256;
+        uint32_t *nv = (uint32_t *)realloc(*v, (size_t)nc * sizeof *nv);
+        if (!nv) return 0;
+        *v = nv;
+        *cap = nc;
+    }
+    (*v)[(*n)++] = x;
+    return 1;
+}
+
+static int in_some_section(const qs_pe *pe, uint32_t rva) {
+    for (uint32_t i = 0; i < pe->num_sections; i++)
+        if (rva >= pe->sections[i].va && rva - pe->sections[i].va < pe->sections[i].vext) return 1;
+    return 0;
+}
+
+/* 32-bit: the references of one decoded instruction, its import slot and its switch table */
+static void operands32(ctx *c, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int reachable) {
+    uint32_t t = 0, disp_t = 0;
+    int have_disp = 0;
+    int abs_ok = j->disp_off && va_to_rva(c->pe, (uint32_t)j->disp, &t);
+    if (!c->out->relocs_stripped) {
+        for (uint32_t i = rl_lower(c, rva); i < c->n_rl && c->rl[i].slot < rva + j->ilen; i++) {
+            uint32_t at = c->rl[i].slot - rva;
+            add_ref(c, c->rl[i].target, rva, QS_CREF_CODE_RIP, (uint8_t)reachable, j->ilen);
+            if (j->disp_off && at == j->disp_off) have_disp = 1, disp_t = c->rl[i].target;
+            else if (j->imm_off && at == j->imm_off && !j->rel_size &&
+                     !push_u32(&c->imm_ptr, &c->n_imm_ptr, &c->cap_imm_ptr, c->rl[i].target))
+                c->nomem = 1;
+        }
+    } else {
+        if (abs_ok && in_some_section(c->pe, t)) {
+            add_ref(c, t, rva, QS_CREF_CODE_RIP, (uint8_t)reachable, j->ilen);
+            have_disp = 1, disp_t = t;
+        }
+        if (j->imm_size == 4 && !j->rel_size && va_to_rva(c->pe, rd32(ins + j->imm_off), &t) && in_some_section(c->pe, t)) {
+            add_ref(c, t, rva, QS_CREF_CODE_RIP, (uint8_t)reachable, j->ilen);
+            if (!push_u32(&c->imm_ptr, &c->n_imm_ptr, &c->cap_imm_ptr, t)) c->nomem = 1;
+        }
+    }
+    if ((j->kind != QS_X86_K_CALL_IND && j->kind != QS_X86_K_JMP_IND) || !have_disp) return;
+    if (j->flags & QS_X86_F_ABS32) {
+        add_call(c, rva, disp_t, j->kind == QS_X86_K_CALL_IND ? QS_CCALL_CALL_MEM : QS_CCALL_JMP_MEM, reachable);
+    } else if (j->kind == QS_X86_K_JMP_IND) {
+        if (c->n_tabs == c->cap_tabs) {
+            uint32_t nc = c->cap_tabs ? c->cap_tabs * 2 : 128;
+            tab32 *nt = (tab32 *)realloc(c->tabs, (size_t)nc * sizeof *nt);
+            if (!nt) { c->nomem = 1; return; }
+            c->tabs = nt;
+            c->cap_tabs = nc;
+        }
+        c->tabs[c->n_tabs++] = (tab32){disp_t};
+        uint32_t i = c->out->relocs_stripped ? c->n_rl : rl_lower(c, disp_t);
+        if (i < c->n_rl && c->rl[i].slot == disp_t) c->rl[i].tab_start = 1;
+    }
+}
+
 /* Decode from every queued root until the queue is empty. */
 static void descend(ctx *c, int reachable) {
     qs_code_result *o = c->out;
@@ -167,7 +260,9 @@ static void descend(ctx *c, int reachable) {
                 if (t >= 0 && (uint64_t)t < c->pe->size_of_image)
                     add_ref(c, (uint32_t)t, rva, QS_CREF_CODE_RIP, (uint8_t)reachable, j.ilen);
             }
-            int64_t tgt = (int64_t)next + j.rel;
+            /* rel16 (32-bit code with a 66 prefix) cuts the target to 16 bits: not followed */
+            int64_t tgt = j.rel_size == 2 ? -1 : (int64_t)next + j.rel;
+            if (c->is32) operands32(c, &j, base + off, rva, reachable);
             int stop = 0;
             if ((j.kind == QS_X86_K_CALL || j.kind == QS_X86_K_JMP) && tgt >= 0 && tgt <= 0xFFFFFFFFll)
                 add_call(c, rva, (uint32_t)tgt, j.kind == QS_X86_K_CALL ? QS_CCALL_CALL : QS_CCALL_JMP, reachable);
@@ -203,6 +298,7 @@ static void descend(ctx *c, int reachable) {
             case QS_X86_K_STOP: stop = 1; break;
             default: break;
             }
+            if (stop && s->ends) bit_set(s->ends, off + j.ilen - 1u);
             if (stop || next > 0xFFFFFFFFull) break;
             rva = (uint32_t)next;
         }
@@ -276,10 +372,6 @@ static int uncovered4(const exec_sec *s, uint32_t off) {
     for (uint32_t k = 0; k < 4; k++)
         if (bit_get(s->covered, off + k)) return 0;
     return 1;
-}
-
-static uint32_t rd32(const uint8_t *q) {
-    return (uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24;
 }
 
 /* One round of jump-table discovery. For each fragment, the bytes from its start up to the
@@ -372,9 +464,10 @@ static int read_u64(ctx *c, uint32_t rva, uint64_t *v) {
     return 1;
 }
 
-static int va_to_rva(const qs_pe *pe, uint64_t va, uint32_t *rva) {
-    if (va < pe->image_base || va - pe->image_base >= pe->size_of_image) return 0;
-    *rva = (uint32_t)(va - pe->image_base);
+static int read_u32(ctx *c, uint32_t rva, uint64_t *v) {
+    uint64_t off;
+    if (qs_pe_rva_span(c->pe, rva, 4, &off) != QS_RC_OK) return 0;
+    *v = rd32(c->f.ptr + off);
     return 1;
 }
 
@@ -383,12 +476,15 @@ static void tls_roots(ctx *c) {
     if (pe->num_dirs <= DIR_TLS || pe->dirs[DIR_TLS].va == 0) return;
     uint64_t cb_va;
     uint32_t arr;
-    if (!read_u64(c, pe->dirs[DIR_TLS].va + 24u, &cb_va) || !va_to_rva(pe, cb_va, &arr)) return;
+    uint32_t w = c->is32 ? 4u : 8u, at = c->is32 ? 12u : 24u;
+    int (*rd)(ctx *, uint32_t, uint64_t *) = c->is32 ? read_u32 : read_u64;
+    if (pe->dirs[DIR_TLS].va > 0xFFFFFFFFu - at) return;
+    if (!rd(c, pe->dirs[DIR_TLS].va + at, &cb_va) || !va_to_rva(pe, cb_va, &arr)) return;
     for (uint32_t k = 0; k < MAX_TLS_CALLBACKS; k++) {
         uint64_t v;
         uint32_t r;
-        if (arr > 0xFFFFFFFFu - 8u * (k + 1)) return;
-        if (!read_u64(c, arr + 8u * k, &v) || v == 0) return;
+        if (arr > 0xFFFFFFFFu - w * (k + 1)) return;
+        if (!rd(c, arr + w * k, &v) || v == 0) return;
         if (va_to_rva(pe, v, &r)) push_work(c, r), add_root(c, r, QS_CROOT_TLS), c->out->roots_entry++;
     }
 }
@@ -400,7 +496,7 @@ static void relocations(ctx *c) {
         o->reloc_status = QS_TBL_ABSENT;
         return;
     }
-    uint32_t rva = pe->dirs[DIR_BASERELOC].va, left = pe->dirs[DIR_BASERELOC].size;
+    uint32_t rva = pe->dirs[DIR_BASERELOC].va, left = pe->dirs[DIR_BASERELOC].size, cap_rl = 0;
     o->reloc_status = QS_TBL_ANALYZED;
     while (left >= 8) {
         uint64_t off;
@@ -416,11 +512,23 @@ static void relocations(ctx *c) {
             uint32_t w = (uint32_t)e[2 * k] | (uint32_t)e[2 * k + 1] << 8;
             uint32_t type = w >> 12, slot = page + (w & 0xFFFu);
             if (type == REL_ABSOLUTE) continue;
-            if (type != REL_DIR64) { o->relocs_other++; continue; }
+            if (type != (c->is32 ? REL_HIGHLOW : REL_DIR64)) { o->relocs_other++; continue; }
             if (o->relocs_dir64 >= c->lim->max_relocs) { o->reloc_status = QS_TBL_PARTIAL; return; }
             o->relocs_dir64++;
             uint64_t v;
             uint32_t t;
+            if (c->is32) {
+                if (slot < page || !read_u32(c, slot, &v) || !va_to_rva(pe, v, &t)) continue;
+                if (c->n_rl == cap_rl) {
+                    uint32_t nc = cap_rl ? cap_rl * 2 : 4096;
+                    rel32 *nr = (rel32 *)realloc(c->rl, (size_t)nc * sizeof *nr);
+                    if (!nr) { c->nomem = 1; return; }
+                    c->rl = nr;
+                    cap_rl = nc;
+                }
+                c->rl[c->n_rl++] = (rel32){slot, t, 0, 0};
+                continue;
+            }
             if (slot >= page && read_u64(c, slot, &v) && va_to_rva(pe, v, &t))
                 add_ref(c, t, slot, QS_CREF_DATA_PTR, 0, 0);
             if (c->nomem || o->budget_hit) return;
@@ -428,6 +536,138 @@ static void relocations(ctx *c) {
         rva += bsz;
         left -= bsz;
     }
+}
+
+/* ---- 32-bit images (SPEC D32) ---- */
+static int rel32_cmp(const void *a, const void *b) {
+    const rel32 *x = (const rel32 *)a, *y = (const rel32 *)b;
+    return x->slot < y->slot ? -1 : x->slot > y->slot;
+}
+
+/* Queues the targets of every switch table found since the last call. A table is the
+ * run of code pointers from the address its JMP indexes to the next table's start: relocated slots,
+ * or without relocations any addresses inside executable sections. */
+static int tables32(ctx *c) {
+    qs_code_result *o = c->out;
+    int found = 0;
+    for (; c->next_tab < c->n_tabs && !c->nomem; c->next_tab++) {
+        const tab32 *tb = &c->tabs[c->next_tab];
+        uint32_t ri = o->relocs_stripped ? 0 : rl_lower(c, tb->rva), n = 0;
+        for (uint64_t a = tb->rva; a + 4 <= UINT64_C(0x100000000); a += 4, n++) {
+            uint32_t t;
+            uint64_t v;
+            if (o->relocs_stripped) {
+                if (!read_u32(c, (uint32_t)a, &v) || !va_to_rva(c->pe, v, &t)) break;
+            } else {
+                if (ri + n >= c->n_rl || c->rl[ri + n].slot != a || (n && c->rl[ri + n].tab_start)) break;
+                t = c->rl[ri + n].target;
+            }
+            exec_sec *ts = sec_of(c, t);
+            if (!ts) break;
+            if (o->relocs_stripped) bit_set(ts->label, t - ts->va);
+            else c->rl[ri + n].in_table = 1;
+            if (bit_get(ts->seen, t - ts->va)) continue;
+            o->jump_targets++;
+            found = 1;
+            push_work(c, t);
+        }
+        if (n && o->jump_tables < QS_CODE_JT_MAX) {
+            if (o->jump_tables % 256 == 0) {
+                uint32_t *nt = (uint32_t *)realloc(o->table_rva, ((size_t)o->jump_tables + 256) * sizeof *nt);
+                if (!nt) { c->nomem = 1; break; }
+                o->table_rva = nt;
+            }
+            o->table_rva[o->jump_tables++] = tb->rva;
+        }
+    }
+    return found;
+}
+
+static void descend32(ctx *c, int reachable) {
+    do descend(c, reachable);
+    while (!c->nomem && !c->out->budget_hit && tables32(c));
+}
+
+/* can a function start at off? Decoded code before it must end there (JMP, RET, INT3) or be padding;
+ * bytes nothing decoded must look like padding or a RET */
+static int after_function_end(const ctx *c, const exec_sec *s, uint32_t off) {
+    if (off == 0) return 1;
+    const uint8_t *p = c->f.ptr + s->file_lo + off;
+    if (bit_get(s->covered, off - 1)) return bit_get(s->ends, off - 1) || p[-1] == 0x90;
+    return p[-1] == 0xCC || p[-1] == 0x90 || p[-1] == 0xC3 || (off >= 3 && p[-3] == 0xC2);
+}
+
+/* A pointer to executable bytes: queue it if it can be a function or label start. It is not if the
+ * target is itself a relocated slot (a table) or lies in the middle of a decoded instruction. */
+static int code_pointer32(ctx *c, uint32_t t) {
+    exec_sec *s = sec_of(c, t);
+    if (!s) return 0;
+    uint32_t off = t - s->va, i = rl_lower(c, t);
+    if (i < c->n_rl && c->rl[i].slot == t) return 0;
+    if (bit_get(s->label, off)) return 0;
+    int seen = bit_get(s->seen, off), strict = after_function_end(c, s, off);
+    if (!seen && bit_get(s->covered, off)) return 0;
+    if (!strict && (seen || !bit_get(s->covered, off - 1))) return 0;
+    if (strict && !push_u32(&c->out->code_ptrs, &c->out->n_code_ptrs, &c->out->cap_code_ptrs, t)) c->nomem = 1;
+    if (seen) return 0;
+    c->out->roots_pdata++; /* roots that do not come from the entry side */
+    push_work(c, t);
+    return 1;
+}
+
+static int slot_covered(ctx *c, uint32_t slot) {
+    exec_sec *s = sec_of(c, slot);
+    return s && bit_get(s->covered, slot - s->va);
+}
+
+/* No relocation table: aligned words of non-executable sections whose value is an address of
+ * executable bytes are taken as possible function pointers. Only code is found this way (and only
+ * where a function can start, code_pointer32); no reference is ever reported from such a word. */
+#define GUESSES32_MAX (1u << 20)
+static void guess_pointers32(ctx *c) {
+    const qs_pe *pe = c->pe;
+    for (uint32_t i = 0; i < pe->num_sections && !c->nomem; i++) {
+        const qs_pe_section *s = &pe->sections[i];
+        if (s->characteristics & SCN_EXEC) continue;
+        for (uint64_t k = 0; k + 4 <= s->backed && c->n_imm_ptr < GUESSES32_MAX; k += 4) {
+            uint32_t t;
+            if (!va_to_rva(pe, rd32(c->f.ptr + s->file_lo + k), &t) || !sec_of(c, t)) continue;
+            if (!push_u32(&c->imm_ptr, &c->n_imm_ptr, &c->cap_imm_ptr, t)) { c->nomem = 1; return; }
+        }
+    }
+}
+
+#define ROUNDS32 8u
+static void analyze32(ctx *c) {
+    qs_code_result *o = c->out;
+    descend32(c, 1);
+    if (o->relocs_stripped) guess_pointers32(c);
+    /* code no entry root reaches: pointers in data first, then pointers in executable sections
+       (tables and constants that the linker merged into .text), until nothing new is decoded */
+    for (uint32_t phase = 0; phase < 2; phase++)
+        for (uint32_t round = 0; round < ROUNDS32 && !c->nomem && !o->budget_hit; round++) {
+            uint64_t before = o->insns;
+            o->n_code_ptrs = 0; /* rebuilt every round: the last one sees the final decoding */
+            for (uint32_t i = 0; i < c->n_imm_ptr && !c->nomem; i++) {
+                int queued = code_pointer32(c, c->imm_ptr[i]);
+                if (queued) descend32(c, 0); /* at once: the next pointer may lie in what this decodes */
+            }
+            for (uint32_t i = 0; i < c->n_rl && !c->nomem && !o->budget_hit; i++) {
+                const rel32 *r = &c->rl[i];
+                if (r->in_table || (phase == 0 && sec_of(c, r->slot)) || slot_covered(c, r->slot)) continue;
+                if (code_pointer32(c, r->target)) descend32(c, 0);
+            }
+            if (o->insns == before) break;
+        }
+    if (o->n_code_ptrs > 1) {
+        qsort(o->code_ptrs, o->n_code_ptrs, sizeof *o->code_ptrs, u32_cmp);
+        uint32_t m = 0;
+        for (uint32_t i = 0; i < o->n_code_ptrs; i++)
+            if (!m || o->code_ptrs[m - 1] != o->code_ptrs[i]) o->code_ptrs[m++] = o->code_ptrs[i];
+        o->n_code_ptrs = m;
+    }
+    for (uint32_t i = 0; i < c->n_rl && !c->nomem && !o->budget_hit; i++)
+        if (!slot_covered(c, c->rl[i].slot)) add_ref(c, c->rl[i].target, c->rl[i].slot, QS_CREF_DATA_PTR, 0, 0);
 }
 
 static int ref_cmp(const void *a, const void *b) {
@@ -441,7 +681,8 @@ static int ref_cmp(const void *a, const void *b) {
 
 qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs_pe_pdata *pd, int use_asm,
                       const qs_code_limits *lim, qs_code_result *out) {
-    if (!out || !pe || (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) || pe->machine != 0x8664 ||
+    if (!out || !pe || (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) ||
+        (pe->machine != QS_PE_MACHINE_AMD64 && pe->machine != QS_PE_MACHINE_I386) ||
         pe->num_sections > QS_PE_MAX_SECTIONS || (f.len && !f.ptr))
         return QS_RC_BAD_ARG;
     memset(out, 0, sizeof *out);
@@ -452,7 +693,8 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
     c.pe = pe;
     c.out = out;
     c.lim = lim ? lim : &dl;
-    c.decode = use_asm ? qs_x86_decode_asm : qs_x86_decode_c;
+    c.is32 = out->is32 = qs_pe_is32(pe);
+    c.decode = c.is32 ? qs_x86_decode32_c : use_asm ? qs_x86_decode_asm : qs_x86_decode_c;
     c.xs = (exec_sec *)calloc(QS_PE_MAX_SECTIONS, sizeof *c.xs);
     if (!c.xs) return QS_RC_NO_MEMORY;
     for (uint32_t i = 0; i < pe->num_sections; i++) {
@@ -465,8 +707,15 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
         x->seen = (uint8_t *)calloc((size_t)s->backed / 8 + 1, 1);
         x->covered = (uint8_t *)calloc((size_t)s->backed / 8 + 1, 1);
         c.nxs++;
-        if (!x->seen || !x->covered) { c.nomem = 1; break; }
+        if (c.is32) x->ends = (uint8_t *)calloc((size_t)s->backed / 8 + 1, 1);
+        if (c.is32) x->label = (uint8_t *)calloc((size_t)s->backed / 8 + 1, 1);
+        if (!x->seen || !x->covered || (c.is32 && (!x->ends || !x->label))) { c.nomem = 1; break; }
         out->code_bytes += s->backed;
+    }
+    if (!c.nomem && c.is32) { /* references are found through the relocations: read them first */
+        relocations(&c);
+        out->relocs_stripped = out->reloc_status == QS_TBL_ABSENT;
+        if (c.n_rl > 1) qsort(c.rl, c.n_rl, sizeof *c.rl, rel32_cmp);
     }
     if (!c.nomem) {
         /* pass 1: entry roots (entry point, exported code, TLS callbacks) */
@@ -477,6 +726,10 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
                     push_work(&c, t->exports_v[i].rva), add_root(&c, t->exports_v[i].rva, QS_CROOT_EXPORT),
                         out->roots_entry++;
         tls_roots(&c);
+        if (c.is32) {
+            analyze32(&c);
+            pd = NULL; /* passes 2 and 3 work on .pdata, which x86 does not have */
+        }
         descend(&c, 1);
         /* pass 2: every .pdata function start not reached yet */
         if (pd)
@@ -519,13 +772,16 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
             free(other);
             free(fr);
         }
-        if (!c.nomem && !out->budget_hit) relocations(&c);
+        if (!c.nomem && !out->budget_hit && !c.is32) relocations(&c);
     }
     if (!c.nomem && c.lim->heat_decoded && c.lim->heat_bin_size) heat_decoded(&c);
-    for (uint32_t i = 0; i < c.nxs; i++) free(c.xs[i].seen), free(c.xs[i].covered);
+    for (uint32_t i = 0; i < c.nxs; i++) free(c.xs[i].seen), free(c.xs[i].covered), free(c.xs[i].ends), free(c.xs[i].label);
     free(c.xs);
     free(c.work);
     free(c.ind);
+    free(c.rl);
+    free(c.tabs);
+    free(c.imm_ptr);
     if (c.nomem) {
         qs_code_free(out);
         return QS_RC_NO_MEMORY;
@@ -541,6 +797,7 @@ void qs_code_free(qs_code_result *r) {
     free(r->imms);
     free(r->calls);
     free(r->roots);
+    free(r->code_ptrs);
     memset(r, 0, sizeof *r);
 }
 

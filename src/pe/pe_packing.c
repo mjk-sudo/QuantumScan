@@ -55,18 +55,19 @@ static int section_of(const qs_pe *pe, uint32_t rva) {
 static void tls(qs_buf f, const qs_pe *pe, qs_pe_packing *o) {
     if (pe->num_dirs <= QS_PE_DIR_TLS || pe->dirs[QS_PE_DIR_TLS].va == 0) return;
     o->tls_status = 2;
-    uint8_t d[QS_TLS64_SIZE];
-    if (qs_pe_read_image(pe, f, pe->dirs[QS_PE_DIR_TLS].va, QS_TLS64_SIZE, d) != QS_RC_OK) return;
+    uint8_t d[QS_TLS64_SIZE] = {0};
+    const uint32_t w = qs_pe_is32(pe) ? 4u : 8u; /* pointer size */
+    if (qs_pe_read_image(pe, f, pe->dirs[QS_PE_DIR_TLS].va, w == 4 ? QS_TLS32_SIZE : QS_TLS64_SIZE, d) != QS_RC_OK) return;
     uint64_t va = 0;
-    memcpy(&va, d + QS_TLS64_ADDRESS_OF_CALLBACKS, 8);
+    memcpy(&va, d + (w == 4 ? QS_TLS32_ADDRESS_OF_CALLBACKS : QS_TLS64_ADDRESS_OF_CALLBACKS), w);
     if (va == 0) { o->tls_status = 1; return; }
     if (va < pe->image_base || va - pe->image_base > UINT32_MAX) return; /* VA = ImageBase + RVA */
     uint32_t rva = (uint32_t)(va - pe->image_base);
     for (uint32_t k = 0; k < QS_PACK_MAX_TLS_CALLBACKS; k++) {
-        uint64_t a = (uint64_t)rva + 8u * k, cb = 0;
+        uint64_t a = (uint64_t)rva + (uint64_t)w * k, cb = 0;
         uint8_t b[8];
-        if (a + 8 > UINT64_C(0x100000000) || qs_pe_read_image(pe, f, (uint32_t)a, 8, b) != QS_RC_OK) return;
-        memcpy(&cb, b, 8);
+        if (a + w > UINT64_C(0x100000000) || qs_pe_read_image(pe, f, (uint32_t)a, w, b) != QS_RC_OK) return;
+        memcpy(&cb, b, w);
         if (cb == 0) { o->tls_status = 1; return; }
         o->tls_callbacks++;
     }

@@ -29,6 +29,7 @@
 #define SCN_EXEC 0x20000000u /* IMAGE_SCN_MEM_EXECUTE (Microsoft PE/COFF spec, docs/sources.md) */
 
 static ZydisDecoder zd;
+static int m32; /* the current file is a 32-bit image: qs_x86_decode32_c against Zydis in 32-bit mode */
 
 enum { HARD_REJECT, HARD_LEN, HARD_RIP, HARD_REL, HARD_KIND, HARD_IMM, HARD_TWIN, SOFT_ACCEPT, N_CAT };
 static const char *CAT[N_CAT] = {"we reject, Zydis accepts", "length differs", "RIP operand differs",
@@ -97,8 +98,9 @@ static void check_section(const uint8_t *s, uint64_t n) {
         jc.len = n;
         jc.pos = off;
         ja = jc;
-        uint32_t rc = qs_x86_decode_c(&jc);
-        uint32_t ra = qs_x86_decode_asm(&ja);
+        uint32_t rc = m32 ? qs_x86_decode32_c(&jc) : qs_x86_decode_c(&jc);
+        uint32_t ra = m32 ? rc : qs_x86_decode_asm(&ja);
+        if (m32) ja = jc;
         if (rc != ra || !same_job(&jc, &ja)) show(HARD_TWIN, s + off, (size_t)(n - off), "c=%ld asm=%ld", (long)rc, (long)ra);
 
         ZydisDecodedInstruction in;
@@ -123,6 +125,19 @@ static void check_section(const uint8_t *s, uint64_t n) {
                 (ops[k].mem.base == ZYDIS_REGISTER_RIP || ops[k].mem.base == ZYDIS_REGISTER_EIP))
                 zrip = 1;
         int qrip = (jc.flags & QS_X86_F_RIPREL) != 0;
+        if (m32) { /* every disp32 of a ModRM operand; ABS32 <=> the operand uses no register */
+            zrip = in.raw.disp.size == 32 && (in.attributes & ZYDIS_ATTRIB_HAS_MODRM);
+            qrip = jc.disp_off != 0;
+            int zabs = 0;
+            for (int k = 0; k < in.operand_count; k++)
+                if (ops[k].type == ZYDIS_OPERAND_TYPE_MEMORY && ops[k].visibility != ZYDIS_OPERAND_VISIBILITY_HIDDEN &&
+                    ops[k].mem.base == ZYDIS_REGISTER_NONE && ops[k].mem.index == ZYDIS_REGISTER_NONE)
+                    zabs = 1;
+            if (zrip && qrip && zabs != ((jc.flags & QS_X86_F_ABS32) != 0)) {
+                show(HARD_RIP, s + off, avail, "zydis_abs=%ld ours_flags=%ld", zabs, jc.flags);
+                continue;
+            }
+        }
         if (zrip != qrip || (zrip && (in.raw.disp.offset != jc.disp_off || in.raw.disp.value != jc.disp))) {
             show(HARD_RIP, s + off, avail, "zydis_off=%ld ours_off=%ld", zrip ? in.raw.disp.offset : 0, jc.disp_off);
             continue;
@@ -168,10 +183,9 @@ int main(int argc, char **argv) {
     int first = 1;
     if (argc > 2 && strcmp(argv[1], "--vectors") == 0) {
         if (fopen_s(&vec, argv[2], "wb") != 0) return 73;
-        fprintf(vec, "# Zydis 4.1.1-checked x86-64 decodes (tools/x86xcheck). hex len kind disp_off disp rel_off rel_size rel imm_off imm_size\n");
+        fprintf(vec, "# Zydis 4.1.1-checked decodes (tools/x86xcheck). hex len kind disp_off disp rel_off rel_size rel imm_off imm_size\n");
         first = 3;
     }
-    if (ZYAN_FAILED(ZydisDecoderInit(&zd, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64))) return 70;
     unsigned files = 0, skipped = 0;
     uint64_t code_bytes = 0;
     static char line[4096];
@@ -194,12 +208,16 @@ int main(int argc, char **argv) {
         qs_buf buf;
         qs_pe pe;
         if (!b || qs_buf_make(b, len, &buf) != QS_RC_OK || qs_pe_parse(buf, &pe) != QS_RC_OK ||
-            pe.outcome != QS_PE_VALID || pe.machine != 0x8664) {
+            pe.outcome != QS_PE_VALID) {
             skipped++;
             free(b);
             continue;
         }
         files++;
+        m32 = pe.magic == QS_PE_MAGIC_PE32;
+        if (ZYAN_FAILED(m32 ? ZydisDecoderInit(&zd, ZYDIS_MACHINE_MODE_LONG_COMPAT_32, ZYDIS_STACK_WIDTH_32)
+                            : ZydisDecoderInit(&zd, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64)))
+            return 70;
         for (unsigned k = 0; k < pe.num_sections; k++) {
             const qs_pe_section *sc = &pe.sections[k];
             if (!(sc->characteristics & SCN_EXEC) || sc->backed == 0) continue;
@@ -211,7 +229,7 @@ int main(int argc, char **argv) {
     if (vec) fclose(vec);
     printf("files %u (skipped %u), executable bytes %llu, offsets %llu\n", files, skipped,
            (unsigned long long)code_bytes, (unsigned long long)offsets);
-    printf("both accept %llu, both reject %llu; RIP-relative %llu; with an immediate %llu; XBEGIN (kind NONE by design) %llu\n",
+    printf("both accept %llu, both reject %llu; RIP-relative (32-bit: disp32) %llu; with an immediate %llu; XBEGIN (kind NONE by design) %llu\n",
            (unsigned long long)both_ok, (unsigned long long)both_bad, (unsigned long long)ripn,
            (unsigned long long)immn, (unsigned long long)xbegin);
     printf("kinds: none %llu jmp %llu jcc %llu call %llu ret %llu jmp_ind %llu call_ind %llu stop %llu\n",

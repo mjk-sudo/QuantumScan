@@ -80,6 +80,8 @@ add_library(qs_core STATIC
   src/scan/scan.c
   src/scan/scan_seg.asm     # MASM x64 kernel (product path); scan.c holds its C twin
   src/decode/x86_tables.c   # opcode tables generated from Zydis 4.1.1 (tools/x86gen)
+  src/decode/x86_tables32.c # the same for 32-bit mode
+  src/decode/x86_decode32.c # 32-bit x86 (C; checked against Zydis)
   src/decode/x86_decode.c   # C twin of the decoder (test oracle)
   src/core/code.c           # recursive descent + reference index (reachability, M3)
   src/core/callgraph.c      # interprocedural call graph (SPEC D24)
@@ -148,7 +150,8 @@ qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_x86 tests/unit/test_x86.c)
-target_compile_definitions(test_x86 PRIVATE "QS_X86_VECTORS=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors.txt\"")
+target_compile_definitions(test_x86 PRIVATE "QS_X86_VECTORS=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors.txt\""
+  "QS_X86_VECTORS32=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors32.txt\"")
 qs_add_unit_test(test_code tests/unit/test_code.c)
 qs_add_unit_test(test_callgraph tests/unit/test_callgraph.c)
 qs_add_unit_test(test_depmap tests/unit/test_depmap.c)

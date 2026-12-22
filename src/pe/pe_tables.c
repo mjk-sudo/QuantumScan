@@ -140,10 +140,12 @@ static int is_api_set_name(const char *s, uint32_t len) {
 /* Returns 1 if the whole import pass must stop (global budget / OOM). */
 static int walk_thunks(ctx *c, uint32_t mi, uint32_t names_rva, uint32_t iat_rva, qs_tbl_info *tbl) {
     qs_pe_tables *t = c->t;
+    const uint32_t tsz = qs_pe_is32(c->pe) ? QS_THUNK32_SIZE : QS_THUNK64_SIZE;
+    const uint64_t ord = qs_pe_is32(c->pe) ? QS_THUNK32_ORDINAL_FLAG : QS_THUNK64_ORDINAL_FLAG;
     for (uint32_t j = 0;; j++) {
         qs_imp_module *m = &t->modules[mi];
         uint64_t v;
-        if (rd_at(c, names_rva, (uint64_t)j * QS_THUNK64_SIZE, QS_THUNK64_SIZE, &v, NULL) != 0) {
+        if (rd_at(c, names_rva, (uint64_t)j * tsz, tsz, &v, NULL) != 0) {
             m->status = QS_TBL_MALFORMED;
             m->reason = (uint16_t)(j == 0 ? QS_TR_THUNKS_UNMAPPED : QS_TR_THUNKS_UNTERMINATED);
             return 0;
@@ -170,13 +172,13 @@ static int walk_thunks(ctx *c, uint32_t mi, uint32_t names_rva, uint32_t iat_rva
         e->index = j;
         e->thunk = v;
         e->name.off = QS_STR_NONE;
-        uint64_t slot = (uint64_t)iat_rva + (uint64_t)j * QS_THUNK64_SIZE;
+        uint64_t slot = (uint64_t)iat_rva + (uint64_t)j * tsz;
         if (iat_rva != 0 && slot < UINT64_C(0x100000000)) (void)qs_pe_rva_to_loc(c->pe, (uint32_t)slot, &e->slot_loc);
 
-        if (v & QS_THUNK64_ORDINAL_FLAG) {
+        if (v & ord) {
             e->flags |= QS_EF_BY_ORDINAL;
             e->ordinal = (uint16_t)(v & QS_THUNK64_ORDINAL_MASK);
-            if (v & ~(QS_THUNK64_ORDINAL_FLAG | QS_THUNK64_ORDINAL_MASK)) e->flags |= QS_EF_ORDINAL_RESERVED;
+            if (v & ~(ord | QS_THUNK64_ORDINAL_MASK)) e->flags |= QS_EF_ORDINAL_RESERVED;
         } else if (v >> 31) {
             e->reason = QS_TR_THUNK_RESERVED_BITS; /* sources.md §2: bits 62-31 must be zero */
         } else {

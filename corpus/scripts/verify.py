@@ -1,6 +1,6 @@
 """T12: scan the controlled corpus and compare what QuantumScan saw with the MAP ground truth.
 
-Usage: python -I corpus/scripts/verify.py BUILD_DIR [DOWNLOADS]
+Usage: python -I corpus/scripts/verify.py BUILD_DIR [DOWNLOADS [x64|x86]]
   BUILD_DIR: a Debug build with quantumscan.exe, qs-pedump.exe and m1.qsdb
 The samples are only read (scanned by the sandboxed worker, parsed by qs-pedump); they are
 never executed. Per sample, the checks are structural (no detection metrics in M1):
@@ -30,10 +30,12 @@ def main():
     dl = sys.argv[2] if len(sys.argv) > 2 else r"E:\QuantumScan-downloads"
     samples = os.path.join(dl, "corpus", "samples")
     mans = {}
+    only = sys.argv[3] if len(sys.argv) > 3 else ""  # e.g. x86: only the 32-bit samples
     for f in sorted(glob.glob(os.path.join(REPO, "corpus", "manifests", "*.json"))):
         if os.path.basename(f) != "sources.json":
             m = json.load(open(f))
-            mans[m["id"]] = m
+            if m.get("arch", "x64").startswith(only):
+                mans[m["id"]] = m
     out = tempfile.mkdtemp(prefix="qs_corpus_")
     files = [os.path.join(samples, sid + ".exe") for sid in mans]
     p = subprocess.run([os.path.join(build, "quantumscan.exe"), "--db", os.path.join(build, "m1.qsdb"),

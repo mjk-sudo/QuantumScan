@@ -1,6 +1,6 @@
-/* x86gen: derives QuantumScan's x86-64 length-decoder tables from Zydis (test/tool only).
+/* x86gen: derives QuantumScan's x86-64 and 32-bit x86 length-decoder tables from Zydis (test/tool only).
  *
- *   qs-x86gen OUT.c
+ *   qs-x86gen OUT64.c OUT32.c
  *
  * The decoder (src/decode/x86_decode.asm and its C twin) needs, for every opcode in every
  * opcode map, two facts: does a ModRM byte follow, and how many immediate bytes follow (which
@@ -42,6 +42,7 @@ static const char *IMM_NAME[8] = {"none", "imm8", "imm16", "immz", "immv", "imm1
 #define T_XOP 13568   /* [map-8][op], maps 8..10 */
 #define T_SIZE 14336
 static unsigned char tab[T_SIZE];
+static int m32; /* 0: 64-bit mode, 1: 32-bit protected mode */
 
 static ZydisDecoder dec;
 #define MAXP 8 /* most probe contexts per opcode */
@@ -55,6 +56,8 @@ static const int CTX_67[C_N] = {0, 0, 0, 1, 0};
 static int imm_expected(int cls, int reg01, int ctx, int reg) {
     if (reg01 && reg > 1) return 0;
     int o16 = CTX_66[ctx] && !CTX_W[ctx];
+    if (m32 && cls == IMM_V) return o16 ? 4 : 6; /* no 8-byte immediates here: the class means ptr16:16/32 */
+    if (m32 && cls == IMM_MOFFS) return CTX_67[ctx] ? 2 : 4;
     switch (cls) {
     case IMM_NONE: return 0;
     case IMM_8: return 1;
@@ -85,7 +88,10 @@ static int zlen(const unsigned char *b, size_t n) {
  * The last form is a second register form whose rm differs from reg and from the probes' vvvv
  * (register 0): AMX TDP* need three distinct tile registers and reject C0 | reg << 3. */
 #define NFORM 5
-static const int FORM_EXTRA[NFORM] = {1, 5, 2, 3, 1}; /* C0: modrm; 05: +disp32; 45: +disp8; 44: +SIB+disp8 */
+static const int FORM_EXTRA_[NFORM] = {1, 5, 2, 3, 1}; /* C0: modrm; 05: +disp32; 45: +disp8; 44: +SIB+disp8 */
+/* 32-bit mode with 67 uses 16-bit addressing: 05 = [di], 45 = [di+disp8], 44 = [si+disp8] (no SIB) */
+static const int FORM_EXTRA16_[NFORM] = {1, 1, 2, 2, 1};
+static int fextra(int form, int ctx) { return m32 && CTX_67[ctx] ? FORM_EXTRA16_[form] : FORM_EXTRA_[form]; }
 static const unsigned char FORM_BYTE[NFORM] = {0xC0, 0x05, 0x45, 0x44, 0xC7};
 static unsigned char form_byte(int form, int reg) {
     if (form == 4) return (unsigned char)(0xC0 | (reg << 3) | (reg == 7 ? 6 : 7));
@@ -140,7 +146,7 @@ static unsigned char classify(const char *where, unsigned op, const probe *pr, i
                 L[c][r][f] = measure(&pr[c], op, r, f);
                 if (L[c][r][f] > 0) any = 1;
             }
-    if (!any) return 0; /* invalid in 64-bit mode for every probe */
+    if (!any) return 0; /* invalid in this mode for every probe */
 
     /* ModRM: any pair of valid forms that differ <=> present; equal <=> absent */
     int seen_diff = 0, seen_same = 0;
@@ -149,8 +155,8 @@ static unsigned char classify(const char *where, unsigned op, const probe *pr, i
             for (int f = 0; f < NFORM; f++)
                 for (int g = f + 1; g < NFORM; g++) {
                     int a = L[c][r][f], b = L[c][r][g];
-                    if (a < 0 || b < 0 || FORM_EXTRA[f] == FORM_EXTRA[g]) continue; /* same size: no signal */
-                    if (a - b == FORM_EXTRA[f] - FORM_EXTRA[g]) seen_diff = 1;
+                    if (a < 0 || b < 0 || fextra(f, ctxid[c]) == fextra(g, ctxid[c])) continue; /* same size: no signal */
+                    if (a - b == fextra(f, ctxid[c]) - fextra(g, ctxid[c])) seen_diff = 1;
                     else if (a == b) seen_same = 1;
                     else {
                         fprintf(stderr, "%s %02X: odd length pair %d/%d\n", where, op, a, b);
@@ -176,7 +182,7 @@ static unsigned char classify(const char *where, unsigned op, const probe *pr, i
                 imm[c][r] = -1;
                 for (int f = 0; f < NFORM; f++) {
                     if (L[c][r][f] < 0) continue;
-                    int v = L[c][r][f] - pr[c].npre - 1 - (mh ? FORM_EXTRA[f] : 0);
+                    int v = L[c][r][f] - pr[c].npre - 1 - (mh ? fextra(f, ctxid[c]) : 0);
                     if (imm[c][r] >= 0 && imm[c][r] != v) imm[c][r] = -2;
                     else if (imm[c][r] != -2) imm[c][r] = v;
                 }
@@ -245,7 +251,7 @@ static int is_legacy_prefix(unsigned b) {
 static void check_structure(void) {
     unsigned char b[16];
     for (unsigned p = 0; p < 256; p++) {
-        int claimed = is_legacy_prefix(p) || (p >= 0x40 && p <= 0x4F);
+        int claimed = is_legacy_prefix(p) || (!m32 && p >= 0x40 && p <= 0x4F);
         memset(b, 0x90, sizeof b);
         b[0] = (unsigned char)p;
         /* a prefix in front of NOP (90) gives a 2-byte instruction; F3 90 is PAUSE (also 2) */
@@ -263,9 +269,19 @@ static void check_structure(void) {
     }
     /* REX before a legacy prefix is ignored: 48 66 B8 imm16 is 5 bytes (66 wins, W dropped) */
     unsigned char r1[16] = {0x48, 0x66, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-    if (zlen(r1, 15) != 5) {
+    if (!m32 && zlen(r1, 15) != 5) {
         fprintf(stderr, "structure: REX-then-66 rule (len %d)\n", zlen(r1, 15));
         g_errors++;
+    }
+    if (m32) { /* C4, C5 and 62 are LES, LDS and BOUND (ModRM memory form) unless the next byte is >= C0 */
+        static const unsigned char O[3] = {0xC4, 0xC5, 0x62};
+        for (int k = 0; k < 3; k++) {
+            unsigned char m1[16] = {O[k], 0x05}, m2[16] = {O[k], 0x84}, m3[16] = {0x67, O[k], 0x06};
+            if (zlen(m1, 15) != 6 || zlen(m2, 15) != 7 || zlen(m3, 15) != 5) {
+                fprintf(stderr, "structure: %02X memory form (%d %d %d)\n", O[k], zlen(m1, 15), zlen(m2, 15), zlen(m3, 15));
+                g_errors++;
+            }
+        }
     }
     /* 15-byte limit: 14 prefixes + NOP is fine, 15 prefixes + NOP is too long */
     unsigned char lp[17];
@@ -277,30 +293,34 @@ static void check_structure(void) {
     if (zlen(lp, 16) != -1) { fprintf(stderr, "structure: 16-byte case\n"); g_errors++; }
 }
 
-int main(int argc, char **argv) {
-    if (argc != 2) {
-        fprintf(stderr, "usage: qs-x86gen OUT.c\n");
-        return 64;
-    }
-    if (!ZYAN_SUCCESS(ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64))) return 70;
+static int generate(const char *path) {
+    memset(tab, 0, sizeof tab);
+    if (!ZYAN_SUCCESS(m32 ? ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_COMPAT_32, ZYDIS_STACK_WIDTH_32)
+                          : ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64)))
+        return 70;
     check_structure();
 
     /* map 0: one entry per opcode, contexts none/66/W/67/66+W */
     for (unsigned op = 0; op < 256; op++) {
-        if (is_legacy_prefix(op) || (op >= 0x40 && op <= 0x4F) || op == 0x0F || op == 0xC4 || op == 0xC5 ||
+        if (m32 && (op == 0xC4 || op == 0xC5 || op == 0x62)) { /* LES, LDS, BOUND: check_structure */
+            tab[T_MAP0 + op] = E_VALID | E_MODRM;
+            continue;
+        }
+        if (is_legacy_prefix(op) || (!m32 && op >= 0x40 && op <= 0x4F) || op == 0x0F || op == 0xC4 || op == 0xC5 ||
             op == 0x62)
             continue; /* handled by the decoder's prefix/escape code, not by the table */
         probe pr[C_N];
-        int ids[C_N];
+        int ids[C_N], nc = 0;
         for (int c = 0; c < C_N; c++) {
+            if (m32 && CTX_W[c]) continue; /* no REX in 32-bit mode */
             int n = 0;
-            if (CTX_66[c]) pr[c].pre[n++] = 0x66;
-            if (CTX_67[c]) pr[c].pre[n++] = 0x67;
-            if (CTX_W[c]) pr[c].pre[n++] = 0x48;
-            pr[c].npre = n;
-            ids[c] = c;
+            if (CTX_66[c]) pr[nc].pre[n++] = 0x66;
+            if (CTX_67[c]) pr[nc].pre[n++] = 0x67;
+            if (CTX_W[c]) pr[nc].pre[n++] = 0x48;
+            pr[nc].npre = n;
+            ids[nc++] = c;
         }
-        tab[T_MAP0 + op] = classify("map0", op, pr, C_N, ids);
+        tab[T_MAP0 + op] = classify("map0", op, pr, nc, ids);
     }
     /* legacy 0F / 0F38 / 0F3A maps, per mandatory prefix mp: 0 none, 1 66, 2 F3, 3 F2 */
     static const unsigned char MP[4] = {0, 0x66, 0xF3, 0xF2};
@@ -313,6 +333,7 @@ int main(int argc, char **argv) {
                 for (int c = 0; c < C_N; c++) {
                     if (mp == 1 && !CTX_66[c]) continue; /* 66 is the mandatory prefix itself */
                     if (mp != 1 && CTX_66[c]) continue;  /* keep 66 out: it would change mp */
+                    if (m32 && CTX_W[c]) continue;
                     int n = 0;
                     if (mp) pr[nc].pre[n++] = MP[mp];
                     if (CTX_67[c]) pr[nc].pre[n++] = 0x67;
@@ -381,13 +402,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "x86gen: %d error(s); no table written\n", g_errors);
         return 1;
     }
-    FILE *o = fopen(argv[1], "wb");
+    FILE *o = fopen(path, "wb");
     if (!o) return 73;
     fprintf(o, "/* GENERATED by tools/x86gen/x86gen.c from Zydis %s (docs/sources.md S19). Do not edit;\n"
                " * rerun scripts/x86tables.cmd. Entry: bit0 ModRM, bits1-3 immediate class, bit4 immediate\n"
-               " * only for ModRM.reg 0/1, bit5 valid in 64-bit mode. Layout: include/qs/x86.h. */\n",
-            "4.1.1");
-    fprintf(o, "#include \"qs/x86.h\"\n\nconst unsigned char qs_x86_tab[QS_X86_TAB_SIZE] = {\n");
+               " * only for ModRM.reg 0/1, bit5 valid in %s-bit mode. Layout: include/qs/x86.h. */\n",
+            "4.1.1", m32 ? "32" : "64");
+    fprintf(o, "#include \"qs/x86.h\"\n\nconst unsigned char qs_x86_tab%s[QS_X86_TAB_SIZE] = {\n", m32 ? "32" : "");
     for (int i = 0; i < T_SIZE; i++) fprintf(o, "%s0x%02X,%s", i % 16 ? "" : "    ", tab[i], i % 16 == 15 ? "\n" : "");
     fprintf(o, "};\n");
     fclose(o);
@@ -398,8 +419,19 @@ int main(int argc, char **argv) {
             counts[(tab[i] >> E_IMM_SHIFT) & 7]++;
             noimm += (tab[i] & E_NOIMM) != 0;
         }
-    printf("x86gen: %d valid entries;", valid);
+    printf("x86gen %d-bit: %d valid entries;", m32 ? 32 : 64, valid);
     for (int c = 0; c < 8; c++) printf(" %s=%d", IMM_NAME[c], counts[c]);
     printf("; not an immediate operand: %d\n", noimm);
     return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        fprintf(stderr, "usage: qs-x86gen OUT64.c OUT32.c\n");
+        return 64;
+    }
+    int rc = generate(argv[1]);
+    if (rc) return rc;
+    m32 = 1;
+    return generate(argv[2]);
 }

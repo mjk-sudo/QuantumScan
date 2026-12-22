@@ -95,7 +95,8 @@ static int group_add(group *g, uint32_t idx, uint8_t strength) {
 /* M3 (SPEC D20): reachability of one hypothesis from the references to its evidence, adding up to
  * QS_CODE_REFS_PER_EVIDENCE reference evidence items (+ REFERENCES relations) per evidence item.
  *   POTENTIALLY_REACHABLE: an instruction decoded from an entry root references the evidence;
- *   REFERENCED: only instructions decoded from .pdata starts, or relocated pointers, do;
+ *   REFERENCED: only instructions decoded from .pdata starts (32-bit: code pointers), or
+ *     relocated pointers, do;
  *   NO_REFERENCE_FOUND: nothing found (never "unreachable"). */
 static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t *ev, uint32_t n, uint8_t *reach) {
     *reach = (uint8_t)QS_REACH_NO_REFERENCE_FOUND;
@@ -129,14 +130,16 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
                 /* strength stays 0 (NONE): a reference is context, not crypto evidence */
                 e.rule_id = QS_RULE_CODE_REFERENCE;
                 e.rule_version = 1;
-                e.length = cr->kind == QS_CREF_CODE_RIP ? cr->ilen : 8u;
+                e.length = cr->kind == QS_CREF_CODE_RIP ? cr->ilen : code->is32 ? 4u : 8u;
                 if (qs_pe_rva_to_loc(&a->pe, cr->from_rva, &e.loc) != QS_RC_OK) continue;
                 char text[128];
                 if (cr->kind == QS_CREF_CODE_RIP)
-                    snprintf(text, sizeof text, "RIP-relative operand -> RVA 0x%X (code decoded from %s)",
-                             cr->target_rva, cr->reachable ? "an entry root" : ".pdata function starts only");
+                    snprintf(text, sizeof text, "%s operand -> RVA 0x%X (code decoded from %s)",
+                             code->is32 ? "absolute 32-bit" : "RIP-relative", cr->target_rva,
+                             cr->reachable ? "an entry root" : code->is32 ? "code pointers only" : ".pdata function starts only");
                 else
-                    snprintf(text, sizeof text, "pointer (DIR64 relocation) -> RVA 0x%X", cr->target_rva);
+                    snprintf(text, sizeof text, "pointer (%s relocation) -> RVA 0x%X", code->is32 ? "HIGHLOW" : "DIR64",
+                             cr->target_rva);
                 uint32_t idx;
                 qs_rc rc = qs_model_add_evidence(m, &e, text, &idx);
                 if (rc == QS_RC_OK) rc = qs_model_add_relation(m, idx, ev[k], QS_REL_REFERENCES);
@@ -464,15 +467,16 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         if (rc == QS_RC_OK) {
             have_code = 1;
             a->heat_code = 1;
-            char text[320];
+            char text[400];
             snprintf(text, sizeof text,
-                     "%llu instructions (%llu from entry roots), %llu of %llu code bytes; roots: %u entry, %u pdata, "
+                     "%llu instructions (%llu from entry roots), %llu of %llu code bytes; roots: %u entry, %u %s, "
                      "%u switch-table targets (%u tables); %u paths stopped at undecodable bytes; %u indirect "
-                     "jumps/calls (targets not resolved except switch tables); %u DIR64 relocations",
+                     "jumps/calls (targets not resolved except switch tables); %u %s relocations%s",
                      (unsigned long long)code.insns, (unsigned long long)code.insns_reachable,
                      (unsigned long long)code.decoded_bytes, (unsigned long long)code.code_bytes, code.roots_entry,
-                     code.roots_pdata, code.jump_targets, code.jump_tables, code.stop_invalid, code.indirect,
-                     code.relocs_dir64);
+                     code.roots_pdata, code.is32 ? "code pointers" : "pdata", code.jump_targets, code.jump_tables, code.stop_invalid, code.indirect,
+                     code.relocs_dir64, code.is32 ? "HIGHLOW" : "DIR64",
+                     code.relocs_stripped ? " (none: absolute operands inside a section taken as addresses, and code pointers in data guessed)" : "");
             int partial = code.budget_hit || code.reloc_status == QS_TBL_MALFORMED || code.reloc_status == QS_TBL_PARTIAL;
             rc = qs_model_add_coverage(m, QS_STAGE_INSTRUCTIONS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                        code.budget_hit || code.reloc_status == QS_TBL_PARTIAL ? QS_CR_BUDGET_EXHAUSTED

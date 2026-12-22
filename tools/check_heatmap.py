@@ -27,14 +27,15 @@ def pe_ranges(data):
     optsz, = struct.unpack_from("<H", data, e + 20)
     opt = e + 24
     magic, = struct.unpack_from("<H", data, opt)
-    if magic != 0x20B:
+    if magic not in (0x20B, 0x10B):
         return None
+    d0 = opt + (112 if magic == 0x20B else 96)  # DataDirectory; NumberOfRvaAndSizes is just before it
     soh, = struct.unpack_from("<I", data, opt + 60)
     falign, = struct.unpack_from("<I", data, opt + 36)
-    ndir, = struct.unpack_from("<I", data, opt + 108)
+    ndir, = struct.unpack_from("<I", data, d0 - 4)
     r = []
     if ndir > 4:
-        sva, ssz = struct.unpack_from("<II", data, opt + 112 + 8 * 4)
+        sva, ssz = struct.unpack_from("<II", data, d0 + 8 * 4)
         r.append((sva, sva + ssz, 0))
     r.append((0, soh, 1))
     st = opt + optsz

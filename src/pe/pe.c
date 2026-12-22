@@ -95,7 +95,7 @@ static void file_layout(qs_pe *pe) {
     pe->overlay_size = pe->file_len - end;
 }
 
-/* docs/sources.md §6: x64 image whose load config covers CHPEMetadataPointer and has it non-zero. */
+/* docs/sources.md §6: x64 (or x86: CHPE) image whose load config covers CHPEMetadataPointer and has it non-zero. */
 static void check_hybrid(qs_pe *pe, qs_buf f) {
     const qs_pe_dir *d = &pe->dirs[QS_PE_DIR_LOAD_CONFIG];
     if (pe->num_dirs <= QS_PE_DIR_LOAD_CONFIG || (d->va == 0 && d->size == 0)) return;
@@ -105,12 +105,14 @@ static void check_hybrid(qs_pe *pe, qs_buf f) {
         return;
     }
     uint32_t lc_size = u32_at(f, off);
-    if (lc_size < QS_LC64_CHPE_METADATA_POINTER + 8) return; /* field not present in this version */
-    if (qs_pe_rva_span(pe, d->va, QS_LC64_CHPE_METADATA_POINTER + 8, &off) != QS_RC_OK) {
+    uint32_t at = qs_pe_is32(pe) ? QS_LC32_CHPE_METADATA_POINTER : QS_LC64_CHPE_METADATA_POINTER;
+    uint32_t w = qs_pe_is32(pe) ? 4u : 8u;
+    if (lc_size < at + w) return; /* field not present in this version */
+    if (qs_pe_rva_span(pe, d->va, at + w, &off) != QS_RC_OK) {
         pe->anomalies |= QS_PEA_HYBRID_CHECK_INCONCLUSIVE;
         return;
     }
-    if (u64_at(f, off + QS_LC64_CHPE_METADATA_POINTER) != 0) set_result(pe, QS_PE_UNSUPPORTED, QS_PER_HYBRID);
+    if ((w == 8 ? u64_at(f, off + at) : u32_at(f, off + at)) != 0) set_result(pe, QS_PE_UNSUPPORTED, QS_PER_HYBRID);
 }
 
 qs_rc qs_pe_parse(qs_buf f, qs_pe *pe) {
@@ -143,7 +145,7 @@ qs_rc qs_pe_parse(qs_buf f, qs_pe *pe) {
     pe->num_sections = u16_at(f, coff + QS_COFF_NUMBER_OF_SECTIONS);
     pe->opt_size = u16_at(f, coff + QS_COFF_SIZE_OF_OPTIONAL_HEADER);
     pe->characteristics = u16_at(f, coff + QS_COFF_CHARACTERISTICS);
-    if (pe->machine != QS_PE_MACHINE_AMD64) {
+    if (pe->machine != QS_PE_MACHINE_AMD64 && pe->machine != QS_PE_MACHINE_I386) {
         set_result(pe, QS_PE_UNSUPPORTED, QS_PER_ARCH);
         return QS_RC_OK;
     }
@@ -157,10 +159,12 @@ qs_rc qs_pe_parse(qs_buf f, qs_pe *pe) {
         set_result(pe, QS_PE_MALFORMED, QS_PER_TRUNCATED_OPT_HEADER);
         return QS_RC_OK;
     }
-    if (pe->magic == QS_PE_MAGIC_PE32) { set_result(pe, QS_PE_UNSUPPORTED, QS_PER_PE32); return QS_RC_OK; }
+    int is32 = qs_pe_is32(pe);
+    uint32_t dirs_at = is32 ? QS_OPT32_DATA_DIRECTORY : QS_OPT64_DATA_DIRECTORY;
+    if (pe->magic == QS_PE_MAGIC_PE32 && !is32) { set_result(pe, QS_PE_UNSUPPORTED, QS_PER_PE32); return QS_RC_OK; }
     if (pe->magic == QS_PE_MAGIC_ROM) { set_result(pe, QS_PE_UNSUPPORTED, QS_PER_ROM); return QS_RC_OK; }
-    if (pe->magic != QS_PE_MAGIC_PE32PLUS) { set_result(pe, QS_PE_MALFORMED, QS_PER_BAD_OPT_MAGIC); return QS_RC_OK; }
-    if (pe->opt_size < QS_OPT64_DATA_DIRECTORY) {
+    if (pe->magic != (is32 ? QS_PE_MAGIC_PE32 : QS_PE_MAGIC_PE32PLUS)) { set_result(pe, QS_PE_MALFORMED, QS_PER_BAD_OPT_MAGIC); return QS_RC_OK; }
+    if (pe->opt_size < dirs_at) {
         set_result(pe, QS_PE_MALFORMED, QS_PER_OPT_HEADER_TOO_SMALL);
         return QS_RC_OK;
     }
@@ -169,23 +173,23 @@ qs_rc qs_pe_parse(qs_buf f, qs_pe *pe) {
         return QS_RC_OK;
     }
     pe->entry_rva = u32_at(f, opt + QS_OPT64_ADDRESS_OF_ENTRY_POINT);
-    pe->image_base = u64_at(f, opt + QS_OPT64_IMAGE_BASE);
+    pe->image_base = is32 ? u32_at(f, opt + QS_OPT32_IMAGE_BASE) : u64_at(f, opt + QS_OPT64_IMAGE_BASE);
     pe->section_alignment = u32_at(f, opt + QS_OPT64_SECTION_ALIGNMENT);
     pe->file_alignment = u32_at(f, opt + QS_OPT64_FILE_ALIGNMENT);
     pe->size_of_image = u32_at(f, opt + QS_OPT64_SIZE_OF_IMAGE);
     pe->size_of_headers = u32_at(f, opt + QS_OPT64_SIZE_OF_HEADERS);
     pe->subsystem = u16_at(f, opt + QS_OPT64_SUBSYSTEM);
     pe->dll_characteristics = u16_at(f, opt + QS_OPT64_DLL_CHARACTERISTICS);
-    pe->num_rva_and_sizes = u32_at(f, opt + QS_OPT64_NUMBER_OF_RVA_AND_SIZES);
+    pe->num_rva_and_sizes = u32_at(f, opt + (is32 ? QS_OPT32_NUMBER_OF_RVA_AND_SIZES : QS_OPT64_NUMBER_OF_RVA_AND_SIZES));
     pe->num_dirs = pe->num_rva_and_sizes < QS_PE_NUM_DIRS ? pe->num_rva_and_sizes : QS_PE_NUM_DIRS;
     if (pe->num_rva_and_sizes > QS_PE_NUM_DIRS) pe->anomalies |= QS_PEA_NUMRVA_GT_16;
-    if ((uint64_t)QS_OPT64_DATA_DIRECTORY + (uint64_t)pe->num_dirs * 8u > pe->opt_size) {
+    if ((uint64_t)dirs_at + (uint64_t)pe->num_dirs * 8u > pe->opt_size) {
         set_result(pe, QS_PE_MALFORMED, QS_PER_DATA_DIRS_EXCEED_OPT_HEADER);
         return QS_RC_OK;
     }
     for (uint32_t i = 0; i < pe->num_dirs; i++) {
-        pe->dirs[i].va = u32_at(f, opt + QS_OPT64_DATA_DIRECTORY + 8u * i);
-        pe->dirs[i].size = u32_at(f, opt + QS_OPT64_DATA_DIRECTORY + 8u * i + 4u);
+        pe->dirs[i].va = u32_at(f, opt + dirs_at + 8u * i);
+        pe->dirs[i].size = u32_at(f, opt + dirs_at + 8u * i + 4u);
     }
 
     if (pe->num_sections > QS_PE_MAX_SECTIONS) {

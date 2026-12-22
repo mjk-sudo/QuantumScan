@@ -1,7 +1,8 @@
 """T12: build the controlled corpus (stdlib only; run inside a vcvars64 environment, see
 corpus/scripts/build.cmd). NOTHING built here is ever executed.
 
-Usage: python -I corpus/scripts/build.py [DOWNLOADS]      (default E:\\QuantumScan-downloads)
+Usage: python -I corpus/scripts/build.py [--x86] [DOWNLOADS]      (default E:\\QuantumScan-downloads)
+--x86 (run by build32.cmd inside vcvarsamd64_x86) builds the same samples as 32-bit images, ids ending in -x86.
 
 For each library (fetched and verified by fetch.py) and each optimization level /Od /O1 /O2:
 compile the library's own source list (taken from its own MSVC project where it has one) into
@@ -37,6 +38,8 @@ DRIVERS = {
     None: ["neg_sort", "neg_checksum"],  # negative controls: no library
 }
 # Splits are assigned per library+version, so builds of one library never straddle splits.
+X86 = "--x86" in sys.argv
+PLAT = "Win32" if X86 else "x64"
 SPLIT = {"mbedtls": "dev", "libsodium": "tuning", "wolfssl": "final", None: "dev"}
 MSB = "{http://schemas.microsoft.com/developer/msbuild/2003}"
 
@@ -51,7 +54,7 @@ def run(cmd, cwd=None):
 def excluded_release_x64(item):
     for ex in item.findall(MSB + "ExcludedFromBuild"):
         cond = ex.get("Condition", "")
-        if "'Release|x64'" in cond and ex.text and ex.text.strip().lower() == "true":
+        if f"'Release|{PLAT}'" in cond and ex.text and ex.text.strip().lower() == "true":
             return True
     return False
 
@@ -82,12 +85,19 @@ def vcxproj_asm(root, src_root):
         if not inc.lower().endswith(".asm") or excluded_release_x64(it):
             continue
         for c in it.findall(MSB + "Command"):
-            if "'Release|x64'" in c.get("Condition", "") and c.text and c.text.strip().startswith("ml64"):
+            if f"'Release|{PLAT}'" in c.get("Condition", "") and c.text and c.text.strip().startswith("ml"):
                 cmds.append((inc, c.text.strip()))
     return props, cmds
 
 
 def lib_config(name, src):
+    cfg = lib_config64(name, src)
+    if X86:
+        cfg["defines"] = [d for d in cfg["defines"] if "WIN64" not in d]
+    return cfg
+
+
+def lib_config64(name, src):
     if name == "mbedtls":
         root = glob.glob(os.path.join(src, "mbedtls-*"))[0]
         return {"root": root, "sources": sorted(glob.glob(os.path.join(root, "library", "*.c"))),
@@ -169,7 +179,9 @@ def build_lib(name, cfg, opt, objdir):
 
 
 def main():
-    dl = sys.argv[1] if len(sys.argv) > 1 else r"E:\QuantumScan-downloads"
+    args = [a for a in sys.argv[1:] if a != "--x86"]
+    sfx = "-x86" if X86 else ""
+    dl = args[0] if args else r"E:\QuantumScan-downloads"
     base = os.path.join(dl, "corpus")
     samples, truthdir = os.path.join(base, "samples"), os.path.join(base, "truth")
     os.makedirs(samples, exist_ok=True)
@@ -182,19 +194,19 @@ def main():
     for lib, drivers in DRIVERS.items():
         cfg = lib_config(lib, os.path.join(dl, lib, "src")) if lib else None
         for opt in OPTS:
-            libpath = build_lib(lib, cfg, opt, os.path.join(base, "obj", lib, opt)) if lib else None
+            libpath = build_lib(lib, cfg, opt, os.path.join(base, "obj" + sfx, lib, opt)) if lib else None
             for drv in drivers:
-                sid = f"{lib}-{versions[lib]}-{drv}-{opt}" if lib else f"neg-{drv}-{opt}"
+                sid = (f"{lib}-{versions[lib]}-{drv}-{opt}" if lib else f"neg-{drv}-{opt}") + sfx
                 exe = os.path.join(samples, sid + ".exe")
                 mp, pdb = os.path.join(truthdir, sid + ".map"), os.path.join(truthdir, sid + ".pdb")
-                objd = os.path.join(base, "obj", "drivers", opt)
+                objd = os.path.join(base, "obj" + sfx, "drivers", opt)
                 os.makedirs(objd, exist_ok=True)
                 obj = os.path.join(objd, drv + ".obj")
                 cc = ["cl", "/nologo", "/c", "/MD", "/Gy", "/Zi", "/W3", "/utf-8"] + OPTS[opt]
                 if lib:
                     cc += ["/I" + i for i in cfg["includes"]] + ["/D" + d for d in cfg["defines"]]
                     if cfg.get("overlay"):
-                        cc.insert(1, "/I" + os.path.join(base, "obj", lib, opt, "overlay"))
+                        cc.insert(1, "/I" + os.path.join(base, "obj" + sfx, lib, opt, "overlay"))
                 run(cc + ["/Fd" + os.path.join(objd, drv + ".pdb"), "/Fo" + obj,
                           os.path.join(REPO, "corpus", "drivers", drv + ".c")])
                 ln = ["link", "/nologo", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/OPT:REF", "/OPT:NOICF", "/INCREMENTAL:NO",
@@ -205,9 +217,9 @@ def main():
                 built.append((sid, lib, versions.get(lib), drv, opt, exe, mp))
                 print(f"built {sid}")
     for sid, lib, ver, drv, opt, exe, mp in built:
-        man = truth.manifest_from_map(mp, exe)
+        man = truth.manifest_from_map(mp, exe, X86)
         man.update({"id": sid, "library": lib, "library_version": ver, "driver": drv, "opt": opt,
-                    "split": SPLIT[lib], "negative_control": lib is None,
+                    "split": SPLIT[lib], "negative_control": lib is None, **({"arch": "x86"} if X86 else {}),
                     "marker": f"QS-CORPUS-DRIVER {drv}"})
         truth.write_manifest(os.path.join(REPO, "corpus", "manifests", sid + ".json"), man)
     print(f"{len(built)} samples; manifests in corpus/manifests")

@@ -119,7 +119,7 @@ qs_rc qs_callgraph_build(const qs_code_result *code, const qs_pe *pe, const qs_p
     uint32_t npd = pd ? pd->n : 0;
     frag *fr = (frag *)malloc(((size_t)npd + 1) * sizeof *fr);
     uint32_t *starts =
-        (uint32_t *)malloc(((size_t)code->n_roots + 2u * npd + code->n_calls + code->n_refs + 1) * sizeof *starts);
+        (uint32_t *)malloc(((size_t)code->n_roots + 2u * npd + code->n_calls + code->n_refs + code->n_code_ptrs + 1) * sizeof *starts);
     uint32_t nimp = t ? t->num_entries : 0;
     slot *sl = (slot *)malloc(((size_t)nimp + 1) * sizeof *sl);
     qs_cg_edge *ed = (qs_cg_edge *)malloc(((size_t)code->n_calls + 1) * sizeof *ed);
@@ -154,7 +154,9 @@ qs_rc qs_callgraph_build(const qs_code_result *code, const qs_pe *pe, const qs_p
     /* address-taken code: a pointer to executable bytes that are not inside a .pdata function
        (a pointer into the middle of one is a label, not a function) */
     uint32_t n_before_at = ns;
-    for (uint32_t i = 0; i < code->n_refs; i++) {
+    if (code->is32) /* no .pdata to tell functions from labels and constants: code.c chose them (D32) */
+        for (uint32_t i = 0; i < code->n_code_ptrs; i++) starts[ns++] = code->code_ptrs[i];
+    for (uint32_t i = 0; i < (code->is32 ? 0 : code->n_refs); i++) {
         uint32_t r = code->refs[i].target_rva;
         if (sec_index(pe, r) < 0) continue;
         uint32_t lo = 0, hi = nf;

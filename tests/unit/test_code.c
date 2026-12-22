@@ -439,6 +439,111 @@ static void bad_args(void) {
     qs_code_free(NULL);
 }
 
-QS_TEST_MAIN(QS_T(heat_bins), QS_T(descent_and_references), QS_T(without_pdata_only_entry_code), QS_T(budgets),
+/* ---- 32-bit image (SPEC D32): the same file layout with a PE32 header, ImageBase 400000 ----
+ *   1000  E8 1B 00 00 00        call 1020                 entry root
+ *   1005  C3                    ret
+ *   1020  8B 0D 00 20 40 00     mov ecx,[402000]          reloc 1022
+ *   1026  FF 24 85 10 20 40 00  jmp [eax*4+402010]        reloc 1029: switch table at 2010
+ *   1040  FF 15 20 20 40 00     call [402020]             reloc 1042: import-style slot
+ *   1046  C3                    ret
+ *   1048  68 60 10 40 00        push 401060               reloc 1049: function pointer
+ *   104D  EB F1                 jmp 1040
+ *   104F  90                    (nop, starts right after a JMP; data 203C points here)
+ *   1050  C3                    ret
+ *   1060  BA 28 20 40 00        mov edx,402028            reloc 1061; entered only through the pointer
+ *   1065  C3                    ret
+ *   1070  33 C0 C3              xor eax,eax / ret         entered only through data 2030
+ *   2010  1040, 1048 (relocated table), 2018 not relocated: the table ends there
+ *   2030  1070, 2034: 1023 (inside an instruction), 2038: 2010 (a table, not code), 203C: 104F */
+static void build32(int with_relocs) {
+    build(16);
+    uint32_t coff = 0x84, opt = coff + 20;
+    memset(g_file + opt, 0, 240 + 0);
+    u16(coff, 0x14C);
+    u16(opt, 0x10B);
+    u32(opt + 16, 0x1000);
+    u32(opt + 28, 0x400000); /* ImageBase */
+    u32(opt + 32, 0x1000);
+    u32(opt + 36, 0x200);
+    u32(opt + 56, 0x4000);
+    u32(opt + 60, 0x400);
+    u32(opt + 92, 16);
+    if (with_relocs) u32(opt + 96 + 8 * 5, 0x3000), u32(opt + 96 + 8 * 5 + 4, 20 + 20);
+    memset(g_file + 0x400, 0xCC, 0x200);
+    memset(g_file + 0x600, 0, 0x400);
+    static const uint8_t c1000[] = {0xE8, 0x1B, 0, 0, 0, 0xC3};
+    static const uint8_t c1020[] = {0x8B, 0x0D, 0, 0x20, 0x40, 0, 0xFF, 0x24, 0x85, 0x10, 0x20, 0x40, 0};
+    static const uint8_t c1040[] = {0xFF, 0x15, 0x20, 0x20, 0x40, 0, 0xC3};
+    static const uint8_t c1048[] = {0x68, 0x60, 0x10, 0x40, 0, 0xEB, 0xF1, 0x90, 0xC3};
+    static const uint8_t c1060[] = {0xBA, 0x28, 0x20, 0x40, 0, 0xC3};
+    static const uint8_t c1070[] = {0x33, 0xC0, 0xC3};
+    memcpy(g_file + 0x400, c1000, sizeof c1000);
+    memcpy(g_file + 0x420, c1020, sizeof c1020);
+    memcpy(g_file + 0x440, c1040, sizeof c1040);
+    memcpy(g_file + 0x448, c1048, sizeof c1048);
+    memcpy(g_file + 0x460, c1060, sizeof c1060);
+    memcpy(g_file + 0x470, c1070, sizeof c1070);
+    u32(0x610, 0x401040), u32(0x614, 0x401048);
+    u32(0x630, 0x401070), u32(0x634, 0x401023), u32(0x638, 0x402010), u32(0x63C, 0x40104F);
+    static const uint16_t r1[] = {0x3022, 0x3029, 0x3042, 0x3049, 0x3061, 0};
+    static const uint16_t r2[] = {0x3010, 0x3014, 0x3030, 0x3034, 0x3038, 0x303C};
+    u32(0x800, 0x1000), u32(0x804, 20);
+    memcpy(g_file + 0x808, r1, sizeof r1);
+    u32(0x814, 0x2000), u32(0x818, 20);
+    memcpy(g_file + 0x81C, r2, sizeof r2);
+}
+
+static int has_ref(const qs_code_result *r, uint32_t target, uint32_t from, uint8_t kind, uint8_t reachable) {
+    for (uint32_t i = 0; i < r->n_refs; i++)
+        if (r->refs[i].target_rva == target && r->refs[i].from_rva == from && r->refs[i].kind == kind &&
+            r->refs[i].reachable == reachable)
+            return 1;
+    return 0;
+}
+
+static void image32(void) {
+    build32(1);
+    qs_buf f = {g_file, sizeof g_file};
+    QS_REQUIRE(qs_pe_parse(f, &g_pe) == QS_RC_OK && g_pe.outcome == QS_PE_VALID);
+    qs_code_result r;
+    qs_code_limits lim = qs_code_limits_default();
+    lim.record_calls = 1;
+    QS_REQUIRE(qs_code_analyze(f, &g_pe, NULL, NULL, 1, &lim, &r) == QS_RC_OK);
+    QS_CHECK(r.is32 && !r.relocs_stripped && !r.budget_hit);
+    QS_CHECK_EQ_U64(r.insns_reachable, 8);  /* 1000 1005 1020 1026 1040 1046 1048 104D */
+    QS_CHECK_EQ_U64(r.insns, 14);           /* and 104F 1050, 1060 1065, 1070 1072 */
+    QS_CHECK_EQ_U64(r.decoded_bytes, 6 + 13 + 7 + 9 + 6 + 3);
+    QS_CHECK_EQ_U64(r.jump_tables, 1);
+    QS_CHECK_EQ_U64(r.jump_targets, 2);
+    QS_CHECK_EQ_U64(r.relocs_dir64, 11);
+    QS_CHECK_EQ_U64(r.n_refs, 5 + 6);
+    QS_CHECK(has_ref(&r, 0x2000, 0x1020, QS_CREF_CODE_RIP, 1));
+    QS_CHECK(has_ref(&r, 0x2010, 0x1026, QS_CREF_CODE_RIP, 1));
+    QS_CHECK(has_ref(&r, 0x2020, 0x1040, QS_CREF_CODE_RIP, 1));
+    QS_CHECK(has_ref(&r, 0x1060, 0x1048, QS_CREF_CODE_RIP, 1));
+    QS_CHECK(has_ref(&r, 0x2028, 0x1060, QS_CREF_CODE_RIP, 0));
+    QS_CHECK(has_ref(&r, 0x1070, 0x2030, QS_CREF_DATA_PTR, 0));
+    QS_CHECK(has_ref(&r, 0x1023, 0x2034, QS_CREF_DATA_PTR, 0));
+    QS_CHECK(r.n_code_ptrs == 3 && r.code_ptrs[0] == 0x104F && r.code_ptrs[1] == 0x1060 && r.code_ptrs[2] == 0x1070);
+    int slot_call = 0;
+    for (uint32_t i = 0; i < r.n_calls; i++)
+        slot_call += r.calls[i].kind == QS_CCALL_CALL_MEM && r.calls[i].target == 0x2020 && r.calls[i].from == 0x1040;
+    QS_CHECK_EQ_U64(slot_call, 1);
+    qs_code_free(&r);
+
+    build32(0); /* no relocation table (linked /FIXED): operands and tables still work; words in data that can
+                 only be function pointers are followed, but reported as no reference */
+    QS_REQUIRE(qs_pe_parse(f, &g_pe) == QS_RC_OK && g_pe.outcome == QS_PE_VALID);
+    QS_REQUIRE(qs_code_analyze(f, &g_pe, NULL, NULL, 1, NULL, &r) == QS_RC_OK);
+    QS_CHECK(r.is32 && r.relocs_stripped);
+    QS_CHECK_EQ_U64(r.insns_reachable, 8);
+    QS_CHECK_EQ_U64(r.insns, 14);
+    QS_CHECK(r.n_code_ptrs == 3);
+    QS_CHECK_EQ_U64(r.jump_targets, 2);
+    QS_CHECK_EQ_U64(r.n_refs, 5);
+    qs_code_free(&r);
+}
+
+QS_TEST_MAIN(QS_T(image32), QS_T(heat_bins), QS_T(descent_and_references), QS_T(without_pdata_only_entry_code), QS_T(budgets),
              QS_T(hostile_relocations), QS_T(hostile_targets), QS_T(switch_tables), QS_T(many_overlapping_fragments),
              QS_T(watched_immediates), QS_T(bad_args))

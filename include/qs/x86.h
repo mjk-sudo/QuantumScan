@@ -48,6 +48,9 @@ enum {
 };
 
 extern const unsigned char qs_x86_tab[QS_X86_TAB_SIZE];
+/* 32-bit mode, same layout. Two classes mean something else there: IMM_V is a far pointer (4 bytes
+ * with 66, else 6) and IMM_MOFFS is 2 bytes with 67, else 4. */
+extern const unsigned char qs_x86_tab32[QS_X86_TAB_SIZE];
 
 /* ---- results ---- */
 enum {
@@ -71,6 +74,8 @@ enum {
 };
 
 #define QS_X86_F_RIPREL 0x01u /* has a [rip + disp32] memory operand */
+#define QS_X86_F_ABS32 0x02u  /* 32-bit mode: memory operand [disp32], no register: disp is an address */
+#define QS_X86_F_DISP32 0x04u /* 32-bit mode: memory operand with a disp32 and a register */
 
 typedef struct qs_x86_job {
     const uint8_t *p;  /* +0  buffer */
@@ -94,6 +99,12 @@ typedef struct qs_x86_job {
 /* Both return QS_X86_*. On anything but OK the out fields are zero. */
 uint32_t qs_x86_decode_asm(qs_x86_job *job);
 uint32_t qs_x86_decode_c(qs_x86_job *job);
+
+/* 32-bit protected mode (SPEC D32). C only: Zydis is its oracle (tools/x86xcheck). Differences in the
+ * job: disp_off/disp are set for every 32-bit displacement (flags say which kind; moffs is an
+ * absolute address too, but is not reported); rel_size can be 2 (66 prefix: the target is cut to
+ * 16 bits); direct far CALL/JMP (9A, EA) are CALL_IND/JMP_IND: their target is not resolved. */
+uint32_t qs_x86_decode32_c(qs_x86_job *job);
 
 #ifdef __cplusplus
 }

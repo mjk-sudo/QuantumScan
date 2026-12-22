@@ -13,10 +13,10 @@ import json
 import os
 import re
 
-_PUB = re.compile(r"^\s*([0-9a-fA-F]{4}):([0-9a-fA-F]{8})\s+(\S+)\s+([0-9a-fA-F]{16})\s+(f\s+)?(i\s+)?(\S.*)?$")
+_PUB = re.compile(r"^\s*([0-9a-fA-F]{4}):([0-9a-fA-F]{8})\s+(\S+)\s+([0-9a-fA-F]{16}|[0-9a-fA-F]{8})\s+(f\s+)?(i\s+)?(\S.*)?$")
 
 
-def manifest_from_map(map_path, exe_path):
+def manifest_from_map(map_path, exe_path, x86=False):
     text = open(map_path, encoding="ascii", errors="replace").read()
     m = re.search(r"Preferred load address is ([0-9a-fA-F]+)", text)
     base = int(m.group(1), 16)
@@ -44,7 +44,10 @@ def manifest_from_map(map_path, exe_path):
         seg_base.setdefault(seg, rva - off)
         if name.startswith("__imp_") and obj.lower().endswith(".dll"):
             dll = obj.split(":")[-1].lower()
-            imports.setdefault(dll, {})[name[len("__imp_"):]] = rva  # IAT slot RVA
+            sym = name[len("__imp_"):]
+            if x86:  # C names are decorated: _name (cdecl), _name@N (stdcall); C++ names (?...) are not
+                sym = re.sub(r"^_|@\d+$", "", sym) if not sym.startswith("?") else sym
+            imports.setdefault(dll, {})[sym] = rva  # IAT slot RVA
         elif is_func and ":" in obj and not obj.lower().endswith(".dll"):  # not import thunks
             lib = obj.split(":")[0].lower()
             functions.setdefault(lib, set()).add(name)

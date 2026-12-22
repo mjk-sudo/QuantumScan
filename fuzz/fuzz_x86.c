@@ -38,6 +38,30 @@ static int outputs_zero(const qs_x86_job *j) {
            j->flags == 0 && j->disp == 0 && j->rel == 0;
 }
 
+/* 32-bit decoder (SPEC D32): no twin (Zydis is its oracle offline), so invariants and guard pages */
+static void check32(const uint8_t *p, uint64_t len, uint64_t pos) {
+    qs_x86_job a;
+    memset(&a, 0, sizeof a);
+    a.p = p;
+    a.len = len;
+    a.pos = pos;
+    uint32_t r = qs_x86_decode32_c(&a);
+    if (r == QS_X86_OK) {
+        if (a.ilen < 1 || a.ilen > 15 || pos + a.ilen > len) die("32: length", pos);
+        if (a.kind > QS_X86_K_STOP) die("32: kind", pos);
+        if ((a.flags != 0) != (a.disp_off != 0) || (a.flags & QS_X86_F_RIPREL)) die("32: flags", pos);
+        if (a.disp_off && a.disp_off + 4u > a.ilen) die("32: disp outside", pos);
+        if ((a.rel_size == 0) != (a.rel_off == 0)) die("32: rel size/off", pos);
+        if (a.rel_size != 0 && a.rel_size != 1 && a.rel_size != 2 && a.rel_size != 4) die("32: rel size", pos);
+        if (a.rel_off && a.rel_off + a.rel_size > a.ilen) die("32: rel outside", pos);
+        if (a.imm_off && a.imm_off + a.imm_size > a.ilen) die("32: imm outside", pos);
+    } else {
+        if (!outputs_zero(&a)) die("32: outputs written on failure", pos);
+        if ((r == QS_X86_END) != (pos == len)) die("32: END", pos);
+        if (r == QS_X86_TRUNCATED && len - pos >= 15) die("32: TRUNCATED with 15 bytes", pos);
+    }
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (size > MAX_IN) return -1;
     uint8_t *p = qs_gp_trailing(&g_gp, size);
@@ -69,6 +93,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             if (ra != QS_X86_TRUNCATED && ra != QS_X86_INVALID && ra != QS_X86_TOO_LONG && ra != QS_X86_END)
                 die("unknown result", pos);
         }
+        check32(p, len, pos);
     }
     return 0;
 }

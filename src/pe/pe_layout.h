@@ -28,6 +28,12 @@
 #define QS_OPT64_NUMBER_OF_RVA_AND_SIZES 108u
 #define QS_OPT64_DATA_DIRECTORY 112u
 
+/* PE32 (32-bit) optional header: BaseOfData at 24 and 4-byte ImageBase and stack/heap sizes.
+ * The fields from SectionAlignment to DllCharacteristics keep their PE32+ offsets. */
+#define QS_OPT32_IMAGE_BASE 28u
+#define QS_OPT32_NUMBER_OF_RVA_AND_SIZES 92u
+#define QS_OPT32_DATA_DIRECTORY 96u
+
 #define QS_SECTION_HEADER_SIZE 40u
 #define QS_SEC_NAME 0u
 #define QS_SEC_VIRTUAL_SIZE 8u
@@ -38,11 +44,14 @@
 
 #define QS_LC64_SIZE 0u
 #define QS_LC64_CHPE_METADATA_POINTER 200u
+#define QS_LC32_CHPE_METADATA_POINTER 124u
 
 #define QS_SCN_MEM_EXECUTE 0x20000000u
 #define QS_SCN_MEM_WRITE 0x80000000u
 #define QS_TLS64_ADDRESS_OF_CALLBACKS 24u /* sources.md section 5: VA of a NUL-terminated array */
 #define QS_TLS64_SIZE 40u
+#define QS_TLS32_ADDRESS_OF_CALLBACKS 12u
+#define QS_TLS32_SIZE 24u
 
 /* docs/sources.md §2 */
 #define QS_IMPDESC_SIZE 20u
@@ -55,6 +64,9 @@
 #define QS_THUNK64_SIZE 8u
 #define QS_THUNK64_ORDINAL_FLAG 0x8000000000000000ull
 #define QS_THUNK64_ORDINAL_MASK 0xFFFFull /* winnt.h IMAGE_ORDINAL64 */
+
+#define QS_THUNK32_SIZE 4u
+#define QS_THUNK32_ORDINAL_FLAG 0x80000000ull
 
 #define QS_DELAYDESC_SIZE 32u
 #define QS_DELAYDESC_ATTRIBUTES 0u

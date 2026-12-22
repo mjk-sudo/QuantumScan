@@ -105,6 +105,11 @@ typedef struct qs_code_result {
     int calls_budget_hit;      /* more than QS_CODE_MAX_CALLS sites: the rest not recorded */
     qs_code_root *roots;       /* record_calls: the entry roots (entry point, exports, TLS callbacks) */
     uint32_t n_roots, cap_roots;
+    /* SPEC D32, 32-bit images only: function starts found through pointers (sorted, unique) */
+    uint32_t *code_ptrs;
+    uint32_t n_code_ptrs, cap_code_ptrs;
+    int is32;
+    int relocs_stripped;       /* no relocation table: absolute operands inside a section taken as addresses */
 } qs_code_result;
 
 typedef struct qs_code_limits {
@@ -124,7 +129,11 @@ typedef struct qs_code_limits {
 
 qs_code_limits qs_code_limits_default(void);
 
-/* pe must be VALID for this file and machine AMD64 (0x8664); t and pd may be NULL.
+/* pe must be VALID for this file, machine AMD64 or I386; t and pd may be NULL.
+ * 32-bit images (SPEC D32) have no .pdata and no RIP-relative operands. There the references are the
+ * relocated operands and pointers (HIGHLOW), switch tables are the relocated tables that indirect
+ * JMPs index, and the code no root reaches is entered through pointers to likely function starts.
+ * use_asm changes nothing for them (the 32-bit decoder is C only).
  * use_asm selects qs_x86_decode_asm (1) or its C twin (0). Returns OK, NO_MEMORY or BAD_ARG. */
 qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs_pe_pdata *pd, int use_asm,
                       const qs_code_limits *lim, qs_code_result *out);

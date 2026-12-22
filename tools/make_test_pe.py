@@ -42,9 +42,12 @@ def sec(name, va, vsize, raw_ptr, raw_size, chars=TEXT, fill=None):
     return dict(name=name, va=va, vsize=vsize, raw_ptr=raw_ptr, raw_size=raw_size, chars=chars, fill=fill)
 
 
-def build(sections=(), machine=0x8664, magic=0x20B, e_lfanew=0x80, opt_size=240, num_rva=16,
+def build(sections=(), machine=0x8664, magic=0x20B, e_lfanew=0x80, opt_size=None, num_rva=16,
           size_of_headers=0x400, dirs=None, overlay=b"", nsec=None, sig=b"PE\0\0",
           sect_align=0x1000, file_align=0x200, pad_headers=True):
+    pe32 = machine == 0x14C and magic == 0x10B  # IMAGE_OPTIONAL_HEADER32 layout (SPEC D32)
+    if opt_size is None:
+        opt_size = 224 if pe32 else 240
     f = Buf()
     dos = bytearray(64)
     dos[0:2] = b"MZ"
@@ -60,15 +63,18 @@ def build(sections=(), machine=0x8664, magic=0x20B, e_lfanew=0x80, opt_size=240,
     o = bytearray(240)
     struct.pack_into("<H", o, 0, magic)
     struct.pack_into("<I", o, 16, sections[0]["va"] if sections else 0)  # AddressOfEntryPoint
-    struct.pack_into("<Q", o, 24, 0x140000000)  # ImageBase
+    if pe32:
+        struct.pack_into("<I", o, 28, 0x400000)  # ImageBase
+    else:
+        struct.pack_into("<Q", o, 24, 0x140000000)  # ImageBase
     struct.pack_into("<I", o, 32, sect_align)
     struct.pack_into("<I", o, 36, file_align)
     img = max([s["va"] + max(s["vsize"], s["raw_size"]) for s in sections] + [size_of_headers])
     struct.pack_into("<I", o, 56, min(img, 0xFFFFFFFF))  # SizeOfImage (not validated)
     struct.pack_into("<I", o, 60, size_of_headers)
-    struct.pack_into("<I", o, 108, num_rva)
+    struct.pack_into("<I", o, 92 if pe32 else 108, num_rva)
     for i, (va, size) in (dirs or {}).items():
-        struct.pack_into("<II", o, 112 + 8 * i, va, size)
+        struct.pack_into("<II", o, (96 if pe32 else 112) + 8 * i, va, size)
     f.put(opt, bytes(o[:opt_size]))
     tab = opt + opt_size
     for i, s in enumerate(sections):
@@ -96,6 +102,14 @@ def load_config(size, chpe, total=328):
     struct.pack_into("<I", lc, 0, size)
     struct.pack_into("<Q", lc, 200, chpe)
     return bytes(lc)
+
+
+def lc32_pe(size, chpe):  # 32-bit load config: CHPEMetadataPointer at 124
+    rd = bytearray(0x200)
+    struct.pack_into("<I", rd, 0, size)
+    struct.pack_into("<I", rd, 124, chpe)
+    return build([sec(".text", 0x1000, 0x180, 0x400, 0x200), sec(".rdata", 0x2000, 0x200, 0x600, 0x200, RDATA, bytes(rd))],
+                 machine=0x14C, magic=0x10B, dirs={10: (0x2000, 0xC0)})
 
 
 def lc_pe(size, chpe, lc_at=0, dir_rva=None, dir_size=328, rdata_raw=0x200):
@@ -140,14 +154,18 @@ class RD:
         for i, v in enumerate(vals):
             self.u64(off + 8 * i, v)
 
+    def thunks32(self, off, vals):
+        for i, v in enumerate(vals):
+            self.u32(off + 4 * i, v)
+
     def delay(self, off, attr, name, modh, iat, int_, ts=0):
         struct.pack_into("<IIIIIIII", self.b, off, attr, name, modh, iat, int_, 0, 0, ts)
 
 
-def tpe(rd, dirs, vsize=None, overlay=b""):
+def tpe(rd, dirs, vsize=None, overlay=b"", **kw):
     return build([sec(".text", 0x1000, 0x200, 0x400, 0x200),
                   sec(".rdata", R, vsize or len(rd.b), 0x600, len(rd.b), RDATA, bytes(rd.b))], dirs=dirs,
-                 overlay=overlay)
+                 overlay=overlay, **kw)
 
 
 ABSENT = {
@@ -185,6 +203,26 @@ def table_cases():
         '  imp 2 name="ExitProcess" hint=0x0 slot=0x2210 reason=NONE flags=-',
         'mod IMPORT 1 status=ANALYZED reason=NONE flags=API_SET name="api-ms-win-core-synch-l1-2-0.dll" name_reason=NONE entries=1',
         '  imp 0 name="Sleep" hint=0x5 slot=0x2240 reason=NONE flags=-',
+    ])))
+
+    # imp32: a 32-bit image: 4-byte thunks, ordinal flag in bit 31, slots 4 bytes apart; delay-load too
+    rd = RD()
+    rd.imp(0x00, R + 0x100, R + 0x300, R + 0x200)
+    rd.thunks32(0x100, [R + 0x400, 0x80000007, 0x80010009, R + 0x420, 0])
+    rd.s(0x300, "KERNEL32.dll"); rd.hn(0x400, 0x12, "CreateFileW"); rd.hn(0x420, 0, "ExitProcess")
+    rd.delay(0x80, 1, R + 0x340, 0, R + 0x280, R + 0x180)
+    rd.thunks32(0x180, [R + 0x440, 0]); rd.s(0x340, "bcrypt.dll"); rd.hn(0x440, 5, "BCryptSignHash")
+    cs.append(("tbl_imp32", tpe(rd, {1: (R, 0x28), 13: (R + 0x80, 0x40)}, machine=0x14C, magic=0x10B), expect(imports=[
+        "imports status=ANALYZED reason=NONE flags=- modules=1",
+        'mod IMPORT 0 status=ANALYZED reason=NONE flags=- name="KERNEL32.dll" name_reason=NONE entries=4',
+        '  imp 0 name="CreateFileW" hint=0x12 slot=0x2200 reason=NONE flags=-',
+        "  imp 1 ord=7 slot=0x2204 reason=NONE flags=BY_ORDINAL",
+        "  imp 2 ord=9 slot=0x2208 reason=NONE flags=BY_ORDINAL|ORDINAL_RESERVED",
+        '  imp 3 name="ExitProcess" hint=0x0 slot=0x220C reason=NONE flags=-',
+    ], delay=[
+        "delay status=ANALYZED reason=NONE flags=- modules=1",
+        'mod DELAY 0 status=ANALYZED reason=NONE flags=- name="bcrypt.dll" name_reason=NONE entries=1',
+        '  imp 0 name="BCryptSignHash" hint=0x5 slot=0x2280 reason=NONE flags=-',
     ])))
 
     # imp_variants: no ILT; bound IAT without ILT; no thunks; bad names and thunks; unmapped ILT.
@@ -757,7 +795,14 @@ def main(out):
     case("lfanew_past_eof", patch(vmin, 0x3C, "<I", len(vmin) + 100), "UNSUPPORTED", "NO_PE_HEADER")
     case("lfanew_huge", patch(vmin, 0x3C, "<I", 0xFFFFFFF0), "UNSUPPORTED", "NO_PE_HEADER")
     case("sig_ne", build(one, sig=b"NE\0\0"), "UNSUPPORTED", "NO_PE_HEADER")
-    case("machine_i386", build(one, machine=0x14C, magic=0x10B), "UNSUPPORTED", "ARCH")
+    # --- 32-bit images (SPEC D32) -------------------------------------------------------
+    case("valid_i386", build(one, machine=0x14C, magic=0x10B), "VALID", "NONE", "-", "600")
+    m("valid_i386", 0x1000, 0x400, "OK", "FILE|RVA|SEC")
+    case("i386_numrva0", build(one, machine=0x14C, magic=0x10B, opt_size=96, num_rva=0), "VALID", "NONE", "-", "600")
+    case("i386_opt_short", build(one, machine=0x14C, magic=0x10B, opt_size=95, num_rva=0), "MALFORMED", "OPT_HEADER_TOO_SMALL")
+    case("i386_pe32plus", build(one, machine=0x14C), "MALFORMED", "BAD_OPT_MAGIC")
+    case("i386_chpe", lc32_pe(0xC0, 0x402000), "UNSUPPORTED", "HYBRID")
+    case("i386_lc_short", lc32_pe(124, 0x402000), "VALID", "NONE", "-", "800")
     case("machine_arm64", build(one, machine=0xAA64), "UNSUPPORTED", "ARCH")
     case("machine_arm64ec", build(one, machine=0xA641), "UNSUPPORTED", "ARCH")
     case("machine_arm64x", build(one, machine=0xA64E), "UNSUPPORTED", "ARCH")
