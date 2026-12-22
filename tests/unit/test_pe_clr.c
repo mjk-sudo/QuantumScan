@@ -98,6 +98,42 @@ static void broken(void) {
     QS_CHECK(r.name_len == QS_CLR_BAD_NAME && r.ns_len == 28);
 }
 
+/* Bounds at the very end: the metadata is stretched to the end of the file, so an unchecked read
+ * leaves the buffer (seen by the ASan build) as well as giving the wrong outcome. */
+static void bounds(void) {
+    qs_pe_clr c;
+    uint32_t len, v;
+    QS_REQUIRE(load());
+    memcpy(&len, g_f + 0x40C, 4);
+    v = len - 63; /* #~ starts at 64: one byte past the metadata */
+    memcpy(g_f + MD + 36, &v, 4);
+    parse(&c);
+    QS_CHECK(c.info.status == QS_TBL_MALFORMED && c.info.reason == QS_TR_CLR_BAD_ROOT);
+
+    static const uint32_t cut[] = {10, 26, 27};
+    for (int i = 0; i < 3; i++) {
+        QS_REQUIRE(load());
+        len = sizeof g_f - MD;
+        memcpy(g_f + 0x40C, &len, 4);
+        v = len - cut[i];
+        memcpy(g_f + MD + 32, &v, 4);
+        memcpy(g_f + MD + 36, &cut[i], 4);
+        if (cut[i] > 24) g_f[MD + v + 8] = 3; /* Valid: Module and TypeRef, but no room for the row counts */
+        parse(&c);
+        QS_CHECK(c.info.status == QS_TBL_MALFORMED && c.info.reason == QS_TR_CLR_BAD_TABLES);
+    }
+
+    QS_REQUIRE(load()); /* a name index just past the heap; zero bytes follow it in the file */
+    memcpy(&v, g_f + MD + 48, 4);
+    uint16_t idx = (uint16_t)(v + 5);
+    memcpy(g_f + TB + 42 + 6 * 2 + 2, &idx, 2);
+    parse(&c);
+    QS_REQUIRE(c.info.status == QS_TBL_ANALYZED);
+    qs_clr_typeref r;
+    qs_pe_clr_row((qs_buf){g_f, sizeof g_f}, &c, 2, &r);
+    QS_CHECK(r.name_len == QS_CLR_BAD_NAME && r.ns_len == 6);
+}
+
 static void absent(void) {
     QS_REQUIRE(load());
     memset(g_f + 0x80 + 24 + 96 + 8 * 14, 0, 8);
@@ -107,4 +143,4 @@ static void absent(void) {
     QS_CHECK(qs_pe_clr_parse((qs_buf){g_f, sizeof g_f}, NULL, &c) == QS_RC_BAD_ARG);
 }
 
-QS_TEST_MAIN(QS_T(basic), QS_T(broken), QS_T(absent))
+QS_TEST_MAIN(QS_T(basic), QS_T(broken), QS_T(bounds), QS_T(absent))
