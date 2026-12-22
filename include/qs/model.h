@@ -33,6 +33,7 @@ typedef enum qs_ev_kind {
     QS_EV_PACKING_INDICATOR,
     QS_EV_CODE_REFERENCE, /* M3: an instruction or relocated pointer that references other evidence */
     QS_EV_CODE_IMMEDIATE, /* SPEC D23: a decoded instruction whose immediate operand is a DB value */
+    QS_EV_CLR_TYPEREF,    /* SPEC D33: a .NET TypeRef row naming a DB type (metadata, not code) */
     QS_EV_KIND_COUNT_
 } qs_ev_kind;
 
@@ -124,6 +125,7 @@ typedef enum qs_stage {
     QS_STAGE_PACKING,
     QS_STAGE_SECTION,
     QS_STAGE_INSTRUCTIONS, /* code analysis: M3; always NOT_IMPLEMENTED in M1 */
+    QS_STAGE_CLR_METADATA, /* SPEC D33: the .NET TypeRef table */
     QS_STAGE_COUNT_
 } qs_stage;
 

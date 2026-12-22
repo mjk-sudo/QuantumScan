@@ -104,6 +104,31 @@ def load_config(size, chpe, total=328):
     return bytes(lc)
 
 
+def clr_pe():
+    """A minimal .NET image (SPEC D33; ECMA-335 II.24.2, II.25.3.3): CLI header at 0x1000 (file 0x400),
+    metadata at 0x1050 (file 0x450) with #~ at +64 and #Strings at +132; 4 TypeRef rows (see test_pe_clr.c)."""
+    heap, idx = bytearray(b"\0"), {}
+    for t in ("m.exe", "System.Security.Cryptography", "RSA", "ECDiffieHellmanCng", "System", "String"):
+        idx[t] = len(heap)
+        heap += t.encode() + b"\0"
+    heap += b"\0" * (-len(heap) % 4)
+    ssc = idx["System.Security.Cryptography"]
+    tables = struct.pack("<IBBBBQQII", 0, 2, 0, 0, 1, 3, 0, 1, 4)  # Valid = Module | TypeRef; 1 and 4 rows
+    tables += struct.pack("<HHHHH", 0, idx["m.exe"], 1, 0, 0)
+    for name, ns in ((idx["RSA"], ssc), (idx["ECDiffieHellmanCng"], ssc), (idx["String"], idx["System"]), (0xFFF0, 0)):
+        tables += struct.pack("<HHH", 0, name, ns)
+    tables += b"\0" * (-len(tables) % 4)
+    root = struct.pack("<IHHII", 0x424A5342, 1, 1, 0, 12) + b"v4.0.30319\0\0" + struct.pack("<HH", 0, 2)
+    root += struct.pack("<II", 64, len(tables)) + b"#~\0\0" + struct.pack("<II", 64 + len(tables), len(heap)) + b"#Strings\0\0\0\0"
+    assert len(root) == 64 and len(tables) == 68
+    md = root + tables + bytes(heap)
+    text = bytearray(0x200)
+    struct.pack_into("<IHHIII", text, 0, 72, 2, 5, 0x1050, len(md), 1)
+    text[0x50:0x50 + len(md)] = md
+    return build([sec(".text", 0x1000, 0x200, 0x400, 0x200, TEXT, bytes(text))], machine=0x14C, magic=0x10B,
+                 dirs={14: (0x1000, 72)})
+
+
 def lc32_pe(size, chpe):  # 32-bit load config: CHPEMetadataPointer at 124
     rd = bytearray(0x200)
     struct.pack_into("<I", rd, 0, size)
@@ -798,6 +823,7 @@ def main(out):
     # --- 32-bit images (SPEC D32) -------------------------------------------------------
     case("valid_i386", build(one, machine=0x14C, magic=0x10B), "VALID", "NONE", "-", "600")
     m("valid_i386", 0x1000, 0x400, "OK", "FILE|RVA|SEC")
+    case("clr_basic", clr_pe(), "VALID", "NONE", "-", "600")
     case("i386_numrva0", build(one, machine=0x14C, magic=0x10B, opt_size=96, num_rva=0), "VALID", "NONE", "-", "600")
     case("i386_opt_short", build(one, machine=0x14C, magic=0x10B, opt_size=95, num_rva=0), "MALFORMED", "OPT_HEADER_TOO_SMALL")
     case("i386_pe32plus", build(one, machine=0x14C), "MALFORMED", "BAD_OPT_MAGIC")

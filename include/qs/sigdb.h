@@ -61,6 +61,8 @@ typedef enum qs_pat_kind {
                             little-endian). Matched on decoded code (src/core/code.c), never by the
                             byte scanner; a branch displacement is not an operand. At most
                             QS_SIGDB_MAX_IMMEDIATES per DB. */
+    QS_PK_CLR_TYPE = 7,  /* SPEC D33: "Namespace.Name" of a .NET type, compared with the TypeRef table
+                            (src/pe/pe_clr.c), never by the byte scanner */
     QS_PK_COUNT_
 } qs_pat_kind;
 

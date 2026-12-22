@@ -26,7 +26,7 @@ const char *qs_sigdb_rc_name(qs_sigdb_rc rc) {
 }
 
 const char *qs_pat_kind_name(uint32_t k) {
-    static const char *const t[] = {"UNKNOWN", "ANSI", "UTF16LE", "OID_DER", "BYTES", "OID_VALUE", "IMMEDIATE"};
+    static const char *const t[] = {"UNKNOWN", "ANSI", "UTF16LE", "OID_DER", "BYTES", "OID_VALUE", "IMMEDIATE", "CLR_TYPE"};
     _Static_assert(sizeof t / sizeof t[0] == QS_PK_COUNT_, "kind names");
     return k < QS_PK_COUNT_ ? t[k] : "UNKNOWN";
 }
@@ -120,6 +120,13 @@ static qs_sigdb_rc parse_records(qs_sigdb *db, qs_buf pay) {
                                                                   e->pattern[4] == 0 && e->pattern[5] == 0 &&
                                                                   e->pattern[6] == 0 && e->pattern[7] == 0)))
             rc = QS_DB_BAD_RECORD;
+        if (e->kind == QS_PK_CLR_TYPE) { /* printable ASCII with a namespace */
+            const uint8_t *dot = memchr(e->pattern, '.', e->pattern_len);
+            if (!dot || dot == e->pattern || e->pattern[e->pattern_len - 1] == '.') rc = QS_DB_BAD_RECORD;
+            for (uint32_t b = 0; b < e->pattern_len; b++)
+                if (e->pattern[b] <= 0x20 || e->pattern[b] > 0x7E) rc = QS_DB_BAD_RECORD;
+        }
+        if (e->kind == QS_PK_CLR_TYPE) { idx[k] = k; continue; }
         if (e->kind != QS_PK_IMMEDIATE) db->pats[db->n_pats++] = (qs_pattern){e->pattern, e->pattern_len, e->id};
         else if (++n_imm > QS_SIGDB_MAX_IMMEDIATES) rc = QS_DB_TOO_LARGE;
         idx[k] = k;

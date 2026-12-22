@@ -3,6 +3,7 @@
 #include "qs/callgraph.h"
 #include "qs/code.h"
 #include "qs/heatmap.h"
+#include "qs/pe_clr.h"
 #include "qs/pe_packing.h"
 #include "qs/pe_pdata.h"
 #include "qs/pe_security.h"
@@ -58,7 +59,7 @@ static int is_whole(qs_buf f, uint64_t off, uint32_t len, uint32_t unit) {
 
 static void label(const qs_db_entry *e, char *out, size_t cap) {
     size_t n = 0;
-    if (e->kind == QS_PK_ANSI || e->kind == QS_PK_UTF16LE) {
+    if (e->kind == QS_PK_ANSI || e->kind == QS_PK_UTF16LE || e->kind == QS_PK_CLR_TYPE) {
         uint32_t step = e->kind == QS_PK_UTF16LE ? 2 : 1;
         for (uint32_t j = 0; j < e->pattern_len && n + 1 < cap; j += step) out[n++] = (char)e->pattern[j];
         out[n] = 0;
@@ -104,6 +105,10 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
     qs_model *m = &a->m;
     for (uint32_t k = 0; k < n; k++) {
         qs_evidence target = m->ev[ev[k]]; /* copy: adding evidence may move m->ev */
+        if (target.kind == QS_EV_CLR_TYPEREF) { /* the row exists because this module's metadata names the type */
+            if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
+            continue;
+        }
         if (target.kind == QS_EV_CODE_IMMEDIATE) {
             /* the evidence is an instruction itself (SPEC D23): its own decode root decides */
             if (target.flags & QS_EVF_DECODED_FROM_ENTRY) *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
@@ -157,7 +162,8 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
 }
 
 static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
-                               const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code) {
+                               const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code,
+                               const qs_pe_clr *clr) {
     qs_model *m = &a->m;
     group api[QS_ALG_COUNT_], impl_g[QS_ALG_COUNT_];
     memset(api, 0, sizeof api);
@@ -257,6 +263,37 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
         if (rc != QS_RC_OK) break;
         if (group_add(&impl_g[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+    }
+
+    /* SPEC D33: .NET types of other assemblies that the metadata names */
+    for (uint32_t i = 0; rc == QS_RC_OK && !budget_hit && i < clr->rows; i++) {
+        qs_clr_typeref r;
+        qs_pe_clr_row(f, clr, i, &r);
+        if (r.name_len == QS_CLR_BAD_NAME || r.ns_len == QS_CLR_BAD_NAME) continue;
+        for (uint32_t k = 0; k < db->n; k++) {
+            const qs_db_entry *e = &db->entries[k];
+            if (e->kind != QS_PK_CLR_TYPE || e->pattern_len != (uint32_t)r.ns_len + 1u + r.name_len ||
+                e->pattern[r.ns_len] != '.' || memcmp(e->pattern, f.ptr + r.ns, r.ns_len) != 0 ||
+                memcmp(e->pattern + r.ns_len + 1, f.ptr + r.name, r.name_len) != 0)
+                continue;
+            if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }
+            qs_evidence ev;
+            memset(&ev, 0, sizeof ev);
+            if (qs_pe_off_to_loc(&a->pe, r.row, &ev.loc) != QS_RC_OK) continue;
+            ev.kind = QS_EV_CLR_TYPEREF;
+            ev.subtype = e->kind;
+            ev.strength = e->strength;
+            ev.rule_id = e->id;
+            ev.rule_version = QS_RULE_DB_MATCH_VERSION;
+            ev.length = clr->row_size;
+            char text[160];
+            label(e, text, sizeof text);
+            uint32_t idx;
+            rc = qs_model_add_evidence(m, &ev, text, &idx);
+            if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
+            if (rc == QS_RC_OK && group_add(&api[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+            break; /* ids are unique per pattern */
+        }
     }
     if (code && code->imm_budget_hit) budget_hit = 1;
 
@@ -485,7 +522,19 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
                                        0, 0, text);
         }
     }
-    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL);
+    qs_pe_clr clr;
+    memset(&clr, 0, sizeof clr);
+    if (rc == QS_RC_OK) rc = qs_pe_clr_parse(f, &a->pe, &clr);
+    if (rc == QS_RC_OK) {
+        char text[200];
+        snprintf(text, sizeof text, "%u type references read; method bodies (IL) and strings in the #US heap are not analysed", clr.rows);
+        /* ANALYZED would claim too much for a .NET file: its code is IL, which nothing here decodes */
+        if (clr.info.status == QS_TBL_ANALYZED)
+            rc = qs_model_add_coverage(m, QS_STAGE_CLR_METADATA, QS_COV_PARTIAL, QS_CR_NOT_IMPLEMENTED, 0, 0, text);
+        else
+            rc = cov_table(m, QS_STAGE_CLR_METADATA, &clr.info);
+    }
+    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL, &clr);
     if (rc == QS_RC_OK && m->truncated)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, QS_COV_PARTIAL, QS_CR_BUDGET_EXHAUSTED, 0, 0, "model budget");
     free(pk);

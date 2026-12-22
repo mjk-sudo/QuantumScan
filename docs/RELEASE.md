@@ -19,7 +19,7 @@ Only the project owner does this, on a machine they trust, onto removable storag
 
 Raise `--version` each time (programs refuse a lower version than they have seen).
 
-    qsdb-tool build db\m1_db.tsv m1.unsigned --version 2 --days 365
+    qsdb-tool build db\m1_db.tsv m1.unsigned --version 3 --days 365
     qsdb-tool sign m1.unsigned m1.qsdb F:\qs-keys\quantumscan-release.key quantumscan-release
 
 An expired DB is refused (exit 65), so publish a new one before the old one ends. The scanner warns

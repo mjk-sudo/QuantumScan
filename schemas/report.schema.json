@@ -240,7 +240,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/u64" },
         "stage": { "enum": ["HEADERS", "IMPORTS", "DELAY_IMPORTS", "BOUND_IMPORTS", "EXPORTS", "PDATA", "SECURITY",
-                            "OVERLAY", "STRINGS", "BYTE_SCAN", "PACKING", "SECTION", "INSTRUCTIONS"] },
+                            "OVERLAY", "STRINGS", "BYTE_SCAN", "PACKING", "SECTION", "INSTRUCTIONS", "CLR_METADATA"] },
         "status": { "enum": ["ANALYZED", "PARTIAL", "UNANALYZED", "UNSUPPORTED"] },
         "reason": { "enum": ["NONE", "PACKED_CONFIRMED", "PACKED_SUSPECTED", "OPAQUE", "UNKNOWN_INSTR",
                              "UNRESOLVED_INDIRECT", "ARCH_UNSUPPORTED", "MALFORMED", "BUDGET_EXHAUSTED", "TOO_LARGE",
@@ -255,7 +255,7 @@
         "id": { "$ref": "#/$defs/u64" },
         "kind": { "enum": ["IMPORT", "DELAY_IMPORT", "BOUND_IMPORT", "EXPORT", "FORWARDER", "STRING_ANSI", "STRING_UTF16",
                            "BYTE_PATTERN", "DER_OBJECT", "AUTHENTICODE", "PDATA_FUNCTION", "KEY_MATERIAL",
-                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE"] },
+                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF"] },
         "subtype": { "$ref": "#/$defs/u64" },
         "strength": { "$ref": "#/$defs/strength" },
         "flags": { "type": "array", "items": { "enum": ["CODE_SIGNING_CONTEXT", "WHOLE_STRING", "IN_PACKED_REGION", "TOOL_DERIVED", "DECODED_FROM_ENTRY_ROOT"] } },

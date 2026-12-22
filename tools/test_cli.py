@@ -182,9 +182,9 @@ def main():
         roll = os.path.join(work, "roll")
         os.mkdir(roll)
         with open(os.path.join(roll, "db_last_seen.txt"), "w") as f:
-            f.write("2")
+            f.write("1000000")
         rc, _, _ = run(["--db", DB, plain], roll)
-        check("rollback (seen v2, DB v1) -> 65", rc == 65, f"rc={rc}")
+        check("rollback (seen v1000000, older DB) -> 65", rc == 65, f"rc={rc}")
         for name, args in [("no files", ["--db", DB]), ("unknown option", ["--bogus", plain]),
                            ("missing value", ["--db"]), ("bad impl", ["--impl", "avx9", plain]),
                            ("trailing --json-dir, no value", ["--db", DB, plain, "--json-dir"]),

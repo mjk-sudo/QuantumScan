@@ -45,6 +45,7 @@ static const uint8_t P_C25D[40] = {0xB6, 0x78, 0x59, 0xFF, 0x85, 0x72, 0xD3, 0x0
 static int g_ready;
 static const uint8_t P_IMM[8] = {0x42, 0xDB, 0x01, 0, 0, 0, 0, 0}; /* 121666 */
 
+static const uint8_t P_CLR[] = "System.Security.Cryptography.ECDiffieHellmanCng";
 static const uint8_t P_RSA[] = {'R', 'S', 'A'};
 static const uint8_t P_ECDH[] = {'E', 0, 'C', 0, 'D', 0, 'H', 0};
 static const uint8_t P_OID[] = {0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01};
@@ -64,6 +65,7 @@ static int setup(void) {
     qs_dbb_pattern(&b, 50, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_RSA, 0, P_OID + 2, sizeof P_OID - 2, "src-e", 5);
     qs_dbb_pattern(&b, 60, QS_PK_BYTES, QS_STR_MODERATE, QS_ALG_CURVE25519_UNSPECIFIED, 0, P_C25D, sizeof P_C25D, "src-f", 5);
     qs_dbb_pattern(&b, 70, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, 0, P_IMM, sizeof P_IMM, "src-g", 5);
+    qs_dbb_pattern(&b, 80, QS_PK_CLR_TYPE, QS_STR_MODERATE, QS_ALG_ECDH, 0, P_CLR, sizeof P_CLR - 1, "src-h", 5);
     int ok = qs_dbb_seal(&b) == QS_RC_OK;
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
@@ -779,7 +781,41 @@ static void check_rejects(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+/* SPEC D33: a TypeRef row naming a DB type is API evidence at that row; the same text as raw bytes is not */
+static void clr_types(void) {
+    QS_REQUIRE(setup());
+    size_t n = 0;
+    uint8_t *p = read_corpus("clr_basic.bin", &n);
+    QS_REQUIRE(p && n == 0x600);
+    memcpy(p + n, P_CLR, sizeof P_CLR); /* overlay text: no TypeRef, no evidence */
+    n += sizeof P_CLR;
+    qs_analysis a;
+    char *js = NULL;
+    size_t jl = 0;
+    QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+    uint32_t refs = 0;
+    for (uint32_t i = 0; i < a.m.n_ev; i++)
+        if (a.m.ev[i].kind == QS_EV_CLR_TYPEREF) {
+            refs++;
+            QS_CHECK_EQ_U64(a.m.ev[i].loc.file_offset, 0x490 + 42 + 6);
+            QS_CHECK_EQ_U64(a.m.ev[i].length, 6);
+        }
+    QS_CHECK_EQ_U64(refs, 1);
+    uint32_t ecdh = 0; /* the #Strings heap also holds "RSA" as a whole ANSI string: a separate finding */
+    for (uint32_t i = 0; i < a.m.n_hyp; i++)
+        if (a.m.hyp[i].algorithm == QS_ALG_ECDH) {
+            ecdh++;
+            QS_CHECK(a.m.hyp[i].outcome == QS_OUT_SUPPORTED && a.m.hyp[i].n_ev == 1 &&
+                     a.m.hyp[i].asset_class == QS_AC_API_DEPENDENCY && a.m.hyp[i].reach == QS_REACH_REFERENCED);
+        }
+    QS_CHECK_EQ_U64(ecdh, 1);
+    QS_CHECK(strstr(js, "\"CLR_METADATA\",\"status\":\"PARTIAL\"") != NULL && strstr(js, "4 type references read") != NULL);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+}
+
+QS_TEST_MAIN(QS_T(clr_types), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

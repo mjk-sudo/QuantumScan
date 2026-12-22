@@ -56,6 +56,9 @@ typedef enum qs_tbl_reason {
     QS_TR_CHAIN_UNMAPPED,        /* a parent's UNWIND_INFO is not in the image */
     QS_TR_CERT_BAD_LENGTH,       /* WIN_CERTIFICATE dwLength < 8 */
     QS_TR_CERT_TRUNCATED,        /* entry runs past the directory or the file */
+    QS_TR_CLR_BAD_ROOT,          /* .NET metadata root or stream headers */
+    QS_TR_CLR_BAD_TABLES,        /* .NET #~ stream missing, short or inconsistent */
+    QS_TR_CLR_UNKNOWN_LAYOUT,    /* .NET #- stream or undefined heap-size bits: not in ECMA-335 */
     QS_TR_COUNT_
 } qs_tbl_reason;
 

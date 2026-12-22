@@ -9,6 +9,7 @@
 #include "qs/pe.h"
 #include "qs/pe_tables.h"
 #include "qs/pe_pdata.h"
+#include "qs/pe_clr.h"
 #include "qs/pe_security.h"
 #include "qs/pe_packing.h"
 #include "qs/strings.h"
@@ -54,6 +55,22 @@ static int dump_pdata(const qs_input *in, const qs_pe *pe) {
     }
     qs_pe_pdata_dump(stdout, &p);
     qs_pe_pdata_free(&p);
+    return 0;
+}
+
+/* SPEC D33: one line per TypeRef row, "T<TAB>Namespace.Name" (tools/check_clr.py compares it) */
+static int dump_clr(const qs_input *in, const qs_pe *pe) {
+    qs_buf f = qs_input_buf(in);
+    qs_pe_clr c;
+    if (qs_pe_clr_parse(f, pe, &c) != QS_RC_OK) { printf("clr=not-parsed\n"); return 1; }
+    printf("clr status=%s reason=%s rows=%u\n", qs_tbl_status_name((qs_tbl_status)c.info.status),
+           qs_tbl_reason_name((qs_tbl_reason)c.info.reason), c.rows);
+    for (uint32_t i = 0; i < c.rows; i++) {
+        qs_clr_typeref r;
+        qs_pe_clr_row(f, &c, i, &r);
+        if (r.name_len == QS_CLR_BAD_NAME || r.ns_len == QS_CLR_BAD_NAME) { printf("BAD\n"); continue; }
+        printf("T\t%.*s.%.*s\n", (int)r.ns_len, (const char *)f.ptr + r.ns, (int)r.name_len, (const char *)f.ptr + r.name);
+    }
     return 0;
 }
 
@@ -207,17 +224,18 @@ int wmain(int argc, wchar_t **argv) {
         qs_input_free(&in);
         return r;
     }
-    int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings, 5 packing, 6 code */
+    int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings, 5 packing, 6 code, 7 clr */
     if (argc == 3) {
         if (wcscmp(argv[1], L"--tables") == 0) mode = 1;
         else if (wcscmp(argv[1], L"--pdata") == 0) mode = 2;
         else if (wcscmp(argv[1], L"--security") == 0) mode = 3;
+        else if (wcscmp(argv[1], L"--clr") == 0) mode = 7;
         else if (wcscmp(argv[1], L"--strings") == 0) mode = 4;
         else if (wcscmp(argv[1], L"--packing") == 0) mode = 5;
         else if (wcscmp(argv[1], L"--code") == 0) mode = 6;
     }
     if (argc != 2 && mode == 0) {
-        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing|--code] FILE\n"
+        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing|--code|--clr] FILE\n"
               "       qs-pedump --der HEXOFFSET FILE\n", stderr);
         return 64;
     }
@@ -241,7 +259,7 @@ int wmain(int argc, wchar_t **argv) {
         return 2;
     }
     if (mode >= 1) {
-        int r = tables ? dump_tables(&in, &pe) : mode == 2 ? dump_pdata(&in, &pe) : mode == 3 ? dump_security(&in, &pe)
+        int r = tables ? dump_tables(&in, &pe) : mode == 2 ? dump_pdata(&in, &pe) : mode == 7 ? dump_clr(&in, &pe) : mode == 3 ? dump_security(&in, &pe)
               : mode == 6 ? dump_code(&in, &pe) : dump_packing(&in, &pe);
         qs_input_free(&in);
         return r;
