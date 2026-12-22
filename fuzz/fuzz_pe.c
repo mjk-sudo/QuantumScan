@@ -52,6 +52,8 @@ int LLVMFuzzerInitialize(int *argc, char ***argv) {
     qs_dbb_pattern(&b, 60, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, 0, imm2, 8, "fuzz", 4);
     static const uint8_t clr[] = "System.Security.Cryptography.RSA"; /* SPEC D33; seed clr_basic.bin */
     qs_dbb_pattern(&b, 70, QS_PK_CLR_TYPE, QS_STR_MODERATE, QS_ALG_RSA, 0, clr, sizeof clr - 1, "fuzz", 4);
+    qs_dbb_pattern(&b, 80, QS_PK_SYMBOL, QS_STR_MODERATE, QS_ALG_RSA, 0, (const uint8_t *)"Alpha", 5, "fuzz", 4); /* tbl_exp_basic */
+    qs_dbb_pattern(&b, 81, QS_PK_SYMBOL, QS_STR_MODERATE, QS_ALG_RSA, 0, (const uint8_t *)"CreateFileW", 11, "fuzz", 4);
     if (qs_dbb_seal(&b) != QS_RC_OK) die("seal");
     qs_dbb_sig_count(&b, 1);
     if (qs_dbb_sign_p384(&b, priv, "fuzz") != QS_RC_OK) die("sign");

@@ -207,8 +207,8 @@ static int cmd_build(int argc, wchar_t **argv) {
         uint8_t pat[QS_SCAN_MAX_PATTERN_LEN];
         size_t pl = 0;
         int kind;
-        if (strcmp(f[1], "ansi") == 0 || strcmp(f[1], "utf16le") == 0 || strcmp(f[1], "clrtype") == 0) {
-            kind = f[1][0] == 'a' ? QS_PK_ANSI : f[1][0] == 'c' ? QS_PK_CLR_TYPE : QS_PK_UTF16LE;
+        if (strcmp(f[1], "ansi") == 0 || strcmp(f[1], "utf16le") == 0 || strcmp(f[1], "clrtype") == 0 || strcmp(f[1], "symbol") == 0) {
+            kind = f[1][0] == 'a' ? QS_PK_ANSI : f[1][0] == 'c' ? QS_PK_CLR_TYPE : f[1][0] == 's' ? QS_PK_SYMBOL : QS_PK_UTF16LE;
             for (const char *p = f[5]; *p && !err; p++) {
                 if (*p < 0x20 || *p > 0x7E || pl + 2 > sizeof pat) err = 1;
                 else {

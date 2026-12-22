@@ -32,6 +32,9 @@ Sources:
 - **S18** libsodium 1.0.22 source (the T12 corpus download, SHA-256 adbdd8f1…3349, minisign-verified): `crypto_core/ed25519/ref10/fe_25_5/constants.h` and `fe_51/constants.h`.
 - **S19** Zydis 4.1.1 (github.com/zyantific/zydis, tag v4.1.1, commit a2278f1d254e492f6a6b39f6cb5d1f5d515659dc, MIT): release archive SHA-256 45c6d4d4…1514; and its pinned Zycore submodule, commit 0b2432ced0884fd152b471d97ecf0258ff4d859f (archive SHA-256 698e4623…7467). Both archive commits matched the GitHub API for the tag and the submodule pin. Used only as a build-time oracle: `tools/x86gen` probes it to generate `src/decode/x86_tables.c`, `tools/x86xcheck` compares the decoders with it. Not linked into the product. Built with `ZYDIS_FEATURE_KNC=OFF`; Knights Corner encodings that 4.1.1 still decodes (VEX mask branches) are excluded by ISA in both tools. Fetched 2026-12-17.
 - **S16** RFC 9562, "Universally Unique IDentifiers (UUIDs)", rfc-editor.org text, SHA-256 04187010…8042. Fetched 2026-12-17.
+- **S21** OpenSSL exported-symbol lists `util/libcrypto.num` (tag openssl-3.0.0, SHA-256 4968ed9a…7326) and `util/libeay.num` (tag OpenSSL_1_0_2u, SHA-256 c6acf609…4ec4), raw.githubusercontent.com/openssl/openssl. Fetched 2026-12-23. Used by `tools/symbol_names.py` with the mbedTLS, wolfSSL and libsodium headers of the corpus downloads.
+- **S22** ECMA-335, "Common Language Infrastructure (CLI)", 6th edition, June 2012, ecma-international.org PDF, SHA-256 8c1decf6…b1d6; text via pdftotext. Fetched 2026-12-23.
+- **S23** .NET type names: public types of mscorlib.dll and System.Core.dll (.NET Framework v4.0.30319) read with System.Reflection.Metadata, and the .NET 9.0.11 reference pack `System.Security.Cryptography.xml` (SHA-256 6dd27d7e452b3edf…), both installed on this PC. Read 2026-12-23.
 - **S20** NIST SP 800-57 Part 1 Rev. 5, "Recommendation for Key Management: Part 1 - General" (May 2020), nvlpubs.nist.gov PDF, SHA-256 cc323910…b7ad; text via pdftotext. Fetched 2026-12-21.
 
 ---
@@ -242,3 +245,13 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | Hybrid-image field semantics plus a real ARM64X/ARM64EC test image | T3 | Needs your approval (VS ARM64EC build tools, or a sourced binary) |
 | CNG ECDSA signature encoding | T9 | Closed: raw r‖s, verified by experiment (§8) |
 | Multi-signature policy (all vs any) | T9 | Closed: all-must-verify, owner-confirmed 2026-12-09 (SPEC D12) |
+
+## 14. .NET metadata (SPEC D33)
+
+| Fact | Status | Source |
+|---|---|---|
+| CLI header (data directory 14): MetaData RVA and size at 8, Flags at 16 | VERIFIED | S22 II.25.3.3 |
+| Metadata root: signature 0x424A5342, version length at 12, stream count after it; stream header offset, size, NUL-terminated name padded to 4 | VERIFIED | S22 II.24.2.1, II.24.2.2 |
+| `#~`: HeapSizes at 6 (bits 0-2), Valid at 8, row counts from 24 in table order | VERIFIED | S22 II.24.2.6 |
+| Module row = u16 + String + 3 GUID; TypeRef row = ResolutionScope (2 tag bits over Module, ModuleRef, AssemblyRef, TypeRef) + Name + Namespace | VERIFIED | S22 II.22.30, II.22.38, II.24.2.6 |
+| The reader agrees with Microsoft's on every TypeRef row | VERIFIED | `tools/check_clr.py`: 1,525 assemblies, 185,227 rows, 0 differences |

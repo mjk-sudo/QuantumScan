@@ -59,7 +59,7 @@ static int is_whole(qs_buf f, uint64_t off, uint32_t len, uint32_t unit) {
 
 static void label(const qs_db_entry *e, char *out, size_t cap) {
     size_t n = 0;
-    if (e->kind == QS_PK_ANSI || e->kind == QS_PK_UTF16LE || e->kind == QS_PK_CLR_TYPE) {
+    if (e->kind == QS_PK_ANSI || e->kind == QS_PK_UTF16LE || e->kind == QS_PK_CLR_TYPE || e->kind == QS_PK_SYMBOL) {
         uint32_t step = e->kind == QS_PK_UTF16LE ? 2 : 1;
         for (uint32_t j = 0; j < e->pattern_len && n + 1 < cap; j += step) out[n++] = (char)e->pattern[j];
         out[n] = 0;
@@ -107,6 +107,10 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
         qs_evidence target = m->ev[ev[k]]; /* copy: adding evidence may move m->ev */
         if (target.kind == QS_EV_CLR_TYPEREF) { /* the row exists because this module's metadata names the type */
             if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
+            continue;
+        }
+        if (target.kind == QS_EV_EXPORT) { /* an exported function is an entry root itself */
+            *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
             continue;
         }
         if (target.kind == QS_EV_CODE_IMMEDIATE) {
@@ -161,13 +165,70 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
     return QS_RC_OK;
 }
 
+/* SPEC D35: the CNG name L"DH" is also a two-letter code in C runtime and country tables. Alone it makes a
+ * finding only in a module that imports the CNG DLLs (the accuracy survey, docs/m3_log.md). */
+static int only_two_letter_names(const qs_model *m, const qs_sigdb *db, const group *g) {
+    for (uint32_t i = 0; i < g->n; i++) {
+        const qs_evidence *e = &m->ev[g->ev[i]];
+        const qs_db_entry *d = entry_by_id(db, (uint32_t)e->rule_id);
+        if (!d || d->pattern_len > (d->kind == QS_PK_UTF16LE ? 4u : 2u) ||
+            (d->kind != QS_PK_UTF16LE && d->kind != QS_PK_ANSI))
+            return 0;
+    }
+    return 1;
+}
+
+static int imports_cng(const qs_pe_tables *t) {
+    for (uint32_t i = 0; i < t->num_modules; i++) {
+        const char *n = qs_pe_str(t, t->modules[i].name);
+        if (n && (_stricmp(n, "bcrypt.dll") == 0 || _stricmp(n, "ncrypt.dll") == 0)) return 1;
+    }
+    return 0;
+}
+
+static const qs_db_entry *symbol_entry(const qs_sigdb *db, const qs_pe_tables *t, qs_str name) {
+    const char *s = qs_pe_str(t, name);
+    if (!s || !name.len) return NULL;
+    for (uint32_t k = 0; k < db->n; k++) {
+        const qs_db_entry *e = &db->entries[k];
+        if (e->kind == QS_PK_SYMBOL && e->pattern_len == name.len && memcmp(e->pattern, s, name.len) == 0) return e;
+    }
+    return NULL;
+}
+
+static qs_rc add_symbol(qs_analysis *a, const qs_db_entry *e, qs_ev_kind kind, const qs_location *loc, uint32_t length,
+                        const char *other, group *g, int *budget_hit) {
+    if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { *budget_hit = 1; return QS_RC_OK; }
+    qs_evidence ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = (uint16_t)kind;
+    ev.subtype = e->kind;
+    ev.strength = e->strength;
+    ev.rule_id = e->id;
+    ev.rule_version = QS_RULE_DB_MATCH_VERSION;
+    ev.loc = *loc;
+    ev.length = length;
+    char name[128], text[256];
+    label(e, name, sizeof name);
+    snprintf(text, sizeof text, "%s%s%.100s", name, !other ? "" : kind == QS_EV_FORWARDER ? " -> " : " from ", other ? other : "");
+    for (char *c = text; *c; c++)
+        if (*c < 0x20 || *c > 0x7E) *c = '?'; /* the DLL name comes from the file */
+    uint32_t idx;
+    qs_rc rc = qs_model_add_evidence(&a->m, &ev, text, &idx);
+    if (rc == QS_RC_TOO_LARGE) { *budget_hit = 1; return QS_RC_OK; }
+    if (rc == QS_RC_OK && group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+    return rc;
+}
+
 static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
                                const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code,
-                               const qs_pe_clr *clr) {
+                               const qs_pe_clr *clr, const qs_pe_tables *t) {
     qs_model *m = &a->m;
     group api[QS_ALG_COUNT_], impl_g[QS_ALG_COUNT_];
     memset(api, 0, sizeof api);
     memset(impl_g, 0, sizeof impl_g);
+    int cng = imports_cng(t);
+    uint8_t exported[QS_ALG_COUNT_] = {0}; /* SPEC D34: the export table offers this algorithm */
     qs_rc rc = QS_RC_OK;
     enum { CHUNK = 4096 };
     qs_match *out = (qs_match *)malloc(CHUNK * sizeof *out);
@@ -265,6 +326,28 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (group_add(&impl_g[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
     }
 
+    /* SPEC D34: library functions by name. An import (or a forwarder) means this module asks another
+     * one for the algorithm; its evidence is the IAT slot, so code that calls through the slot is a
+     * reference to it. An exported code address means this module offers the function itself. */
+    for (uint32_t i = 0; rc == QS_RC_OK && !budget_hit && i < t->num_entries; i++) {
+        const qs_imp_entry *im = &t->entries[i];
+        const qs_db_entry *e = symbol_entry(db, t, im->name);
+        if (!e) continue;
+        const char *dll = qs_pe_str(t, t->modules[im->module].name);
+        rc = add_symbol(a, e, t->modules[im->module].kind == QS_IMPK_DELAY ? QS_EV_DELAY_IMPORT : QS_EV_IMPORT, &im->slot_loc,
+                        a->pe.magic == 0x20B ? 8u : 4u, dll, &api[e->algorithm], &budget_hit);
+    }
+    for (uint32_t i = 0; rc == QS_RC_OK && !budget_hit && i < t->num_exports; i++) {
+        const qs_exp_entry *x = &t->exports_v[i];
+        if (x->kind != QS_EXPK_CODE && x->kind != QS_EXPK_FORWARDER) continue;
+        const qs_db_entry *e = symbol_entry(db, t, x->name);
+        if (!e) continue;
+        int fwd = x->kind == QS_EXPK_FORWARDER;
+        rc = add_symbol(a, e, fwd ? QS_EV_FORWARDER : QS_EV_EXPORT, fwd ? &x->eat_loc : &x->target_loc, fwd ? 4u : 1u,
+                        fwd ? qs_pe_str(t, x->forwarder) : NULL, fwd ? &api[e->algorithm] : &impl_g[e->algorithm], &budget_hit);
+        if (!fwd) exported[e->algorithm] = 1;
+    }
+
     /* SPEC D33: .NET types of other assemblies that the metadata names */
     for (uint32_t i = 0; rc == QS_RC_OK && !budget_hit && i < clr->rows; i++) {
         qs_clr_typeref r;
@@ -307,17 +390,19 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         for (int fam = 0; fam < 2 && rc == QS_RC_OK; fam++) {
             group *g = fam ? &impl_g[alg] : &api[alg];
             if (g->n == 0) continue;
+            if (!fam && !cng && only_two_letter_names(m, db, g)) continue; /* the evidence stays, without a finding */
             qs_hypothesis h;
             memset(&h, 0, sizeof h);
             h.algorithm = (uint16_t)alg;
             h.asset_class = (uint16_t)(fam ? QS_AC_IMPLEMENTATION : QS_AC_API_DEPENDENCY);
             h.strength = g->strength;
-            h.outcome = (uint8_t)(!fam && g->strength >= QS_STR_MODERATE ? QS_OUT_SUPPORTED : QS_OUT_UNRESOLVED);
+            /* code inside the file: constants and OIDs alone stay UNRESOLVED; a named export is the library's own claim */
+            h.outcome = (uint8_t)((!fam || exported[alg]) && g->strength >= QS_STR_MODERATE ? QS_OUT_SUPPORTED : QS_OUT_UNRESOLVED);
             rc = reach_of(a, code, g->ev, g->n, &h.reach);
             if (rc != QS_RC_OK) break;
             h.runtime = QS_RT_NOT_TESTED;
             h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
-            h.rule_version = 1;
+            h.rule_version = 2; /* 2: SPEC D34 */
             rc = qs_model_add_hypothesis(m, &h, g->ev, g->n, NULL);
             if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
         }
@@ -534,7 +619,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         else
             rc = cov_table(m, QS_STAGE_CLR_METADATA, &clr.info);
     }
-    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL, &clr);
+    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL, &clr, &t);
     if (rc == QS_RC_OK && m->truncated)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, QS_COV_PARTIAL, QS_CR_BUDGET_EXHAUSTED, 0, 0, "model budget");
     free(pk);

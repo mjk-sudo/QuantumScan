@@ -1,7 +1,7 @@
 QuantumScan @VERSION@@FLAVOUR@
 
 Finds quantum-vulnerable public-key cryptography (RSA, DH, DSA, ECDH, ECDSA, X25519, Ed25519) in
-64-bit Windows programs (.exe, .dll, .sys). Files are only read, never run. No network access.
+64-bit, 32-bit and .NET Windows programs (.exe, .dll, .sys). Files are only read, never run. No network access.
 Needs 64-bit Windows 10 or 11. Nothing to install: unzip and run.
 
 Easiest: drag files or a folder onto QuantumScan-Report.cmd. The report opens in your browser.
@@ -18,13 +18,13 @@ Exit codes
   0   complete, no SUPPORTED finding. This does NOT mean "no cryptography".
   1   at least one SUPPORTED finding
   2   partial: something could not be analysed (for example a packed file)
-  3   failed or unsupported (not a PE, 32-bit, missing)
+  3   failed or unsupported (not a PE, ARM64, missing)
   64  wrong usage
   65  signature database refused (changed, expired or signed by someone else)
 
 Limits
   Static evidence only. Packed or encrypted code and encrypted strings can hide cryptography.
-  32-bit and .NET code is not analysed. RSA and DH key sizes are not reported.
+  .NET files: the types they name are read, their code (IL) is not, so they count as partial (2). RSA and DH key sizes are not reported.
 
 Check the download: compare the files with SHA256SUMS.txt
   certutil -hashfile quantumscan.exe SHA256

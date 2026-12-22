@@ -36,6 +36,8 @@
 #define T_NOW 2000u
 static uint8_t g_priv[QS_P384_PRIV_BLOB], g_pub[QS_P384_PUB_BLOB];
 static qs_trusted_key g_key;
+static qs_sigdb g_db_dh; /* only L"DH" (SPEC D35) */
+static qs_sigdb g_db_sym; /* function names of the tbl_* fixtures (SPEC D34) */
 static qs_sigdb g_db, g_db_hdr; /* g_db_hdr: one BYTES pattern = sec_basic.bin's first cert header */
 static const qs_sigdb *g_run_db = &g_db;
 /* edwards25519 d as libsodium fe_25_5 limbs (db/m1_db.tsv id 400, tools/c25519_constants.py) */
@@ -77,6 +79,26 @@ static int setup(void) {
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
     ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_hdr) == QS_DB_OK;
+    qs_dbb_free(&b);
+    static const uint8_t dh[] = {'D', 0, 'H', 0};
+    qs_dbb_init(&b, 1, 1000, 5000);
+    qs_dbb_pattern(&b, 101, QS_PK_UTF16LE, QS_STR_WEAK, QS_ALG_FFDH, QS_PATF_WHOLE_STRING, dh, 4, "src-d", 5);
+    ok = ok && qs_dbb_seal(&b) == QS_RC_OK;
+    qs_dbb_sig_count(&b, 1);
+    ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
+    ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_dh) == QS_DB_OK;
+    qs_dbb_free(&b);
+    static const struct { const char *name; uint16_t alg; } SYM[] = {
+        {"Alpha", QS_ALG_ECDSA}, {"Beta", QS_ALG_DSA}, {"Gamma", QS_ALG_FFDH}, {"CreateFileW", QS_ALG_ED25519},
+        {"BCryptSignHash", QS_ALG_X25519}, {"ExitProces", QS_ALG_RSA}, {"exitprocess", QS_ALG_RSA}};
+    qs_dbb_init(&b, 1, 1000, 5000);
+    for (uint32_t i = 0; i < 7; i++)
+        qs_dbb_pattern(&b, 100 + i, QS_PK_SYMBOL, QS_STR_MODERATE, (uint8_t)SYM[i].alg, 0, (const uint8_t *)SYM[i].name,
+                       (uint16_t)strlen(SYM[i].name), "src-s", 5);
+    ok = ok && qs_dbb_seal(&b) == QS_RC_OK;
+    qs_dbb_sig_count(&b, 1);
+    ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
+    ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_sym) == QS_DB_OK;
     qs_dbb_free(&b);
     g_ready = ok;
     return ok;
@@ -781,6 +803,70 @@ static void check_rejects(void) {
     free(p);
 }
 
+/* SPEC D34: function names in the import and export tables. Exact and case-sensitive; exported data is not
+ * a function; a forwarder is a dependency, an exported function an implementation. */
+static void symbol_names(void) {
+    static const struct { const char *file, *text; uint16_t alg; uint8_t ac; uint16_t kind; uint32_t rva, len; int reach; } X[] = {
+        {"tbl_exp_basic.bin", "Alpha", QS_ALG_ECDSA, QS_AC_IMPLEMENTATION, QS_EV_EXPORT, 0x1010, 1, QS_REACH_POTENTIALLY_REACHABLE},
+        {"tbl_exp_basic.bin", "Beta -> NTDLL.RtlFoo", QS_ALG_DSA, QS_AC_API_DEPENDENCY, QS_EV_FORWARDER, 0, 4, -1},
+        {"tbl_imp32.bin", "CreateFileW from KERNEL32.dll", QS_ALG_ED25519, QS_AC_API_DEPENDENCY, QS_EV_IMPORT, 0x2200, 4, -1},
+        {"tbl_imp32.bin", "BCryptSignHash from bcrypt.dll", QS_ALG_X25519, QS_AC_API_DEPENDENCY, QS_EV_DELAY_IMPORT, 0x2280, 4, -1},
+    };
+    QS_REQUIRE(setup());
+    g_run_db = &g_db_sym;
+    for (int i = 0; i < 4; i++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus(X[i].file, &n);
+        QS_REQUIRE(p != NULL);
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+        QS_CHECK_EQ_U64(a.m.n_hyp, 2);
+        int seen = 0;
+        for (uint32_t h = 0; h < a.m.n_hyp; h++) {
+            if (a.m.hyp[h].algorithm != X[i].alg) continue;
+            seen++;
+            QS_CHECK(a.m.hyp[h].asset_class == X[i].ac && a.m.hyp[h].outcome == QS_OUT_SUPPORTED && a.m.hyp[h].n_ev == 1);
+            if (X[i].reach >= 0) QS_CHECK(a.m.hyp[h].reach == X[i].reach);
+            const qs_evidence *e = &a.m.ev[a.m.hyp_ev[a.m.hyp[h].first_ev]];
+            QS_CHECK(e->kind == X[i].kind && e->length == X[i].len);
+            if (X[i].rva) QS_CHECK_EQ_U64(e->loc.rva, X[i].rva);
+        }
+        QS_CHECK_EQ_U64(seen, 1);
+        char want[96];
+        snprintf(want, sizeof want, "\"%s\"", X[i].text);
+        QS_CHECK(strstr(js, want) != NULL);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+    g_run_db = &g_db;
+}
+
+/* SPEC D35: L"DH" alone is a finding only next to a CNG import (tbl_imp32 delay-loads bcrypt.dll) */
+static void two_letter_name(void) {
+    static const uint8_t tail[] = {0, 0, 'D', 0, 'H', 0, 0, 0};
+    QS_REQUIRE(setup());
+    g_run_db = &g_db_dh;
+    for (int k = 0; k < 2; k++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus(k ? "tbl_imp32.bin" : "clr_basic.bin", &n);
+        QS_REQUIRE(p != NULL);
+        memcpy(p + n, tail, sizeof tail);
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n + sizeof tail, QS_IMPL_AUTO, &a, &js, &jl));
+        uint32_t ev = 0;
+        for (uint32_t i = 0; i < a.m.n_ev; i++) ev += a.m.ev[i].kind == QS_EV_STRING_UTF16;
+        QS_CHECK_EQ_U64(ev, 1);
+        QS_CHECK_EQ_U64(a.m.n_hyp, k);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+    g_run_db = &g_db;
+}
+
 /* SPEC D33: a TypeRef row naming a DB type is API evidence at that row; the same text as raw bytes is not */
 static void clr_types(void) {
     QS_REQUIRE(setup());
@@ -815,7 +901,7 @@ static void clr_types(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_types), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_types), QS_T(symbol_names), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

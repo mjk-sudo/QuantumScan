@@ -63,6 +63,8 @@ typedef enum qs_pat_kind {
                             QS_SIGDB_MAX_IMMEDIATES per DB. */
     QS_PK_CLR_TYPE = 7,  /* SPEC D33: "Namespace.Name" of a .NET type, compared with the TypeRef table
                             (src/pe/pe_clr.c), never by the byte scanner */
+    QS_PK_SYMBOL = 8,    /* SPEC D34: a library function name, compared with the import and export
+                            tables only (exact, case-sensitive), never by the byte scanner */
     QS_PK_COUNT_
 } qs_pat_kind;
 

@@ -1191,7 +1191,7 @@ int wmain(int argc, wchar_t **argv) {
         "analysis failed or input unsupported for at least one input"};
     fprintf(g_human, "exit %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
                      "data-flow analysis, "
-                     "DER key walk, .NET IL, runtime observation, non-ASCII strings, signature validity\n"
+                     "DER key walk, .NET IL (only type references are read), runtime observation, non-ASCII strings, signature validity\n"
                      "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n"
                      "runtime: not tested by design: QuantumScan never runs a scanned file (it may be hostile); "
                      "every finding is static evidence\n",
