@@ -426,3 +426,10 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Dependency chains: first test run showed a redundant chain back into a module the import already reaches directly (b -> c!G -> b!F -> c!G2); rule tightened (a module reached directly or by a shorter chain is done) in the code and in the checker. Unit test with 4 modules, a cycle, two crypto functions in one module and an unreached finding; 7/7 compiling planted bugs caught.
 - certutil + crypt32 + ncrypt + bcrypt: 70 imports reach crypto directly, 99 chains through a further module, e.g. certutil -> crypt32!CryptSignMessage -> ncrypt!NCryptSignHash.
 - HTML report checked in the browser pane: 4 reports + map listed, map page renders 5 sections, no console errors. Data is embedded as JSON (`</` escaped) and shown with text nodes only.
+
+## Production packaging (SPEC D31, 2026-12-23)
+
+- Large folder (320 files, Common Files + the VS x64 tools): was over 110 s (did not finish), now 29 s. Causes: one worker at a time, and the dependency map repeating a name lookup for every pair of modules (output byte-identical after the fix, 40 System32 modules). All 320 reports equal those of the sequential run. report.html 202 MB -> 4.9 MB (call graph only in json\).
+- Tests: Debug 32/32, Release 30/30, ASan 32/32, msvc-dist package tests passed; test_cli compares --jobs 1, 2, 7 and 64.
+- Fuzzing, 1800 s each, 0 crashes, timeouts or slow units: fuzz_pe 29,298 inputs (only 16/s), fuzz_worker_proto 13.1 M, fuzz_cbom 5.2 M. Then the CI fuzz step on commit c0309a2: 6 harnesses, 30 s, 0 crashes. fuzz_db, fuzz_der and fuzz_x86 had no new 30-minute run.
+- Not done: a PC without Visual Studio, code signing, a real release key, licence. src/core/depmap.c has no fuzz harness; it reads only reports that passed qs_report_check.
