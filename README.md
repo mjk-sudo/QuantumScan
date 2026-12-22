@@ -1,7 +1,7 @@
 # QuantumScan
 
 A static scanner that finds **quantum-vulnerable public-key cryptography** (RSA, DH, DSA,
-ECDH, ECDSA, X25519, Ed25519) in Windows x64 programs and DLLs. It never runs the files it
+ECDH, ECDSA, X25519, Ed25519) in Windows programs and DLLs (64-bit, 32-bit and .NET). It never runs the files it
 scans: each file is read by a sandboxed worker process and every report is checked again by
 the main program.
 
@@ -99,8 +99,15 @@ command-line and schema tests in each, and runs every fuzzer for 30 seconds.
 - `docs/SPEC.md`: the specification and decision log (D1 to D30)
 - `docs/M1_REPORT.md`: milestone 1 report; `docs/m2_log.md`, `docs/m3_log.md`: later work, with measured results
 
+## Accuracy
+
+Measured with `tools/accuracy_survey.py` on installed software kept out of rule writing (16,530 files):
+56 of 56 known (file, algorithm) pairs found, no finding in 1,207 files without crypto. How the truth was
+made, and what it does not cover, is in `docs/m3_log.md` ("Phase 2").
+
 ## Limits
 
 Static analysis only. Calls through function pointers are counted, not followed. There is no
-data-flow analysis yet. A finding means the evidence is present in the file, not that the
+data-flow analysis yet. For .NET files the types they name are read, their code (IL) is not, so they
+always count as partial. Imports by ordinal and functions looked up at run time are not named. A finding means the evidence is present in the file, not that the
 program uses that algorithm at run time.

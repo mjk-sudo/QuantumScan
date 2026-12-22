@@ -433,3 +433,17 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Tests: Debug 32/32, Release 30/30, ASan 32/32, msvc-dist package tests passed; test_cli compares --jobs 1, 2, 7 and 64.
 - Fuzzing, 1800 s each, 0 crashes, timeouts or slow units: fuzz_pe 29,298 inputs (only 16/s), fuzz_worker_proto 13.1 M, fuzz_cbom 5.2 M. Then the CI fuzz step on commit c0309a2: 6 harnesses, 30 s, 0 crashes. fuzz_db, fuzz_der and fuzz_x86 had no new 30-minute run.
 - Not done: a PC without Visual Studio, code signing, a real release key, licence. src/core/depmap.c has no fuzz harness; it reads only reports that passed qs_report_check.
+
+## Phase 2: 32-bit, .NET, function names, accuracy (SPEC D32-D35, 2026-12-23)
+
+- 32-bit: Zydis cross-check on 19 SysWOW64 DLLs, 31,126,879 offsets, 0 mismatches. 24 new x86 corpus builds: verify.py 48/48; against the MAP files 14,916 of 14,929 functions found, 42,695 of 42,868 call sites credited to the right function (99.6%), 0 wrong call sites, paths or import names. SysWOW64: 3,062 files in 62 s, 3,055 COMPLETE (before: nearly all UNSUPPORTED).
+- .NET: `tools/check_clr.py` against System.Reflection.Metadata: 2,114 files, 1,525 with metadata, 185,227 TypeRef rows, 0 differences. End to end on 200 assemblies: every DB type found, nothing extra. A test caught a bug before release: images with no file-backed sections failed the whole scan (VALID_EMPTY was refused by the new reader).
+- First measurement on software no rule had seen (3,618 distinct files under Program Files and the user's Programs folder; truth = named exports / imports with an algorithm prefix, and files with no crypto keyword at all), BEFORE D34:
+  - 12 libraries that export the OpenSSL API: 34 of 60 (file, algorithm) pairs found (RSA 12/12, ECDSA 12/12, FFDH 10/12, DSA 0/12, ECDH 0/12), all UNRESOLVED.
+  - 11 modules that import those functions: 1 of 11 found.
+  - 216 files without any crypto keyword: 0 findings.
+- Cause: imported and exported names were never compared. D34 adds them. After: 60/60 and 11/11 SUPPORTED, 216 still clean. These files are no longer an independent test of D34.
+- The same scan showed 11 wrong FFDH findings resting only on `L"DH"` (C runtime and country tables in CryptoForge, a Borland runtime, Office MSO.DLL). D35 removes them.
+- Hold-out (Visual Studio, Windows Kits, .NET SDK, Microsoft SDKs; kept out of the set above while D34 and D35 were written): `tools/accuracy_survey.py`, 16,530 distinct files, 1,227 with truth: 56 of 56 (file, algorithm) pairs SUPPORTED, 1,207 clean files, 0 false alarms.
+- What these numbers do not say: the positive truth is also based on function names, so after D34 it mostly tests that the tables are read correctly on real files. Statically linked crypto without names is measured only by library text in the first set: Go crypto/rsa 5/5, BoringSSL 11/12 and OpenSSL 20/24 files had a finding (of the 4 OpenSSL files without one, `_hashlib.pyd` uses hashes only, two `ssleay32.dll` import by ordinal; `cpprest_2_10.dll` and the BoringSSL file were not explained). With 0 of 1,207, the 95% upper bound of the false-alarm rate on such files is about 0.25% (rule of three).
+- Limits: imports by ordinal and GetProcAddress are not named; a .NET file is always PARTIAL (exit 2 even when a finding is SUPPORTED, by the documented precedence).

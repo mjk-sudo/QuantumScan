@@ -4,8 +4,8 @@ usage: python -I tools/accuracy_survey.py QUANTUMSCAN DB OUT_DIR ROOT [ROOT...]
 Files are only read. Truth comes from this script's own PE reader:
   offers  a named export with an algorithm prefix (RSA_, DSA_, DH_, ECDSA_, ECDH_, X25519, ED25519_ ...)
   asks    a named import with such a prefix
-  clean   no algorithm, TLS, certificate or crypto keyword, and no RSA / EC OID prefix, anywhere in the
-          file, as ASCII or UTF-16. Any finding there is a false alarm.
+  clean   no algorithm, TLS, certificate or crypto keyword, and no RSA / EC OID prefix, anywhere outside
+          the code signature, as ASCII or UTF-16. Any finding there is a false alarm.
 Files in none of the three groups have no truth here and are not counted. Every .exe, .dll, .pyd and
 .node under the roots is taken once per content hash. Prints recall per algorithm and the false alarms;
 OUT_DIR gets the reports and survey.json. Exit 1 if any expectation fails.
@@ -84,6 +84,16 @@ def pe_names(d):
     return exports, imports
 
 
+def unsigned_part(d):
+    """the file without its Authenticode table (always RSA or EC) and without "publicKeyToken" manifest words"""
+    opt = struct.unpack_from("<I", d, 60)[0] + 24
+    dirs = opt + (112 if struct.unpack_from("<H", d, opt)[0] == 0x20B else 96)
+    at, size = struct.unpack_from("<II", d, dirs + 32)
+    if at and at + size <= len(d):
+        d = d[:at] + d[at + size:]
+    return re.sub(rb"(?i)p\0?u\0?b\0?l\0?i\0?c\0?k\0?e\0?y\0?t\0?o\0?k\0?e\0?n", b"", d)
+
+
 def survey(path):
     try:
         with open(path, "rb") as f:
@@ -94,7 +104,8 @@ def survey(path):
     if names is None:
         return None
     offers, asks = (sorted({a for a, rx in PREFIX for n in ns if rx.match(n)}) for ns in names)
-    clean = not KEYWORD.search(d) and not KEYWORD.search(d.replace(b"\0", b""))
+    body = unsigned_part(d)
+    clean = not KEYWORD.search(body) and not KEYWORD.search(body.replace(b"\0", b""))
     return {"path": path, "sha256": hashlib.sha256(d).hexdigest(), "offers": offers, "asks": asks, "clean": clean}
 
 
