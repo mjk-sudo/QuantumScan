@@ -3,6 +3,7 @@ rem QuantumScan local CI: build + test every testable preset. Stops at the first
 rem Then builds the libFuzzer harnesses (msvc-fuzz) and runs each for 30 s on fresh seeds (T10).
 setlocal EnableExtensions
 set "HERE=%~dp0"
+if not defined CTEST_PARALLEL_LEVEL set "CTEST_PARALLEL_LEVEL=3"
 
 for %%p in (msvc-debug msvc-release msvc-asan) do (
   echo ================ %%p ================

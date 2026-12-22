@@ -8,6 +8,7 @@ binaries. Every check prints one line; exit 0 only if all pass.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -292,6 +293,69 @@ def main():
             supported_seen = supported_seen or ("SUPPORTED" in [o for _, o in cf])
         check("CBOM components match report findings", same)
         check("ecdh sample CBOM has a SUPPORTED component", supported_seen)
+
+        # --- --report-dir / --recurse / --html: one folder, one page, nothing skipped silently ---
+        tree = os.path.join(work, "tree")
+        os.makedirs(os.path.join(tree, "sub", "deep"))
+        shutil.copy(plain, os.path.join(tree, "a.exe"))
+        shutil.copy(found, os.path.join(tree, "sub", "b.DLL"))
+        shutil.copy(notpe, os.path.join(tree, "sub", "ignored.txt"))
+        # a hostile section name: raw "<!--" or "</script" inside the page would break or escape it
+        with open(plain, "rb") as f:
+            evil = f.read()
+        at = evil.find(b".text\0\0\0")
+        assert at > 0, "test PE has no .text section"
+        with open(os.path.join(tree, "sub", "deep", "evil.sys"), "wb") as f:
+            f.write(evil[:at] + b"<!--</s>" + evil[at + 8:])
+        with open(os.path.join(REPO, "tools", "viewer", "report-viewer.html"), encoding="utf-8", newline="") as f:
+            viewer = f.read()
+        rd = os.path.join(work, "out")
+        rc, out, err = run(["--db", DB, "--recurse", "--report-dir", rd, tree], state)
+        check("report-dir: exit code is the worst file's", rc == 1, f"rc={rc} {err[-200:]}")
+        want = ["0001_a.exe", "0002_b.DLL", "0003_evil.sys"]
+        got = sorted(os.listdir(os.path.join(rd, "json"))) if os.path.isdir(rd) else []
+        check("recurse: every .exe/.dll/.sys, nothing else", got == [w + ".json" for w in want], str(got))
+        got = sorted(os.listdir(os.path.join(rd, "cbom"))) if os.path.isdir(rd) else []
+        check("report-dir: one CBOM per file", got == [w + ".cdx.json" for w in want], str(got))
+        with open(os.path.join(rd, "report.html"), encoding="utf-8", newline="") as f:
+            page = f.read()
+        m = re.search(r'<script id="qs-embedded" type="application/json">(.*?)</script>\n', page, re.S)
+        docs = json.loads(m.group(1)) if m else []
+        check("html: reports and dependency map embedded",
+              [d["name"] for d in docs] == [w + ".json" for w in want] + ["dependency-map.json"], str([d["name"] for d in docs]))
+        check("html: the rest is the viewer, byte for byte", m is not None and page.replace(m.group(0), "", 1) == viewer)
+        check("html: no raw '<' in embedded data", m is not None and "<" not in m.group(1))
+        full = [json.load(open(os.path.join(rd, "json", w + ".json"), encoding="utf-8")) for w in want]
+        had_graph = [f.pop("call_graph", None) is not None for f in full]
+        check("html: embedded reports equal the JSON files minus the call graph",
+              len(docs) == 4 and all(had_graph) and [d["doc"] for d in docs[:3]] == full)
+        check("html: hostile section name kept as data", "<!--</s>" in json.dumps(docs[2]["doc"]) if len(docs) > 2 else False)
+        # --- --jobs: any number of parallel workers gives the same reports in the same order ---
+        many = [plain, found, partial, notpe, os.path.join(work, "nope.bin")] * 6
+
+        def stable(jobs, extra=()):
+            rc, out, err = run(["--db", DB, "--jobs", str(jobs), "--jsonl"] + list(extra) + many, state)
+            reps = jsonl_reports(out)
+            return rc, [(r["run_metadata"]["input_path"], r["canonical"]) for r in reps], err.count("\n[")
+
+        one = stable(1)
+        check("jobs 1: every input reported in order", [p for p, _ in one[1]] == many and one[0] == 3, f"rc={one[0]} n={len(one[1])}")
+        for n in (2, 7, 64):
+            check(f"jobs {n}: identical to jobs 1", stable(n) == one)
+        rc, out, _ = run(["--db", DB, "--jobs", "4", "--worker", FAULTY, "--worker-fault", "crash", "--jsonl"] + many[:8], state)
+        reps = jsonl_reports(out)
+        check("jobs 4: crashing workers are all reported FAILED", rc == 3 and len(reps) == 8 and
+              all(r["canonical"]["result"] == "FAILED" for r in reps), f"rc={rc} n={len(reps)}")
+        for bad in ("0", "65", "x"):
+            rc, _, _ = run(["--db", DB, "--jobs", bad, plain], state)
+            check(f"jobs {bad} is a usage error", rc == 64, f"rc={rc}")
+        rc, _, err = run(["--db", DB, "--recurse", os.path.join(tree, "sub", "deep", "none")], state)
+        check("recurse on a missing folder fails", rc == 3, f"rc={rc}")
+        os.mkdir(os.path.join(work, "empty"))
+        rc, _, err = run(["--db", DB, "--recurse", os.path.join(work, "empty")], state)
+        check("recurse on an empty folder is not a clean result", rc == 3 and "no .exe" in err, f"rc={rc} {err[-200:]}")
+        rc, _, err = run(["--db", DB, "--html", os.path.join(work, "no_dir", "x.html"), plain], state)
+        check("unwritable --html is refused before scanning", rc == 64 and "cannot write" in err, f"rc={rc}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"{checks - failures}/{checks} checks passed")

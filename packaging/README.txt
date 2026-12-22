@@ -1,0 +1,32 @@
+QuantumScan @VERSION@@FLAVOUR@
+
+Finds quantum-vulnerable public-key cryptography (RSA, DH, DSA, ECDH, ECDSA, X25519, Ed25519) in
+64-bit Windows programs (.exe, .dll, .sys). Files are only read, never run. No network access.
+Needs 64-bit Windows 10 or 11. Nothing to install: unzip and run.
+
+Easiest: drag files or a folder onto QuantumScan-Report.cmd. The report opens in your browser.
+
+Command line
+  quantumscan.exe C:\path\to\file.dll
+  quantumscan.exe --recurse --report-dir C:\out "C:\Program Files\SomeApp"
+  quantumscan.exe --compare old.json new.json
+
+  C:\out then holds report.html (open it), json\ (one report per file), cbom\ (CycloneDX 1.6)
+  and dependency-map.json.
+
+Exit codes
+  0   complete, no SUPPORTED finding. This does NOT mean "no cryptography".
+  1   at least one SUPPORTED finding
+  2   partial: something could not be analysed (for example a packed file)
+  3   failed or unsupported (not a PE, 32-bit, missing)
+  64  wrong usage
+  65  signature database refused (changed, expired or signed by someone else)
+
+Limits
+  Static evidence only. Packed or encrypted code and encrypted strings can hide cryptography.
+  32-bit and .NET code is not analysed. RSA and DH key sizes are not reported.
+
+Check the download: compare the files with SHA256SUMS.txt
+  certutil -hashfile quantumscan.exe SHA256
+The signature database expires on @EXPIRES@; after that the scanner refuses it until you
+get a new m1.qsdb.

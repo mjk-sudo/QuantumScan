@@ -38,7 +38,7 @@ def main():
     docs.sort(key=lambda x: SCHEMAS.index(x["doc"]["schema"]))
     viewer = os.path.join(os.path.dirname(os.path.abspath(__file__)), "viewer", "report-viewer.html")
     html = open(viewer, encoding="utf-8").read()
-    data = json.dumps(docs, ensure_ascii=True).replace("</", "<\\/").replace("<!--", "<\\!--")
+    data = json.dumps(docs, ensure_ascii=True).replace("<", "\\u003c")
     tag = '<script>\n"use strict";'
     if html.count(tag) != 1:
         tag = tag.replace("\n", "\r\n")

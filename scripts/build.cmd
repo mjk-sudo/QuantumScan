@@ -3,7 +3,7 @@ rem QuantumScan build wrapper: locate VS, enter a vcvars64 environment, verify t
 rem toolchain, then configure / build / (optionally) test one CMake preset.
 rem
 rem   scripts\build.cmd [preset] [build|test] [extra -D cmake args...]
-rem   preset: msvc-debug (default) | msvc-release | msvc-asan | msvc-fuzz
+rem   preset: msvc-debug (default) | msvc-release | msvc-asan | msvc-fuzz | msvc-dist (docs\RELEASE.md)
 rem
 rem Exit codes: 0 ok, otherwise the failing step's code; 70 VS not found,
 rem 71 wrong link.exe, 72 wrong cl.exe, 64 usage error.
@@ -14,7 +14,7 @@ if "%PRESET%"=="" set "PRESET=msvc-debug"
 set "ACTION=%~2"
 if "%ACTION%"=="" set "ACTION=build"
 
-for %%p in (msvc-debug msvc-release msvc-asan msvc-fuzz) do if /i "%PRESET%"=="%%p" goto :preset_ok
+for %%p in (msvc-debug msvc-release msvc-asan msvc-fuzz msvc-dist) do if /i "%PRESET%"=="%%p" goto :preset_ok
 echo [build] ERROR: unknown preset "%PRESET%" 1>&2
 exit /b 64
 :preset_ok

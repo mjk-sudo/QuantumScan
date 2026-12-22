@@ -9,3 +9,4 @@
 *.bat text eol=crlf
 *.bin binary
 *.qsdb binary
+*.html text eol=lf

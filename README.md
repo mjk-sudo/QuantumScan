@@ -27,7 +27,8 @@ scripts\build.cmd msvc-debug
 ```
 
 Use the **Debug** build for scanning: the signature DB is signed with a development key that
-only Debug builds trust. Release builds refuse it on purpose.
+only Debug builds trust. Release builds refuse it on purpose; for a zip that runs on any 64-bit
+Windows 10/11 PC, see [docs/RELEASE.md](docs/RELEASE.md) (`scripts\package.ps1`).
 
 ## Use
 
@@ -38,6 +39,10 @@ quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.dll
 
 | Option | Adds |
 |---|---|
+| `--report-dir DIR` | everything in one folder: JSON, CBOM, dependency map and `report.html` (no Python needed) |
+| `--recurse` | a folder argument stands for every `.exe`, `.dll` and `.sys` below it |
+| `--html FILE` | only the self-contained HTML page |
+| `--jobs N` | files analysed at the same time (default: from CPU count and free memory); same output for any N |
 | `--json-dir DIR` / `--jsonl` | a JSON report per file (always with a coverage **heatmap**) |
 | `--cbom-dir DIR` | a CycloneDX 1.6 CBOM per file |
 | `--call-graph` | the interprocedural call graph and **exposure paths** (entry point to crypto code) |

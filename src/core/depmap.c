@@ -24,6 +24,8 @@ typedef struct mod {
     pair *sinks; uint32_t n_sinks;      /* (sink function, finding id) */
     pair *iedges; uint32_t n_iedges;    /* (caller, import id): calls to imported functions, sorted by caller */
     uint32_t *impnode; uint32_t n_imp;  /* import id -> its JSON node (0 = none) */
+    uint32_t *imptgt;                   /* import id -> module_named() of its module (cache) */
+    uint32_t *impsites;                 /* import id -> call sites over all its edges */
 } mod;
 
 static span str_of(const qs_jv *d, uint32_t n) {
@@ -130,15 +132,19 @@ static int load(mod *m, const char *text, size_t len) {
     m->n_imp = d->v[m->im].count;
     m->impnode = (uint32_t *)calloc((size_t)m->n_imp + 1, sizeof *m->impnode);
     m->iedges = (pair *)malloc(((size_t)ne + 1) * sizeof *m->iedges);
-    if (!m->impnode || !m->iedges) return -1;
+    m->imptgt = (uint32_t *)malloc(((size_t)m->n_imp + 1) * sizeof *m->imptgt);
+    m->impsites = (uint32_t *)calloc((size_t)m->n_imp + 1, sizeof *m->impsites);
+    if (!m->impnode || !m->iedges || !m->imptgt || !m->impsites) return -1;
     for (uint32_t s = d->v[m->im].first; s; s = d->v[s].next) {
         uint64_t id = u_of(d, qs_jv_get(d, s, "id"));
         if (id < m->n_imp) m->impnode[id] = s;
     }
     for (uint32_t s = d->v[m->ed].first; s; s = d->v[s].next) {
         uint32_t ie = qs_jv_get(d, s, "import");
-        if (ie && d->v[ie].type == QS_JV_INT && d->v[ie].u < m->n_imp)
+        if (ie && d->v[ie].type == QS_JV_INT && d->v[ie].u < m->n_imp) {
             m->iedges[m->n_iedges++] = (pair){(uint32_t)u_of(d, qs_jv_get(d, s, "caller")), (uint32_t)d->v[ie].u};
+            m->impsites[d->v[ie].u] += (uint32_t)u_of(d, qs_jv_get(d, s, "sites"));
+        }
     }
     if (m->n_iedges > 1) qsort(m->iedges, m->n_iedges, sizeof *m->iedges, pair_cmp);
     for (uint32_t x = d->v[m->xp].first; x; x = d->v[x].next) {
@@ -157,6 +163,8 @@ static void unload(mod *m) {
     free(m->sinks);
     free(m->iedges);
     free(m->impnode);
+    free(m->imptgt);
+    free(m->impsites);
     memset(m, 0, sizeof *m);
 }
 
@@ -244,6 +252,15 @@ static uint32_t module_named(const mod *ms, uint32_t n, span name) {
     return hit;
 }
 
+/* module_named for import node s of module a. Import ids are unique and dense in a checked report
+   (report_check.h); a node that breaks that is simply looked up again. */
+static uint32_t import_target(const mod *ms, uint32_t n, uint32_t a, uint32_t s) {
+    const qs_jv *d = &ms[a].d;
+    uint64_t id = u_of(d, qs_jv_get(d, s, "id"));
+    if (id < ms[a].n_imp && ms[a].impnode[id] == s) return ms[a].imptgt[id];
+    return module_named(ms, n, str_of(d, qs_jv_get(d, s, "module")));
+}
+
 static span finding_alg(const mod *m, uint32_t id) {
     uint32_t k = 0;
     for (uint32_t f = m->findings ? m->d.v[m->findings].first : 0; f; f = m->d.v[f].next, k++)
@@ -314,7 +331,7 @@ static void expand(cgraph *g, const mod *ms, uint32_t n, uint32_t id, uint32_t *
             uint32_t s = m->impnode[m->iedges[k].b], cb, r2, hops, dup = 0;
             if (!s) continue;
             span nm = str_of(&m->d, qs_jv_get(&m->d, s, "name"));
-            uint32_t b0 = module_named(ms, n, str_of(&m->d, qs_jv_get(&m->d, s, "module")));
+            uint32_t b0 = m->imptgt[m->iedges[k].b];
             if (b0 >= n || !nm.p || !resolve(ms, n, b0, nm, &cb, &r2, &hops)) continue;
             uint32_t t = node_get(g, cb, r2, nm);
             if (t == UINT32_MAX) continue;
@@ -341,9 +358,14 @@ qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens
         if (l < 0) rc = QS_RC_NO_MEMORY;
         if (ms[i].n_funcs > maxf) maxf = ms[i].n_funcs;
     }
+    for (uint32_t i = 0; i < n && rc == QS_RC_OK; i++)
+        for (uint32_t k = 0; ms[i].has_cg && k < ms[i].n_imp; k++)
+            ms[i].imptgt[k] = module_named(ms, n, str_of(&ms[i].d, qs_jv_get(&ms[i].d, ms[i].impnode[k], "module")));
+    typedef struct dep_sum { uint32_t imported, resolved, forwarded, sites; } dep_sum;
+    dep_sum *sum = (dep_sum *)malloc(((size_t)n + 1) * sizeof *sum); /* one importing module's totals per target */
     uint32_t *dist = (uint32_t *)malloc(((size_t)maxf + 1) * sizeof *dist);
     uint32_t *queue = (uint32_t *)malloc(((size_t)maxf + 1) * sizeof *queue);
-    if (!dist || !queue) rc = QS_RC_NO_MEMORY;
+    if (!dist || !queue || !sum) rc = QS_RC_NO_MEMORY;
     if (rc != QS_RC_OK) goto out;
 
     qs_json_obj_begin(j);
@@ -385,20 +407,18 @@ qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens
     for (uint32_t a = 0; a < n; a++) {
         if (!ms[a].has_cg) continue;
         const qs_jv *d = &ms[a].d;
+        memset(sum, 0, (size_t)n * sizeof *sum);
+        for (uint32_t s = d->v[ms[a].im].first; s; s = d->v[s].next) {
+            uint32_t b = import_target(ms, n, a, s), r, rb, hops;
+            if (b >= n) continue;
+            sum[b].imported++;
+            span nm = str_of(d, qs_jv_get(d, s, "name"));
+            if (nm.p && resolve(ms, n, b, nm, &rb, &r, &hops)) sum[b].resolved++, sum[b].forwarded += hops > 0;
+            uint64_t id = u_of(d, qs_jv_get(d, s, "id"));
+            if (id < ms[a].n_imp) sum[b].sites += ms[a].impsites[id];
+        }
         for (uint32_t b = 0; b < n; b++) {
-            uint32_t imported = 0, resolved = 0, forwarded = 0, sites = 0;
-            for (uint32_t s = d->v[ms[a].im].first; s; s = d->v[s].next) {
-                if (module_named(ms, n, str_of(d, qs_jv_get(d, s, "module"))) != b) continue;
-                imported++;
-                uint32_t r, rb, hops;
-                span nm = str_of(d, qs_jv_get(d, s, "name"));
-                if (nm.p && resolve(ms, n, b, nm, &rb, &r, &hops)) resolved++, forwarded += hops > 0;
-                uint64_t id = u_of(d, qs_jv_get(d, s, "id"));
-                for (uint32_t e = d->v[ms[a].ed].first; e; e = d->v[e].next) {
-                    uint32_t ie = qs_jv_get(d, e, "import");
-                    if (ie && d->v[ie].u == id) sites += (uint32_t)u_of(d, qs_jv_get(d, e, "sites"));
-                }
-            }
+            uint32_t imported = sum[b].imported, resolved = sum[b].resolved, forwarded = sum[b].forwarded, sites = sum[b].sites;
             if (!imported) continue;
             qs_json_obj_begin(j);
             qs_json_ku64(j, "from", a);
@@ -421,7 +441,7 @@ qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens
         const qs_jv *d = &ms[a].d;
         for (uint32_t s = d->v[ms[a].im].first; s; s = d->v[s].next) {
             span mn = str_of(d, qs_jv_get(d, s, "module"));
-            uint32_t b = module_named(ms, n, mn);
+            uint32_t b = import_target(ms, n, a, s);
             if (b < n) continue;
             int seen = 0; /* first import of this module name in this report only */
             for (uint32_t t = d->v[ms[a].im].first; t != s; t = d->v[t].next) {
@@ -452,7 +472,7 @@ qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens
         if (!ms[a].has_cg) continue;
         const qs_jv *d = &ms[a].d;
         for (uint32_t s = d->v[ms[a].im].first; s; s = d->v[s].next) {
-            uint32_t b = module_named(ms, n, str_of(d, qs_jv_get(d, s, "module"))), r, rb, hops;
+            uint32_t b = import_target(ms, n, a, s), r, rb, hops;
             if (b >= n) continue;
             span nm = str_of(d, qs_jv_get(d, s, "name")), tg;
             if (nm.p && resolve(ms, n, b, nm, &rb, &r, &hops)) continue;
@@ -480,7 +500,7 @@ qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens
         if (!ms[a].has_cg) continue;
         const qs_jv *d = &ms[a].d;
         for (uint32_t s = d->v[ms[a].im].first; s; s = d->v[s].next) {
-            uint32_t b0 = module_named(ms, n, str_of(d, qs_jv_get(d, s, "module"))), r, b, hops;
+            uint32_t b0 = import_target(ms, n, a, s), r, b, hops;
             span nm = str_of(d, qs_jv_get(d, s, "name"));
             if (b0 >= n || !nm.p || !resolve(ms, n, b0, nm, &b, &r, &hops) || ms[b].n_sinks == 0) continue;
             bfs(&ms[b], r, dist, queue);
@@ -553,7 +573,7 @@ qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens
             if (!ms[a].has_cg) continue;
             const qs_jv *d = &ms[a].d;
             for (uint32_t s = d->v[ms[a].im].first; s && !g.oom; s = d->v[s].next) {
-                uint32_t b0 = module_named(ms, n, str_of(d, qs_jv_get(d, s, "module"))), r, b, hops;
+                uint32_t b0 = import_target(ms, n, a, s), r, b, hops;
                 span nm = str_of(d, qs_jv_get(d, s, "name"));
                 if (b0 >= n || !nm.p || !resolve(ms, n, b0, nm, &b, &r, &hops)) continue;
                 uint32_t n0 = node_get(&g, b, r, nm);
@@ -621,6 +641,7 @@ out:
     for (uint32_t i = 0; i < n; i++) unload(&ms[i]);
     free(ms);
     free(dist);
+    free(sum);
     free(queue);
     return rc;
 }

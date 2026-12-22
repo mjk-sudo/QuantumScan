@@ -16,13 +16,15 @@
     { "name": "msvc-debug",   "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" } },
     { "name": "msvc-release", "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" } },
     { "name": "msvc-asan",    "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "QS_ASAN": "ON" } },
-    { "name": "msvc-fuzz",    "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "QS_FUZZ": "ON" } }
+    { "name": "msvc-fuzz",    "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "QS_FUZZ": "ON" } },
+    { "name": "msvc-dist",    "inherits": "base", "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded" } }
   ],
   "buildPresets": [
     { "name": "msvc-debug",   "configurePreset": "msvc-debug" },
     { "name": "msvc-release", "configurePreset": "msvc-release" },
     { "name": "msvc-asan",    "configurePreset": "msvc-asan" },
-    { "name": "msvc-fuzz",    "configurePreset": "msvc-fuzz" }
+    { "name": "msvc-fuzz",    "configurePreset": "msvc-fuzz" },
+    { "name": "msvc-dist",    "configurePreset": "msvc-dist" }
   ],
   "testPresets": [
     {
@@ -33,6 +35,7 @@
     },
     { "name": "msvc-debug",   "inherits": "base-test", "configurePreset": "msvc-debug" },
     { "name": "msvc-release", "inherits": "base-test", "configurePreset": "msvc-release" },
-    { "name": "msvc-asan",    "inherits": "base-test", "configurePreset": "msvc-asan" }
+    { "name": "msvc-asan",    "inherits": "base-test", "configurePreset": "msvc-asan" },
+    { "name": "msvc-dist",    "inherits": "base-test", "configurePreset": "msvc-dist" }
   ]
 }

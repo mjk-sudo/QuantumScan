@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(QuantumScan VERSION 0.0.1 LANGUAGES C ASM_MASM)
+project(QuantumScan VERSION 0.9.0 LANGUAGES C ASM_MASM RC)
 
 if(NOT MSVC OR CMAKE_C_COMPILER_ID STREQUAL "Clang")
   message(FATAL_ERROR "QuantumScan M1 requires MSVC cl.exe (use scripts\\build.cmd)")
@@ -198,12 +198,40 @@ target_link_libraries(qs-worker PRIVATE qs_core)
 add_executable(qs-worker-faulty src/app/worker.c)
 target_compile_definitions(qs-worker-faulty PRIVATE QS_WORKER_FAULTS)
 target_link_libraries(qs-worker-faulty PRIVATE qs_core)
-add_executable(quantumscan src/app/controller.c)
+# The offline report viewer is embedded as a resource, so --html needs neither Python nor extra files.
+file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}/tools/viewer/report-viewer.html" QS_VIEWER_HTML)
+configure_file(src/app/quantumscan.rc.in "${CMAKE_BINARY_DIR}/generated/quantumscan.rc" @ONLY)
+set_property(SOURCE "${CMAKE_BINARY_DIR}/generated/quantumscan.rc" PROPERTY OBJECT_DEPENDS "${QS_VIEWER_HTML}")
+add_executable(quantumscan src/app/controller.c "${CMAKE_BINARY_DIR}/generated/quantumscan.rc")
 target_link_libraries(quantumscan PRIVATE qs_core shell32 ole32 advapi32 bcrypt)
+
+# Release builds (docs/RELEASE.md): the owner's PUBLIC key; the private key is never needed to build.
+set(QS_RELEASE_PUB "" CACHE FILEPATH "Release DB public key (qsdb-tool keygen NAME --out DIR)")
+set(QS_RELEASE_SIGNER "" CACHE STRING "Signer id of the release DB")
+if(QS_RELEASE_PUB)
+  if(NOT EXISTS "${QS_RELEASE_PUB}" OR NOT QS_RELEASE_SIGNER)
+    message(FATAL_ERROR "QS_RELEASE_PUB needs an existing .pub file and QS_RELEASE_SIGNER")
+  endif()
+  if(QS_EMBED_DEV_KEY)
+    message(FATAL_ERROR "a build trusts either the release key or the DEV-ONLY key, never both")
+  endif()
+  set(QS_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
+  add_custom_command(
+    OUTPUT "${QS_GEN_DIR}/qs_db_pubkey.h"
+    COMMAND qsdb-tool pubkey-header "${QS_RELEASE_PUB}" ${QS_RELEASE_SIGNER} "${QS_GEN_DIR}/qs_db_pubkey.h"
+    DEPENDS qsdb-tool "${QS_RELEASE_PUB}"
+    COMMENT "Embedding the release DB public key")
+  add_custom_target(qs_db_pubkey DEPENDS "${QS_GEN_DIR}/qs_db_pubkey.h")
+  foreach(_t quantumscan qs-worker qs-worker-faulty)
+    add_dependencies(${_t} qs_db_pubkey)
+    target_include_directories(${_t} PRIVATE "${QS_GEN_DIR}")
+    target_compile_definitions(${_t} PRIVATE QS_HAVE_DB_PUBKEY)
+  endforeach()
+endif()
 
 # Trusted DB key: the DEV-ONLY public key from `qsdb-tool keygen`, embedded only in Debug
 # builds (SPEC §7). Builds without it trust no key and refuse every DB (exit 65).
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" AND NOT QS_RELEASE_PUB)
   set(_qs_embed_default ON)
 else()
   set(_qs_embed_default OFF)
@@ -217,16 +245,16 @@ set(QS_HAVE_DEV_DB OFF)
 if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
   set(QS_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
   add_custom_command(
-    OUTPUT "${QS_GEN_DIR}/qs_dev_pubkey.h"
+    OUTPUT "${QS_GEN_DIR}/qs_db_pubkey.h"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${QS_GEN_DIR}"
-    COMMAND qsdb-tool pubkey-header "${QS_DEV_PUB}" ${QS_DEV_SIGNER} "${QS_GEN_DIR}/qs_dev_pubkey.h"
+    COMMAND qsdb-tool pubkey-header "${QS_DEV_PUB}" ${QS_DEV_SIGNER} "${QS_GEN_DIR}/qs_db_pubkey.h"
     DEPENDS qsdb-tool "${QS_DEV_PUB}"
     COMMENT "Embedding the DEV-ONLY DB public key")
-  add_custom_target(qs_dev_pubkey DEPENDS "${QS_GEN_DIR}/qs_dev_pubkey.h")
+  add_custom_target(qs_db_pubkey DEPENDS "${QS_GEN_DIR}/qs_db_pubkey.h")
   foreach(_t quantumscan qs-worker qs-worker-faulty)
-    add_dependencies(${_t} qs_dev_pubkey)
+    add_dependencies(${_t} qs_db_pubkey)
     target_include_directories(${_t} PRIVATE "${QS_GEN_DIR}")
-    target_compile_definitions(${_t} PRIVATE QS_HAVE_DEV_PUBKEY)
+    target_compile_definitions(${_t} PRIVATE QS_HAVE_DB_PUBKEY)
   endforeach()
   if(EXISTS "${QS_DEV_KEY}")
     # The M1 DB, built from the cited manifest and signed with the dev key at build time.

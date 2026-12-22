@@ -5,7 +5,7 @@
 #define QS_VERSION_MAJOR 0
 #define QS_VERSION_MINOR 0
 #define QS_VERSION_PATCH 1
-#define QS_VERSION_STRING "0.0.1-m1"
+#define QS_VERSION_STRING "0.9.0"
 
 #ifdef __cplusplus
 extern "C" {
