@@ -47,6 +47,9 @@ artifact there and let the exit code fail the job. No SARIF viewer has been trie
 
 ## GitHub Actions (example, not tried on GitHub)
 
+This is for checking your own program. The workflow that builds and tests QuantumScan itself is
+`.github/workflows/ci.yml`; its steps passed on a fresh clone for Debug and Release, on GitHub it has not run.
+
     - name: Quantum-vulnerable cryptography
       shell: pwsh
       run: |

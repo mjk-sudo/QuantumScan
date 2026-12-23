@@ -50,6 +50,9 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
 - Encrypted names: the scanner interprets each function for a moment and finds names that it decodes by itself
   (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm. ARM64 programs are not supported.
 - Values that come from variables or other functions are often not determined; the report says so.
+- Only Windows program files are read. Not opened: installers (.msi), archives (.zip, .jar, .nupkg), scripts and Java or
+  Python code. Unpack them first; Java and Python source stays unread.
+- Go programs changed by an obfuscator such as garble: their function names are gone.
 - Not read: Java key stores, one-line OpenSSH public keys, keys on other curves than those listed in `docs/SPEC.md` (D43, D48, D51).
 
 ## Problems
@@ -59,4 +62,6 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
 | signature DB refused (65) | the database is expired or damaged: get a new `m1.qsdb`, check the clock |
 | NOT_PE, ARCH | the file is not a supported Windows program |
 | ACCESS_DENIED | run from an account that may read the file |
+| SHARING_VIOLATION | another program has the file open for writing: close it and scan again |
+| TOO_LARGE | files above 2 GB are not read |
 | Windows SmartScreen warns | compare the hashes with `SHA256SUMS.txt` |

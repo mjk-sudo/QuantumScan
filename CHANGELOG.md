@@ -11,7 +11,8 @@ First version meant for use outside the project.
 **Finds** RSA, DH, DSA, ECDH, ECDSA, X25519 and Ed25519 by Windows API names, function names, object
 identifiers, curve constants, .NET and BouncyCastle calls; the algorithm and key size passed to Windows key
 functions; stored keys and certificates with their size (PEM, DER, Windows blobs, OpenSSH); encrypted keys and
-PKCS#12 stores as notes; ML-KEM, ML-DSA and SLH-DSA where they are present.
+PKCS#12 stores as notes; the crypto functions of Go programs, also stripped ones; names of SSH methods and TLS
+cipher suites (as weak evidence); ML-KEM, ML-DSA and SLH-DSA where they are present.
 
 **Reports** in the terminal, HTML, JSON, CycloneDX 1.6 and SARIF 2.1.0: call graph, paths from the entry point,
 dependency map, comparison of two versions, build check with policy and baseline, inventory of several computers.
@@ -19,6 +20,9 @@ dependency map, comparison of two versions, build check with policy and baseline
 **Fixed late in this version**
 - Appending many copies of a pattern to a file could hide its other findings (the report failed, exit 3).
 - Export tables with a false entry count, and packed files that run into zero bytes, no longer take seconds.
+- Paths of 260 characters and more are scanned. `--recurse` also takes `.pyd`, `.node`, `.ocx` and other program files.
+- `--json-dir` and `--cbom-dir` make the folder, or refuse before the scan; before, the reports were lost at its end.
+- Numbers such as `--timeout-ms 5x` are refused. Hidden direction marks in file names are not printed.
 - `--help` printed an error; `--help` and `--version` now work.
 
 **Known limits:** see the user guide.
