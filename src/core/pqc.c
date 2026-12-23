@@ -93,11 +93,15 @@ static const alg_info *alg_lookup(const qs_jv *d, uint32_t n) {
     return NULL;
 }
 
-static uint32_t ev_node(const qs_jv *d, uint32_t evs, uint64_t id) {
-    for (uint32_t e = evs ? d->v[evs].first : 0; e; e = d->v[e].next) {
-        uint32_t x = qs_jv_get(d, e, "id");
-        if (x && d->v[x].type == QS_JV_INT && d->v[x].u == id) return e;
-    }
+/* The evidence item with this id. Findings list ids in ascending order, so the search goes on after the item found
+ * last (*at) and only then starts over: a finding can have 100,000 items. */
+static uint32_t ev_node(const qs_jv *d, uint32_t evs, uint64_t id, uint32_t *at) {
+    uint32_t from = *at ? d->v[*at].next : 0;
+    for (int again = 0; again < 2; again++)
+        for (uint32_t e = again ? (evs ? d->v[evs].first : 0) : from; e; e = d->v[e].next) {
+            uint32_t x = qs_jv_get(d, e, "id");
+            if (x && d->v[x].type == QS_JV_INT && d->v[x].u == id) return *at = e;
+        }
     return 0;
 }
 
@@ -126,9 +130,10 @@ static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_para
     for (uint32_t k = 5; k < n_order; k++) order[k] = &KEY_CURVES[k - 5];
     *roles = 0;
     uint32_t evs = qs_jv_get(d, c, "evidence"), fe = qs_jv_get(d, f, "evidence");
+    uint32_t at = 0;
     for (uint32_t x = fe ? d->v[fe].first : 0; x; x = d->v[x].next) {
         if (d->v[x].type != QS_JV_INT) continue;
-        uint32_t e = ev_node(d, evs, d->v[x].u);
+        uint32_t e = ev_node(d, evs, d->v[x].u, &at);
         if (!e) continue;
         uint64_t r = rule_id(d, e);
         *roles |= role_of(r);

@@ -15,10 +15,11 @@ static span str_of(const qs_jv *d, uint32_t n) {
 static int span_eq(span a, span b) { return a.n == b.n && memcmp(a.p, b.p, a.n) == 0; }
 static uint64_t u_of(const qs_jv *d, uint32_t n) { return n && d->v[n].type == QS_JV_INT ? d->v[n].u : 0; }
 static void raw_str(qs_json *j, span s) { qs_json_raw(j, s.p - 1, (size_t)s.n + 2); }
-static uint32_t nth(const qs_jv *d, uint32_t arr, uint64_t k) {
-    uint32_t n = arr && d->v[arr].type == QS_JV_ARR ? d->v[arr].first : 0;
-    for (uint64_t i = 0; n && i < k; i++) n = d->v[n].next;
-    return n;
+typedef struct place { uint32_t node; uint64_t k; } place; /* where the last search ended: ids mostly ascend */
+static uint32_t nth(const qs_jv *d, uint32_t arr, uint64_t k, place *p) {
+    if (p->node == 0 || k < p->k) p->node = arr && d->v[arr].type == QS_JV_ARR ? d->v[arr].first : 0, p->k = 0;
+    for (; p->node && p->k < k; p->k++) p->node = d->v[p->node].next;
+    return p->node;
 }
 
 /* evidence identity: kind, rule id and text with every "0x<hex>" address blanked (they move
@@ -61,8 +62,9 @@ static ident *finding_idents(const qs_jv *d, uint32_t finding, uint32_t *n_out) 
     uint32_t n = el ? d->v[el].count : 0, k = 0;
     ident *v = (ident *)calloc((size_t)n + 1, sizeof *v);
     if (!v) return NULL;
+    place at = {0, 0};
     for (uint32_t e = el ? d->v[el].first : 0; e; e = d->v[e].next) {
-        uint32_t ev = nth(d, evs, u_of(d, e));
+        uint32_t ev = nth(d, evs, u_of(d, e), &at);
         if (!ev) continue;
         v[k] = make_ident(d, ev);
         if (!v[k].s) { *n_out = k; return v; }

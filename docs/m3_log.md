@@ -621,3 +621,9 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Fuzzing for 40 s found a 1,334-byte file that took 3.9 s (0.27 s before D49): its entry point lies in 64 MB of zero bytes, and `00 00` is a valid instruction. The run now stops after 256 of them in a row; 0.75 s in a Debug build. Holdout and UPX results are unchanged.
 - `fuzz_emu` stopped on its own old rule (no image without executed code); the rule now follows D49. After that 90 s, 21,154 inputs, 0 crashes; fuzz_pe and fuzz_worker_proto 40 s each, 0 crashes.
 - Suites on the final code: Debug 45/45, Release 42/42, ASan 45/45, corpus 48/48.
+
+## Hostile files and the evidence budget (SPEC D50, 2026-12-23)
+
+- Found by trying it: a copy of `BioIso.exe` with 250,000 appended RSA OIDs gave FAILED ("crypto_calls without evidence", exit 3) instead of its 11 findings. The flood used up the budget, the calls got no evidence, and the controller refused the report. Now: all 11 findings, PARTIAL, exit 2 (`tools/check_flood.py`, a ctest).
+- The first repair took 96 s for that file: the post-quantum section searched the evidence list from the start for each of 100,000 items. The search now goes on from the last item: 1.7 s. The same search in `--compare` was changed too.
+- 380 ordinary files: 0 differences to the D48 build.

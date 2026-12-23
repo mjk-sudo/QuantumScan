@@ -321,6 +321,10 @@ if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
                "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb")
       set_tests_properties(test_key_forms PROPERTIES TIMEOUT 300)
     endif()
+    # SPEC D50: patterns appended to a program can neither hide its findings nor break the report
+    add_test(NAME test_flood COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_flood.py"
+             "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb")
+    set_tests_properties(test_flood PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
     # M3: every CODE_REFERENCE in the reports of these System32 files (read as data, never loaded)
     # re-derived from raw bytes without the decoder, and reachability consistent with the references.
     set(_sys "$ENV{SystemRoot}/System32")

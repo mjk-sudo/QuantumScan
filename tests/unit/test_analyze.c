@@ -15,7 +15,8 @@
  *                       context, the byte after it is not
  *   packed_region       IN_PACKED_REGION only inside the high-entropy section of a packed file;
  *                       PACKING coverage reason follows the packing outcome
- *   match_budget        exactly QS_ANALYZE_MAX_MATCHES matches: complete; one more: PARTIAL
+ *   match_budget        one pattern may use half of QS_ANALYZE_MAX_MATCHES: complete; one more: PARTIAL, and a
+ *                       pattern behind the flood is still found (SPEC D50)
  *   failed_input        no input: FAILED with the caller's reason, else IO_ERROR
  *   oid_value           a bare OID value (no 06/len header) is IMPLEMENTATION evidence; the same
  *                       bytes inside a full DER OID are counted once, as OID_DER
@@ -580,18 +581,22 @@ static void match_budget(void) {
         size_t n;
         uint8_t *base = read_corpus("pk_plain.bin", &n);
         QS_REQUIRE(base);
-        uint32_t k = QS_ANALYZE_MAX_MATCHES + extra;
-        size_t total = n + (size_t)k * 4 + 1;
+        uint32_t k = QS_ANALYZE_MAX_MATCHES / 2 + extra;
+        size_t total = n + (size_t)k * 4 + 1 + 12 * extra;
         uint8_t *p = (uint8_t *)malloc(total);
         QS_REQUIRE(p);
         memcpy(p, base, n);
         for (uint32_t i = 0; i < k; i++) memcpy(p + n + (size_t)i * 4, "\0RSA", 4);
-        p[total - 1] = 0;
+        memset(p + n + (size_t)k * 4, 0, 1 + 12 * (size_t)extra);
+        if (extra) memcpy(p + total - 11, P_ECDH, 8);
         qs_input in;
         QS_REQUIRE(qs_input_from_memory(p, total, 0, &in) == QS_RC_OK);
         qs_analysis a;
         QS_REQUIRE(qs_analyze(&in, NULL, &g_db, impl, &a) == QS_RC_OK);
         qs_input_free(&in);
+        uint32_t ecdh = 0;
+        for (uint32_t h = 0; h < a.m.n_hyp; h++) ecdh += a.m.hyp[h].algorithm == QS_ALG_ECDH;
+        QS_CHECK_EQ_U64(ecdh, extra);
         const qs_coverage *bs = find_cov(&a.m, QS_STAGE_BYTE_SCAN), *ss = find_cov(&a.m, QS_STAGE_STRINGS);
         QS_REQUIRE(bs && ss);
         fprintf(stdout, "    %u matches: result %u, byte scan %u/%u, rsa evidence %u\n", k, a.result, bs->status,
@@ -604,7 +609,7 @@ static void match_budget(void) {
             QS_CHECK_EQ_U64(a.result, QS_FILE_PARTIAL);
             QS_CHECK(bs->status == QS_COV_PARTIAL && bs->reason == QS_CR_BUDGET_EXHAUSTED);
             QS_CHECK(ss->status == QS_COV_PARTIAL && ss->reason == QS_CR_BUDGET_EXHAUSTED);
-            QS_CHECK_EQ_U64(count_whole_rsa_api(&a.m), QS_ANALYZE_MAX_MATCHES);
+            QS_CHECK_EQ_U64(count_whole_rsa_api(&a.m), QS_ANALYZE_MAX_MATCHES / 2);
         }
         qs_analysis_free(&a);
         free(p);

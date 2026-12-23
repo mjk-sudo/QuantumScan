@@ -388,78 +388,14 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     int cng = imports_cng(t);
     uint8_t exported[QS_ALG_COUNT_] = {0}; /* SPEC D34: the export table offers this algorithm */
     qs_rc rc = QS_RC_OK;
-    enum { CHUNK = 4096 };
-    qs_match *out = (qs_match *)malloc(CHUNK * sizeof *out);
-    if (out == NULL) return QS_RC_NO_MEMORY;
-    qs_cursor cur;
-    qs_cursor_init(&cur, f.len, &db->scan);
     int budget_hit = 0;
-    qs_status st;
-    do {
-        uint32_t cnt = 0, req = 0;
-        st = qs_scan(impl, f.ptr, f.len, &db->scan, &cur, out, CHUNK, &cnt, UINT64_MAX, &req);
-        if (st == QS_ERR_OUT_CAP) { budget_hit = 1; break; } /* > 4096 matches in one segment */
-        if (st != QS_DONE && st != QS_OUTPUT_FULL && st != QS_BUDGET_EXHAUSTED) { rc = QS_RC_BAD_ARG; break; }
-        for (uint32_t i = 0; i < cnt && rc == QS_RC_OK; i++) {
-            const qs_db_entry *e = entry_by_id(db, out[i].id);
-            if (e == NULL) { rc = QS_RC_BAD_ARG; break; }
-            int str = e->kind == QS_PK_ANSI || e->kind == QS_PK_UTF16LE;
-            if ((e->flags & QS_PATF_WHOLE_STRING) &&
-                !is_whole(f, out[i].offset, out[i].len, e->kind == QS_PK_UTF16LE ? 2u : 1u)) {
-                a->n_whole_rejected++;
-                continue;
-            }
-            /* A bare OID value right after its own DER header (06, length) is the full DER OID,
-             * which the OID_DER pattern already reports: count those bytes once. */
-            if (e->kind == QS_PK_OID_VALUE && out[i].offset >= 2 && f.ptr[out[i].offset - 2] == 0x06 &&
-                f.ptr[out[i].offset - 1] == out[i].len) {
-                a->n_oid_value_in_der++;
-                continue;
-            }
-            if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }
-            qs_evidence ev;
-            memset(&ev, 0, sizeof ev);
-            if (qs_pe_off_to_loc(&a->pe, out[i].offset, &ev.loc) != QS_RC_OK) {
-                ev.loc.file_offset = out[i].offset;
-                ev.loc.validity = QS_LOC_HAS_FILE_OFFSET;
-                ev.loc.section_id = QS_SECTION_NONE;
-            }
-            ev.kind = (uint16_t)(e->kind == QS_PK_ANSI ? QS_EV_STRING_ANSI
-                                 : e->kind == QS_PK_UTF16LE ? QS_EV_STRING_UTF16 : QS_EV_BYTE_PATTERN);
-            ev.subtype = e->kind;
-            ev.strength = e->strength;
-            ev.rule_id = e->id;
-            ev.rule_version = QS_RULE_DB_MATCH_VERSION;
-            ev.length = out[i].len;
-            if (e->flags & QS_PATF_WHOLE_STRING) ev.flags |= QS_EVF_WHOLE_STRING;
-            int signing = 0;
-            for (uint32_t c = 0; c < sec->n; c++)
-                if (out[i].offset >= sec->v[c].file_offset && out[i].offset - sec->v[c].file_offset < sec->v[c].length)
-                    signing = 1;
-            if (signing) ev.flags |= QS_EVF_CODE_SIGNING_CONTEXT;
-            if (pk->outcome != QS_PACK_NOT_INDICATED && (ev.loc.validity & QS_LOC_IN_SECTION))
-                for (uint32_t h = 0; h < pk->n_hits; h++)
-                    if (pk->hits[h].ind == QS_PI_HIGH_ENTROPY_EXEC && pk->hits[h].section == ev.loc.section_id)
-                        ev.flags |= QS_EVF_IN_PACKED_REGION;
-            char text[160];
-            label(e, text, sizeof text);
-            uint32_t idx;
-            rc = qs_model_add_evidence(m, &ev, text, &idx);
-            if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
-            if (rc != QS_RC_OK) break;
-            if (signing) continue; /* principle 8: never product crypto */
-            group *g = str ? &api[e->algorithm] : &impl_g[e->algorithm];
-            if (group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
-        }
-    } while (rc == QS_RC_OK && !budget_hit && st != QS_DONE);
-    free(out);
 
     /* SPEC D23: instructions whose immediate operand is a DB value (decoded by qs_code_analyze) */
     for (uint32_t i = 0; code && rc == QS_RC_OK && !budget_hit && i < code->n_imms; i++) {
         const qs_code_imm *h = &code->imms[i];
         if (h->watch >= a->n_imm_watch) { rc = QS_RC_BAD_ARG; break; }
         const qs_db_entry *e = a->imm_entry[h->watch];
-        if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }
+        if (++a->n_matches > QS_ANALYZE_MAX_MATCHES / 2) { budget_hit = 1; break; }
         qs_evidence ev;
         memset(&ev, 0, sizeof ev);
         if (qs_pe_rva_to_loc(&a->pe, h->rva, &ev.loc) != QS_RC_OK) continue;
@@ -552,7 +488,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
                 memcmp(e->pattern + r.ns_len + 1, f.ptr + r.name, r.name_len) != 0)
                 continue;
             if (type_alg) type_alg[i] = (uint8_t)e->algorithm;
-            if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }
+            if (++a->n_matches > QS_ANALYZE_MAX_MATCHES / 2) { budget_hit = 1; break; }
             qs_evidence ev;
             memset(&ev, 0, sizeof ev);
             if (qs_pe_off_to_loc(&a->pe, r.row, &ev.loc) != QS_RC_OK) continue;
@@ -580,7 +516,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         rc = qs_il_scan(f, &a->pe, clr, type_alg, defs, n_defs, &il);
         for (uint32_t i = 0; rc == QS_RC_OK && !budget_hit && i < n_defs; i++) {
             const qs_db_entry *e = def_db[i];
-            if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }
+            if (++a->n_matches > QS_ANALYZE_MAX_MATCHES / 2) { budget_hit = 1; break; }
             qs_evidence ev;
             memset(&ev, 0, sizeof ev);
             if (qs_pe_off_to_loc(&a->pe, clr->typedef_off + (uint64_t)def_row[i] * clr->typedef_size, &ev.loc) != QS_RC_OK) continue;
@@ -621,7 +557,86 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         rc = qs_pq_scan(f, lo, hi, &a->pq);
         a->have_pq = rc == QS_RC_OK;
     }
-    if (rc == QS_RC_OK && !budget_hit) rc = find_keys(a, f, impl, sec, code, &budget_hit);
+    if (rc == QS_RC_OK) rc = find_keys(a, f, impl, sec, code, &budget_hit);
+
+    /* Byte patterns last (SPEC D50): anyone can append any number of them to a file, so they must not use up
+     * the budget that calls, imports, metadata and keys need. */
+    enum { CHUNK = 4096 };
+    qs_match *out = (qs_match *)malloc(CHUNK * sizeof *out);
+    uint32_t *per_rule = (uint32_t *)calloc((size_t)db->n + 1, sizeof *per_rule);
+    if (rc == QS_RC_OK && (out == NULL || per_rule == NULL)) rc = QS_RC_NO_MEMORY;
+    const uint32_t left = QS_ANALYZE_MAX_MATCHES > a->n_matches ? QS_ANALYZE_MAX_MATCHES - a->n_matches : 0;
+    const uint32_t share = left / 2 / (db->n + 1);
+    uint32_t scanned = 0;
+    int stop = 0;
+    qs_cursor cur;
+    qs_cursor_init(&cur, f.len, &db->scan);
+    qs_status st = QS_OUTPUT_FULL;
+    while (rc == QS_RC_OK && !stop && st != QS_DONE) {
+        uint32_t cnt = 0, req = 0;
+        st = qs_scan(impl, f.ptr, f.len, &db->scan, &cur, out, CHUNK, &cnt, UINT64_MAX, &req);
+        if (st == QS_ERR_OUT_CAP) { budget_hit = 1; break; } /* > 4096 matches in one segment */
+        if (st != QS_DONE && st != QS_OUTPUT_FULL && st != QS_BUDGET_EXHAUSTED) { rc = QS_RC_BAD_ARG; break; }
+        for (uint32_t i = 0; i < cnt && rc == QS_RC_OK; i++) {
+            const qs_db_entry *e = entry_by_id(db, out[i].id);
+            if (e == NULL) { rc = QS_RC_BAD_ARG; break; }
+            int str = e->kind == QS_PK_ANSI || e->kind == QS_PK_UTF16LE;
+            if ((e->flags & QS_PATF_WHOLE_STRING) &&
+                !is_whole(f, out[i].offset, out[i].len, e->kind == QS_PK_UTF16LE ? 2u : 1u)) {
+                a->n_whole_rejected++;
+                continue;
+            }
+            /* A bare OID value right after its own DER header (06, length) is the full DER OID,
+             * which the OID_DER pattern already reports: count those bytes once. */
+            if (e->kind == QS_PK_OID_VALUE && out[i].offset >= 2 && f.ptr[out[i].offset - 2] == 0x06 &&
+                f.ptr[out[i].offset - 1] == out[i].len) {
+                a->n_oid_value_in_der++;
+                continue;
+            }
+            /* Once half of the budget is used, a rule keeps only its share: a flood of one pattern cannot
+             * hide the others. */
+            uint32_t *mine = &per_rule[e - db->entries];
+            if (scanned >= left / 2 && *mine >= share) { budget_hit = 1; continue; }
+            if (scanned == left) { budget_hit = stop = 1; break; }
+            scanned++, (*mine)++, a->n_matches++;
+            qs_evidence ev;
+            memset(&ev, 0, sizeof ev);
+            if (qs_pe_off_to_loc(&a->pe, out[i].offset, &ev.loc) != QS_RC_OK) {
+                ev.loc.file_offset = out[i].offset;
+                ev.loc.validity = QS_LOC_HAS_FILE_OFFSET;
+                ev.loc.section_id = QS_SECTION_NONE;
+            }
+            ev.kind = (uint16_t)(e->kind == QS_PK_ANSI ? QS_EV_STRING_ANSI
+                                 : e->kind == QS_PK_UTF16LE ? QS_EV_STRING_UTF16 : QS_EV_BYTE_PATTERN);
+            ev.subtype = e->kind;
+            ev.strength = e->strength;
+            ev.rule_id = e->id;
+            ev.rule_version = QS_RULE_DB_MATCH_VERSION;
+            ev.length = out[i].len;
+            if (e->flags & QS_PATF_WHOLE_STRING) ev.flags |= QS_EVF_WHOLE_STRING;
+            int signing = 0;
+            for (uint32_t c = 0; c < sec->n; c++)
+                if (out[i].offset >= sec->v[c].file_offset && out[i].offset - sec->v[c].file_offset < sec->v[c].length)
+                    signing = 1;
+            if (signing) ev.flags |= QS_EVF_CODE_SIGNING_CONTEXT;
+            if (pk->outcome != QS_PACK_NOT_INDICATED && (ev.loc.validity & QS_LOC_IN_SECTION))
+                for (uint32_t h = 0; h < pk->n_hits; h++)
+                    if (pk->hits[h].ind == QS_PI_HIGH_ENTROPY_EXEC && pk->hits[h].section == ev.loc.section_id)
+                        ev.flags |= QS_EVF_IN_PACKED_REGION;
+            char text[160];
+            label(e, text, sizeof text);
+            uint32_t idx;
+            rc = qs_model_add_evidence(m, &ev, text, &idx);
+            if (rc == QS_RC_TOO_LARGE) { budget_hit = stop = 1; rc = QS_RC_OK; break; }
+            if (rc != QS_RC_OK) break;
+            if (signing) continue; /* principle 8: never product crypto */
+            group *g = str ? &api[e->algorithm] : &impl_g[e->algorithm];
+            if (group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+        }
+    }
+    free(out);
+    free(per_rule);
+
 
     if (rc == QS_RC_OK)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
