@@ -47,6 +47,12 @@ static uint32_t alg_bits(const qs_jv *d, uint32_t n) {
     return qs_jv_str_is(d, n, "*") ? all : 0;
 }
 
+static int known_class(const qs_jv *d, uint32_t n) {
+    for (uint32_t c = 1; c < QS_AC_COUNT_; c++)
+        if (qs_jv_str_is(d, n, qs_asset_class_name((qs_asset_class)c))) return 1;
+    return 0;
+}
+
 /* every member of obj is one of names[] (the parser refuses repeated members) */
 static int known_members(const qs_jv *d, uint32_t obj, const char *const *names, uint32_t n) {
     for (uint32_t m = d->v[obj].type == QS_JV_OBJ ? d->v[obj].first : 0; m; m = d->v[m].next) {
@@ -286,7 +292,7 @@ static void finding(qs_gate *g, const char *file, span esc, const char *uri, uin
     int rank = outcome_rank(d, on), known = baselined(g, esc, d, f, ix);
     uint64_t param = u_of(d, qs_jv_get(d, f, "param"));
     char alg[40], cls[40], oc[16], size[32] = "", msg[400];
-    if (bits == 0 || (bits & (bits - 1)) || rank == 0) { g->bad = 1; return; }
+    if (bits == 0 || (bits & (bits - 1)) || rank == 0 || !known_class(d, qs_jv_get(d, f, "asset_class"))) { g->bad = 1; return; }
     qs_jv_str_copy(d, an, alg, sizeof alg);
     qs_jv_str_copy(d, qs_jv_get(d, f, "asset_class"), cls, sizeof cls);
     qs_jv_str_copy(d, on, oc, sizeof oc);

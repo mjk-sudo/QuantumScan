@@ -211,9 +211,10 @@ static void sarif(void) {
     qs_gate_free(&g);
 
     /* a report that cannot be used makes the outputs unusable, never silently shorter */
-    static const char *const broken[] = {"{", REP("COMPLETE", "", EV(0, 1), FI("NEW", "X", 0, "SUPPORTED", "0")),
-                                         REP("COMPLETE", "", EV(0, 1), FI("*", "X", 0, "SUPPORTED", "0"))};
-    for (int i = 0; i < 3; i++) {
+    static const char *const broken[] = {"{", REP("COMPLETE", "", EV(0, 1), FI("NEW", "CERTIFICATE", 0, "SUPPORTED", "0")),
+                                         REP("COMPLETE", "", EV(0, 1), FI("*", "CERTIFICATE", 0, "SUPPORTED", "0")),
+                                         REP("COMPLETE", "", EV(0, 1), FI("RSA", "X", 0, "SUPPORTED", "0"))};
+    for (int i = 0; i < 4; i++) {
         run(&g, NULL, NULL, "a", broken[i]);
         qs_json_init(&j, 0, 0);
         QS_CHECK(g.bad == 1 && qs_gate_write_sarif(&g, "1", 0, &j) != QS_RC_OK && qs_gate_write_baseline(&g, &j) != QS_RC_OK);
