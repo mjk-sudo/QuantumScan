@@ -470,3 +470,7 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Instruction classes compared with dumpbin on 457,775 distinct encodings from 6 DLLs: no real difference. 155 text mismatches are instructions dumpbin prints behind a `rep`, `lock`, `xacquire` or `vex` prefix word.
 - Planted bugs: first run 33 of 36; three tests added, now 36 of 36.
 - Tests: Debug 35/35, Release 33/33, ASan 35/35. fuzz_pe and fuzz_worker_proto, the two harnesses that reach this code, 30 s each: 0 crashes. The other four were not repeated.
+
+## 30-minute fuzz campaign on dd9be93 (Phase 2 with RSA key sizes, before D37; 2026-12-23)
+
+1800 s per harness, two at a time, 0 crashes in all six: fuzz_pe 55,016 inputs (30 per second, the weakest of the six), fuzz_db 179,294,593, fuzz_x86 844,560, fuzz_der 26,546,317, fuzz_worker_proto 23,792,630, fuzz_cbom 7,043,496.
