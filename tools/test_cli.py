@@ -411,6 +411,46 @@ def main():
             check(f"gate: {what} is refused", rc == 64, f"rc={rc}")
         rc, _, _ = run(["--db", DB, plain, "--policy", pol, "--sarif", os.path.join(work, "no_dir", "x")], state)
         check("policy: unwritten SARIF is exit 3, never a pass", rc == 3, f"rc={rc}")
+        # --- inventory of several computers: --inventory (SPEC D41) ---
+        share = os.path.join(work, "share")
+        os.makedirs(os.path.join(share, "PC1"))
+        run(["--db", DB, "--json-dir", os.path.join(share, "PC1"), "--cbom-dir", os.path.join(share, "PC1"), found, plain, notpe], state)
+        first = {}
+        for n in sorted(os.listdir(os.path.join(share, "PC1"))):
+            if not n.endswith(".cdx.json"):
+                with open(os.path.join(share, "PC1", n), encoding="ascii") as f:
+                    first[n] = json.load(f)
+        os.makedirs(os.path.join(share, "PC2", "sub"))
+        for n, r in first.items():
+            r["run_metadata"]["host"] = "OTHER-PC"
+            with open(os.path.join(share, "PC2", "sub", n), "w", encoding="ascii") as f:
+                json.dump(r, f, separators=(",", ":"))
+        inv, csvf, page = (os.path.join(work, "inv." + e) for e in ("json", "csv", "html"))
+        rc, out, _ = run(["--inventory", share, "--out", inv, "--csv", csvf, "--html", page], state)
+        with open(inv, encoding="ascii") as f:
+            doc = json.load(f)
+        check("inventory: two computers, each file once, CBOMs left alone",
+              rc == 0 and len(doc["hosts"]) == 2 and [h["files"] for h in doc["hosts"]] == [3, 3] and
+              doc["inputs"]["other_json_files"] == 3 and doc["inputs"]["superseded"] == 0 and not doc["inputs"]["rejected"], f"rc={rc} {out}")
+        check("inventory: the same program is one entry on two computers", doc["programs"] and all(p["hosts"] == 2 for p in doc["programs"]))
+        with open(csvf, encoding="utf-8-sig") as f:
+            lines = f.read().splitlines()
+        n_find = sum(len(r["canonical"]["findings"]) for r in first.values())
+        check("inventory: one CSV line per finding and computer", len(lines) == 1 + 2 * n_find and n_find > 0, str(len(lines)))
+        with open(page, encoding="utf-8") as f:
+            check("inventory: HTML page has the data", '"schema":"quantumscan-inventory/1"' in f.read())
+        rc, out, _ = run(["--inventory", share, os.path.join(share, "PC1")], state)
+        check("inventory: the same reports twice change nothing", rc == 0 and "2 computer(s), 6 file(s) from 9 report(s); 3 older" in out, out)
+        with open(os.path.join(share, "PC2", "broken.json"), "w") as f:
+            f.write('{"schema":"quantumscan-report/1","canonical":{}}')
+        rc, out, _ = run(["--inventory", share], state)
+        check("inventory: a damaged report is named, exit 2", rc == 2 and "NOT USED" in out and "broken.json" in out, f"rc={rc}")
+        os.makedirs(os.path.join(work, "nothing"))
+        for what, args, want in (("no report", [os.path.join(work, "nothing")], 3), ("missing folder", [os.path.join(work, "none")], 3),
+                                 ("no folder named", [], 64), ("option without a value", [share, "--out"], 64),
+                                 ("scan option", [share, "--db", DB], 64), ("unwritable output", [share, "--out", os.path.join(work, "no_dir", "x")], 3)):
+            rc, _, _ = run(["--inventory"] + args, state)
+            check(f"inventory: {what} is exit {want}", rc == want, f"rc={rc}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"{checks - failures}/{checks} checks passed")

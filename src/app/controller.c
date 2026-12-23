@@ -47,6 +47,7 @@
 #include "qs/depmap.h"
 #include "qs/gate.h"
 #include "qs/impact.h"
+#include "qs/inventory.h"
 #include "qs/heatmap.h"
 #include "qs/pqc.h"
 #include "qs/input.h"
@@ -157,6 +158,7 @@ typedef struct file_list {
     uint32_t n, cap;
     uint32_t root;        /* rel for the paths being added */
     uint32_t unread_dirs; /* folders that could not be listed: said aloud, never silently skipped */
+    int reports; /* collect saved reports (*.json) instead of programs */
     int oom;
 } file_list;
 
@@ -204,7 +206,8 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) list_add(&subs, p);
         } else {
             const wchar_t *e = wcsrchr(fd.cFileName, L'.');
-            if (e && (_wcsicmp(e, L".exe") == 0 || _wcsicmp(e, L".dll") == 0 || _wcsicmp(e, L".sys") == 0))
+            if (e && (l->reports ? _wcsicmp(e, L".json") == 0
+                                 : _wcsicmp(e, L".exe") == 0 || _wcsicmp(e, L".dll") == 0 || _wcsicmp(e, L".sys") == 0))
                 list_add(&files, p);
         }
     } while (FindNextFileW(h, &fd));
@@ -945,7 +948,9 @@ static int usage(void) {
           "      3 failed/unsupported; 64 usage; 65 signature DB refused\n"
           "with --policy: 0 policy passed; 4 policy failed; 3 an output file could not be written; 64, 65 as above\n"
           "       quantumscan --compare OLD_REPORT.json NEW_REPORT.json [--out FILE]\n"
-          "exit: 0 no finding changed; 1 a finding was added, removed or changed; 3 a report is invalid\n",
+          "exit: 0 no finding changed; 1 a finding was added, removed or changed; 3 a report is invalid\n"
+          "       quantumscan --inventory FOLDER_WITH_REPORTS... [--out FILE.json] [--csv FILE] [--html FILE]\n"
+          "exit: 0 every report was used; 2 some files or folders could not be used; 3 nothing usable, or output not written\n",
           stderr);
     return EXIT_USAGE;
 }
@@ -1082,6 +1087,79 @@ static int compare_main(int argc, wchar_t **argv) {
     return rc;
 }
 
+/* SPEC D41: quantumscan --inventory FOLDER... : merges the saved reports of several computers */
+static int inventory_main(int argc, wchar_t **argv) {
+    const wchar_t *out = NULL, *csv = NULL, *html = NULL;
+    file_list l = {0};
+    l.reports = 1;
+    int only_files = 0, named = 0;
+    for (int i = 1; i < argc; i++) {
+        const wchar_t *a = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
+        if (!only_files && wcscmp(a, L"--inventory") == 0) continue;
+        if (!only_files && wcscmp(a, L"--") == 0) { only_files = 1; continue; }
+        if (only_files || wcsncmp(a, L"--", 2) != 0) {
+            DWORD at = GetFileAttributesW(a);
+            named++;
+            if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) list_dir(&l, a, 0);
+            else list_add(&l, a);
+            continue;
+        }
+        int known = wcscmp(a, L"--out") == 0 ? 1 : wcscmp(a, L"--csv") == 0 ? 2 : wcscmp(a, L"--html") == 0 ? 3 :
+                    wcscmp(a, L"--state-dir") == 0 ? 4 : 0; /* --state-dir: not used here */
+        if (!known || val == NULL || wcsncmp(val, L"--", 2) == 0) {
+            fwprintf(stderr, known ? L"quantumscan: option %ls needs a value\n" : L"quantumscan: option %ls does not go with --inventory\n", a);
+            return usage();
+        }
+        if (known == 1) out = val;
+        else if (known == 2) csv = val;
+        else if (known == 3) html = val;
+        i++;
+    }
+    if (named == 0) return usage();
+    qs_inventory v;
+    qs_json j;
+    qs_inv_init(&v);
+    qs_json_init(&j, (size_t)1 << 30, 0);
+    for (uint32_t i = 0; i < l.n && !v.oom; i++) {
+        char name[3 * MAX_PATH];
+        size_t n = 0;
+        to_utf8(l.v[i], name, sizeof name);
+        char *t = read_report(l.v[i], &n);
+        if (t) qs_inv_add(&v, name, t, n);
+        else qs_inv_reject(&v, name, "cannot be read, or larger than 256 MB");
+        free(t);
+    }
+    int code = v.n_bad || l.unread_dirs ? 2 : 0;
+    if (l.oom || qs_inv_finish(&v) != QS_RC_OK || qs_inv_write_json(&v, qs_version_string(), &j) != QS_RC_OK) {
+        fputs("quantumscan: not enough memory for this many reports\n", stderr);
+        code = 3;
+    } else {
+        qs_inv_print(&v, stdout);
+        if (l.unread_dirs) printf("  %u folder(s) could not be listed; their reports are missing here\n", l.unread_dirs);
+        if (v.n_rec == 0) fputs("quantumscan: no usable report found\n", stderr), code = 3;
+        if (csv) {
+            FILE *f = _wfopen(csv, L"wb");
+            int ok = f && qs_inv_write_csv(&v, f) == 0;
+            if (f && fclose(f) != 0) ok = 0;
+            printf("CSV: %s%ls\n", ok ? "" : "NOT written: ", csv);
+            if (!ok) code = 3;
+        }
+        if (html) {
+            int ok = html_open(html) == 0;
+            if (ok) html_add("inventory.json", j.buf, j.len, 0, 0), ok = html_close() == 0;
+            printf("HTML report: %s%ls\n", ok ? "" : "NOT written: ", html);
+            if (!ok) code = 3;
+        }
+        if (out) {
+            gate_save(out, "inventory", QS_RC_OK, &j);
+            if (g_write_failed) code = 3;
+        }
+    }
+    qs_json_free(&j);
+    qs_inv_free(&v);
+    return code;
+}
+
 int wmain(int argc, wchar_t **argv) {
     opts o = {0};
     o.impl = L"masm", o.timeout_ms = 120000, o.mem_mb = 4096, o.cpu_s = 300;
@@ -1089,6 +1167,7 @@ int wmain(int argc, wchar_t **argv) {
     g_human = stdout;
     for (int i = 1; i < argc && wcscmp(argv[i], L"--") != 0; i++) /* compare mode, wherever --compare is */
         if (wcscmp(argv[i], L"--compare") == 0) return compare_main(argc, argv);
+        else if (wcscmp(argv[i], L"--inventory") == 0) return inventory_main(argc, argv);
     /* Options may come before or after the files; "--" ends option parsing. An option whose
        value is missing (end of line, or another "--option") is a usage error, never a file. */
     wchar_t **files = (wchar_t **)calloc((size_t)argc + 1, sizeof *files);

@@ -50,6 +50,7 @@ quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.dll
 | `--policy FILE` `--baseline FILE` | build check: exit 4 when a finding is neither allowed nor known ([docs/CI.md](docs/CI.md)) |
 | `--write-baseline FILE` | records the findings accepted today |
 | `--sarif FILE` | all findings as SARIF 2.1.0 |
+| `--inventory FOLDER...` `--csv FILE` `--html FILE` `--out FILE` | merge the saved reports of several computers ([docs/INVENTORY.md](docs/INVENTORY.md)) |
 | `--heatmap` | prints the **coverage heatmap** of each file in the terminal |
 | `--impl masm\|c` | the MASM routines (default) or their C twins: same results |
 

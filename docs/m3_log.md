@@ -515,3 +515,10 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Second 30-minute fuzz_pe run (6b867af): stopped after 77,993 inputs by a timeout, no memory error. The 1,579-byte input holds an endless loop, so emulation ran to its limit of 300 million instructions: 16 s in a Debug scan (PARTIAL, as designed), over 20 s in the slower fuzz build. Only the fuzz build now uses a lower limit (2 million); the product is unchanged. Started again.
 - fuzz_gate, 30 minutes on ee96130: 17,109,121 inputs, 0 crashes, peak memory 513 MB.
 - fuzz_pe, 30 minutes on 16c7d8e: 93,357 inputs, 0 crashes, 0 timeouts, peak memory 554 MB. About 51 inputs/s, so this is weaker evidence than the other harnesses.
+
+### Phase 4: inventory of several computers (SPEC D41, 2026-12-23)
+- `--inventory` merges saved reports; new `src/core/inventory.c`, viewer page, CSV, `docs/INVENTORY.md`.
+- `tools/check_inventory.py` (no shared code) recomputes every count and list. Trial: 226 real files of this PC plus three simulated computers made from the same reports (858 reports, repeated scans, an Urdu name, a name that is a spreadsheet formula): all agree. A changed count and a removed place were both reported. 100 simulated computers, 20,000 reports: all agree, 46 s in the Debug build.
+- Planted bugs: 44 of 51 caught at first; tests added; now 50 of 51. The one left skips the message of report_check, and the report is refused all the same.
+- fuzz_inventory 40 s: 6,442 inputs, 0 crashes. Page checked in the browser; an old 20-pixel overflow of the file list on narrow screens fixed.
+- Not tried: reports of more than one real computer, a real network share, the CSV in Excel.

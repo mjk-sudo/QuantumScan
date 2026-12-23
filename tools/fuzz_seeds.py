@@ -25,7 +25,7 @@ import sys
 
 def main():
     dbg, out = sys.argv[1], sys.argv[2]
-    for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx", "emu", "gate"):
+    for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx", "emu", "gate", "inventory"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
     n_pe = 0
@@ -84,6 +84,11 @@ def main():
                  b'"allow":[{"file":"A.dll","algorithm":"RSA","reason":"x"}]}'
         open(os.path.join(out, "gate", base), "wb").write(
             policy + b"\0" + json.dumps(base_doc, separators=(",", ":")).encode("ascii") + b"\0" + full)
+        saved = [json.dumps({"schema": doc["schema"], "canonical": doc["canonical"], "run_metadata": {
+                     "input_path": "C:\\" + p, "host": h, "finished_utc": t}}, separators=(",", ":")).encode("ascii")
+                 for p, h, t in (("a.dll", "PC1", "2026-01-01T00:00:00Z"), ("A.dll", "pc1", "2026-01-02T00:00:00Z"),
+                                 ("b.dll", "=PC2", "2026-01-01T00:00:00Z"))]
+        open(os.path.join(out, "inventory", base), "wb").write(b"\0".join(saved[:3 if len(saved[0]) < 20000 else 1]))
     for name, data in (("empty", b""), ("magic_only", b"QSR1"),
                        ("len_huge", b"QSR1\xff\xff\xff\xff{}QEND"), ("no_end", b"QSR1\x02\x00\x00\x00{}")):
         open(os.path.join(out, "proto", name), "wb").write(data)
