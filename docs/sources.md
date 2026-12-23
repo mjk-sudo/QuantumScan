@@ -290,3 +290,13 @@ Source: UPX 5.3.1, official release `upx-5.3.1-src.tar.xz` (github.com/upx/upx, 
 | SARIF 2.1.0 schema | VERIFIED | OASIS, docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json, SHA-256 ad6db49878699b091f3eeb765b6e29e92a34bad4da88664d000c923b549c3a25; copy in `schemas/sarif-2.1.0` |
 | `kind` other than `fail` requires `level` `none`; `open` = not enough information to decide; `baselineState` values | VERIFIED | SARIF 2.1.0 OASIS Standard, 3.27.9, 3.27.10, 3.27.24 |
 | GitHub code scanning requires `region.startLine` | VERIFIED | docs.github.com, "SARIF support for code scanning", physicalLocation table (read 2026-12-23) |
+
+## 16. Windows key functions (SPEC D42), source S33
+
+| Fact | Status | Source |
+|---|---|---|
+| Parameter order of the eight functions | VERIFIED | Windows SDK 10.0.26100.0: shared/bcrypt.h:1101, 1177, 1217, 1295; um/ncrypt.h:789, 1219, 1330; um/wincrypt.h:1133 |
+| Algorithm names, blob names, pseudo-handles | VERIFIED | shared/bcrypt.h:828-869, 462-490, 595-626, 926-964 |
+| ALG_ID values (computed from the class, type and id macros) | VERIFIED | um/wincrypt.h:156-350 |
+| Key size in the upper 16 bits of CryptGenKey's dwFlags | VERIFIED | um/wincrypt.h KEY_LENGTH_MASK 0xFFFF0000, RSA1024BIT_KEY 0x04000000 |
+| Key length properties "Length" (NCrypt), "KeyLength" (BCrypt) | VERIFIED | um/ncrypt.h:804, shared/bcrypt.h:296 |

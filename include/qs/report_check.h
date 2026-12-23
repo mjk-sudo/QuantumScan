@@ -25,6 +25,7 @@ typedef struct qs_report_view {
     uint32_t cg_functions, cg_edges, cg_reachable;
     uint32_t unpacked; /* SPEC D38: node of canonical "unpacked", 0 if absent */
     uint32_t bn_regions, bn_reachable; /* SPEC D37 */
+    uint32_t calls;                    /* SPEC D42: node of crypto_calls, 0 = none */
     uint32_t heatmap;       /* node of the "heatmap" object (SPEC D27), 0 if absent */
     int exit_class;         /* recomputed, 0..3 */
     char result[16];        /* COMPLETE / PARTIAL / UNSUPPORTED / FAILED */

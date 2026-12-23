@@ -67,6 +67,7 @@ add_library(qs_core STATIC
   src/core/textrun.asm       # MASM x64: text-run search (strings)
   src/core/der.c
   src/core/rsakey.c
+  src/core/dataflow.c        # constant arguments of Windows crypto calls (SPEC D42)
   src/core/bignum.c          # RSA keys and certificates in the file (SPEC D36)
   src/core/der_header.asm    # MASM x64: DER TLV header decoder (DER walker)
   src/core/model.c
@@ -164,6 +165,7 @@ qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_rsakey tests/unit/test_rsakey.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)
+qs_add_unit_test(test_dataflow tests/unit/test_dataflow.c)
 qs_add_unit_test(test_upx tests/unit/test_upx.c)
 qs_add_unit_test(test_emu tests/unit/test_emu.c)
 # the emulator's arithmetic against this PC's CPU (x64 here; scripts/emucheck.cmd also builds x86)

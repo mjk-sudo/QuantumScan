@@ -71,6 +71,8 @@ typedef struct qs_report_info {
     qs_report_run run;
     const char *call_graph_json; /* SPEC D24: written as top-level "call_graph" when not NULL */
     size_t call_graph_len;
+    const char *calls_json;      /* SPEC D42: canonical "crypto_calls" when not NULL */
+    size_t calls_len;
     const char *bignum_json;     /* SPEC D37: written as canonical "bignum_code" when not NULL */
     size_t bignum_len;
     qs_report_unpacked unpacked;

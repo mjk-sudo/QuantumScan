@@ -29,9 +29,9 @@ static const char *const k_performed[] = {
     "PE_HEADERS", "IMPORTS", "DELAY_IMPORTS", "BOUND_IMPORTS", "EXPORTS", "PDATA", "SECURITY_DIRECTORY",
     "OVERLAY", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "PACKING_INDICATORS", "X86_64_INSTRUCTION_DECODING",
     "DIRECT_CONTROL_FLOW_FROM_ENTRY_EXPORTS_TLS_PDATA", "MSVC_SWITCH_JUMP_TABLES", "RIP_RELATIVE_REFERENCES",
-    "BASE_RELOCATION_POINTERS", "RSA_KEY_AND_CERTIFICATE_SIZES", "STATIC_UPX_UNPACKING", "EMULATED_UNPACKING_OF_OTHER_PACKED_FILES"};
+    "BASE_RELOCATION_POINTERS", "CONSTANT_ARGUMENTS_OF_WINDOWS_CRYPTO_CALLS", "RSA_KEY_AND_CERTIFICATE_SIZES", "STATIC_UPX_UNPACKING", "EMULATED_UNPACKING_OF_OTHER_PACKED_FILES"};
 static const char *const k_not_performed[] = {
-    "INDIRECT_CONTROL_FLOW_RESOLUTION_OTHER_THAN_SWITCH_TABLES", "DATA_FLOW_ANALYSIS", "NON_RSA_KEY_MATERIAL", "DOTNET_IL",
+    "INDIRECT_CONTROL_FLOW_RESOLUTION_OTHER_THAN_SWITCH_TABLES", "DATA_FLOW_BEYOND_CRYPTO_CALL_ARGUMENTS", "NON_RSA_KEY_MATERIAL", "DOTNET_IL",
     "RUNTIME_OBSERVATION", "NON_ASCII_STRINGS", "SIGNATURE_VALIDITY"};
 
 static void location(qs_json *j, const qs_location *l) {
@@ -268,6 +268,10 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     if (in->bignum_json) {
         qs_json_key(j, "bignum_code");
         qs_json_raw(j, in->bignum_json, in->bignum_len);
+    }
+    if (in->calls_json) {
+        qs_json_key(j, "crypto_calls");
+        qs_json_raw(j, in->calls_json, in->calls_len);
     }
     qs_json_key(j, "summary");
     qs_json_obj_begin(j);

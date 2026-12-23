@@ -522,3 +522,16 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Planted bugs: 44 of 51 caught at first; tests added; now 50 of 51. The one left skips the message of report_check, and the report is refused all the same.
 - fuzz_inventory 40 s: 6,442 inputs, 0 crashes. Page checked in the browser; an old 20-pixel overflow of the file list on narrow screens fixed.
 - Not tried: reports of more than one real computer, a real network share, the CSV in Excel.
+
+- 30-minute fuzz_inventory on `a74cc94`: 456,980 inputs, 0 crashes, 281 MB peak (253/s).
+
+## Constant arguments of crypto calls (SPEC D42, 2026-12-23)
+
+- `src/core/dataflow.c` (value tracker, API table), `watched_calls` in `src/core/code.c` (call sites, thunks, start of the straight run). First data-flow analysis; the rest of data flow is still not done.
+- Tracker against the interpreter of `src/emu/cpu.c` (itself compared with the CPU): 1.19 million random steps, 185,288 constants and 378,305 stack slots compared, 0 differences. It found one real error first: slots kept after the stack pointer moved elsewhere.
+- Known programs (`corpus/calls`, 45 functions, x64 and x86, /Od /O1 /O2, never run): 45 of 45 as in the source in all six, 0 wrong. At first /Od gave 19: there the compiler puts names in writable data; now read, as MODERATE evidence.
+- Real files: 570 DLLs and EXEs of System32 and SysWOW64 that contain one of the function names: 2,013 calls; 376 pass a public-key algorithm, 35 only a key size, 775 another algorithm, 827 (41%) not determined. `tools/check_calls_real.py` traces each of the 411 claims backwards in dumpbin's text: 410 agree; the one other passes length 0 with the P-256 handle, and the reported 256 bits come from the handle.
+- Effect on those files: 21 findings went from UNRESOLVED to SUPPORTED, 9 are new.
+- Planted bugs: 60 of 63 caught. Left: two that cannot change a result or are repeated by another check, and the 32-bit tail-jump wiring in `one_call` (the argument offset itself is tested).
+- `tools/check_refs.py` failed at first: it did not know the new evidence kind; it now checks that its bytes are a call or jump.
+- Debug 42/42, Release 40/40, ASan 42/42, corpus 48/48. The post-quantum table of the page made narrow windows scroll sideways; fixed.

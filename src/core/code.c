@@ -33,6 +33,7 @@ typedef struct exec_sec {
     uint8_t *seen;       /* bit per byte: an instruction was decoded starting here */
     uint8_t *covered;    /* bit per byte: part of a decoded instruction */
     uint8_t *ends;       /* 32-bit images: bit per byte: an instruction that never falls through ends here */
+    uint8_t *leader;     /* df_imports: bit per byte: control flow may enter here */
     uint8_t *label;      /* images without relocations: bit per byte: a switch table names this address */
 } exec_sec;
 
@@ -77,7 +78,7 @@ static void bit_set(uint8_t *b, uint32_t i) { b[i >> 3] |= (uint8_t)(1u << (i & 
 
 static void add_call(ctx *c, uint32_t from, uint32_t target, uint8_t kind, int reachable) {
     qs_code_result *o = c->out;
-    if (!c->lim->record_calls || o->calls_budget_hit) return;
+    if ((!c->lim->record_calls && !c->lim->n_df_imports) || o->calls_budget_hit) return;
     if (o->n_calls >= QS_CODE_MAX_CALLS) { o->calls_budget_hit = 1; return; }
     if (o->n_calls == o->cap_calls) {
         uint32_t nc = o->cap_calls ? o->cap_calls * 2 : 1024;
@@ -103,7 +104,14 @@ static void add_root(ctx *c, uint32_t rva, uint8_t kind) {
     o->roots[o->n_roots++] = (qs_code_root){rva, kind, {0, 0, 0}};
 }
 
+static void mark_leader(ctx *c, uint32_t rva) {
+    if (!c->lim->n_df_imports) return;
+    exec_sec *s = sec_of(c, rva);
+    if (s) bit_set(s->leader, rva - s->va);
+}
+
 static void push_work(ctx *c, uint32_t rva) {
+    mark_leader(c, rva);
     if (c->n_work == c->cap_work) {
         uint32_t nc = c->cap_work ? c->cap_work * 2 : 1024;
         uint32_t *nw = (uint32_t *)realloc(c->work, (size_t)nc * sizeof *nw);
@@ -671,6 +679,84 @@ static void analyze32(ctx *c) {
         if (!slot_covered(c, c->rl[i].slot)) add_ref(c, c->rl[i].target, c->rl[i].slot, QS_CREF_DATA_PTR, 0, 0);
 }
 
+/* ---- arguments of watched calls (SPEC D42) ---- */
+static int df_cmp(const void *a, const void *b) {
+    uint32_t x = ((const qs_df_call *)a)->rva, y = ((const qs_df_call *)b)->rva;
+    return x < y ? -1 : x > y;
+}
+static int thunk_cmp(const void *a, const void *b) {
+    uint32_t x = ((const qs_df_import *)a)->slot_rva, y = ((const qs_df_import *)b)->slot_rva;
+    return x < y ? -1 : x > y;
+}
+
+static int decode_at(const ctx *c, const exec_sec *s, uint32_t off, qs_x86_job *j) {
+    memset(j, 0, sizeof *j);
+    j->p = c->f.ptr + s->file_lo, j->len = s->backed, j->pos = off;
+    return c->decode(j) == QS_X86_OK;
+}
+
+static void one_call(ctx *c, const qs_code_call *k, uint8_t api) {
+    exec_sec *s = sec_of(c, k->from);
+    qs_code_result *o = c->out;
+    qs_x86_job j;
+    uint32_t start = s ? k->from - s->va : 0, at = start, n = 0;
+    if (!s || !decode_at(c, s, at, &j)) return;
+    uint8_t len[QS_DF_MAX_BACK];
+    qs_df_call call = {k->from, api, k->reachable, j.ilen, 0, {{0, 0, 0, 0}}};
+    while (n < QS_DF_MAX_BACK && !bit_get(s->leader, at)) { /* the one decoded instruction that ends here and falls through */
+        uint32_t found = 0;
+        for (uint32_t l = 1; l <= 15 && l <= at; l++)
+            if (bit_get(s->seen, at - l) && decode_at(c, s, at - l, &j) && j.ilen == l) {
+                int stops = j.kind == QS_X86_K_JMP || j.kind == QS_X86_K_JMP_IND || j.kind == QS_X86_K_RET || j.kind == QS_X86_K_STOP;
+                found = found || stops ? 16 : l;
+            }
+        if (!found || found == 16) break;
+        len[n++] = (uint8_t)found;
+        at -= found;
+    }
+    int tail = k->kind == QS_CCALL_JMP || k->kind == QS_CCALL_JMP_MEM;
+    if (tail && n == 0) return; /* an import thunk */
+    qs_df d;
+    qs_df_init(&d, c->is32, c->f, c->pe);
+    while (n) {
+        if (!decode_at(c, s, at, &j)) return;
+        qs_df_step(&d, &j, c->f.ptr + s->file_lo + at, c->pe->image_base + s->va + at + j.ilen);
+        at += len[--n];
+    }
+    qs_df_args(&d, tail, &call);
+    if (o->n_df == QS_DF_MAX_CALLS) { o->df_truncated = 1; return; }
+    o->df[o->n_df++] = call;
+}
+
+static void watched_calls(ctx *c) {
+    qs_code_result *o = c->out;
+    const qs_code_limits *l = c->lim;
+    /* every address that some pointer or operand names may be a label */
+    for (uint32_t i = 0; i < o->n_refs; i++) mark_leader(c, o->refs[i].target_rva);
+    for (uint32_t i = 0; i < o->n_code_ptrs; i++) mark_leader(c, o->code_ptrs[i]);
+    uint32_t nt = 0;
+    qs_df_import *th = (qs_df_import *)malloc(((size_t)o->n_calls + 1) * sizeof *th); /* thunks: JMP [slot] */
+    o->df = (qs_df_call *)malloc(QS_DF_MAX_CALLS * sizeof *o->df);
+    if (!th || !o->df) { free(th); c->nomem = 1; return; }
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < o->n_calls; i++) {
+            const qs_code_call *k = &o->calls[i];
+            int mem = k->kind == QS_CCALL_CALL_MEM || k->kind == QS_CCALL_JMP_MEM;
+            if (!pass && k->kind != QS_CCALL_JMP_MEM) continue;
+            qs_df_import key = {k->target, 0};
+            const qs_df_import *h = mem ? (const qs_df_import *)bsearch(&key, l->df_imports, l->n_df_imports, sizeof key, thunk_cmp)
+                                  : nt ? (const qs_df_import *)bsearch(&key, th, nt, sizeof key, thunk_cmp) : NULL;
+            if (!h) continue;
+            if (!pass) th[nt++] = (qs_df_import){k->from, h->api};
+            else one_call(c, k, h->api);
+        }
+        if (!pass && nt > 1) qsort(th, nt, sizeof *th, thunk_cmp);
+    }
+    free(th);
+    if (o->calls_budget_hit || o->budget_hit) o->df_truncated = 1;
+    if (o->n_df > 1) qsort(o->df, o->n_df, sizeof *o->df, df_cmp);
+}
+
 static int ref_cmp(const void *a, const void *b) {
     const qs_code_ref *x = (const qs_code_ref *)a, *y = (const qs_code_ref *)b;
     if (x->target_rva != y->target_rva) return x->target_rva < y->target_rva ? -1 : 1;
@@ -707,10 +793,11 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
         x->file_lo = s->file_lo;
         x->seen = (uint8_t *)calloc((size_t)s->backed / 8 + 1, 1);
         x->covered = (uint8_t *)calloc((size_t)s->backed / 8 + 1, 1);
+        if (c.lim->n_df_imports) x->leader = (uint8_t *)calloc((size_t)s->backed / 8 + 1, 1);
         c.nxs++;
         if (c.is32) x->ends = (uint8_t *)calloc((size_t)s->backed / 8 + 1, 1);
         if (c.is32) x->label = (uint8_t *)calloc((size_t)s->backed / 8 + 1, 1);
-        if (!x->seen || !x->covered || (c.is32 && (!x->ends || !x->label))) { c.nomem = 1; break; }
+        if (!x->seen || !x->covered || (c.lim->n_df_imports && !x->leader) || (c.is32 && (!x->ends || !x->label))) { c.nomem = 1; break; }
         out->code_bytes += s->backed;
     }
     if (!c.nomem && c.is32) { /* references are found through the relocations: read them first */
@@ -776,8 +863,9 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
         if (!c.nomem && !out->budget_hit && !c.is32) relocations(&c);
     }
     if (!c.nomem && c.lim->find_bignum && qs_bn_finish(&out->bn, c.is32, c.lim->find_bignum == 2) != QS_RC_OK) c.nomem = 1;
+    if (!c.nomem && c.lim->n_df_imports) watched_calls(&c);
     if (!c.nomem && c.lim->heat_decoded && c.lim->heat_bin_size) heat_decoded(&c);
-    for (uint32_t i = 0; i < c.nxs; i++) free(c.xs[i].seen), free(c.xs[i].covered), free(c.xs[i].ends), free(c.xs[i].label);
+    for (uint32_t i = 0; i < c.nxs; i++) free(c.xs[i].seen), free(c.xs[i].covered), free(c.xs[i].ends), free(c.xs[i].label), free(c.xs[i].leader);
     free(c.xs);
     free(c.work);
     free(c.ind);
@@ -800,6 +888,7 @@ void qs_code_free(qs_code_result *r) {
     free(r->calls);
     free(r->roots);
     free(r->code_ptrs);
+    free(r->df);
     qs_bn_free(&r->bn);
     memset(r, 0, sizeof *r);
 }

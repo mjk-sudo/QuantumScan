@@ -599,6 +599,38 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
     if (nev > 3) fprintf(g_human, "        ... %u more\n", nev - 3);
 }
 
+/* SPEC D42: what the code passes to Windows key functions, one line per (algorithm, size) */
+static void print_calls(const qs_report_view *v) {
+    const qs_jv *d = &v->doc;
+    struct { char alg[32]; uint64_t bits, n, rva; } row[16];
+    uint32_t n = 0, more = 0, l = qs_jv_get(d, v->calls, "listed");
+    uint64_t all = d->v[qs_jv_get(d, v->calls, "calls")].u;
+    if (!all) return;
+    fprintf(g_human, "  calls to Windows key functions: %llu (%llu pass another algorithm, %llu not determined)\n", (unsigned long long)all,
+            (unsigned long long)d->v[qs_jv_get(d, v->calls, "other_algorithm")].u, (unsigned long long)d->v[qs_jv_get(d, v->calls, "undetermined")].u);
+    for (uint32_t s = d->v[l].first; s; s = d->v[s].next) {
+        uint32_t a = qs_jv_get(d, s, "algorithm"), k = qs_jv_get(d, s, "key_bits"), i = 0;
+        char alg[32] = "algorithm not determined";
+        if (!a && !k) continue;
+        if (a) qs_jv_str_copy(d, a, alg, sizeof alg);
+        uint64_t bits = k ? d->v[k].u : 0;
+        while (i < n && (row[i].bits != bits || strcmp(row[i].alg, alg) != 0)) i++;
+        if (i == n) {
+            if (n == 16) { more++; continue; }
+            memcpy(row[n].alg, alg, sizeof alg);
+            row[n].bits = bits, row[n].n = 0, row[n++].rva = d->v[qs_jv_get(d, s, "rva")].u;
+        }
+        row[i].n++;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        char size[32] = "";
+        if (row[i].bits) snprintf(size, sizeof size, ", %llu bits", (unsigned long long)row[i].bits);
+        fprintf(g_human, "    passes %s%s in %llu call(s), first at RVA 0x%llX\n", row[i].alg, size, (unsigned long long)row[i].n,
+                (unsigned long long)row[i].rva);
+    }
+    if (more) fprintf(g_human, "    ... %u more in the JSON report\n", more);
+}
+
 static void print_human(const qs_report_view *v, const char *reason) {
     const qs_jv *d = &v->doc;
     uint32_t c = v->canonical;
@@ -762,6 +794,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
                     "        in the unpacked image, not in the file on disk.\n", um, (unsigned long long)v.doc.v[us].u);
         }
         print_human(&v, rr[0] ? rr : NULL);
+        if (v.calls) print_calls(&v);
         if (v.bn_regions)
             fprintf(g_human, "  note: big-number multiplication code in %u place(s) (%u reachable). RSA, DH and elliptic-curve code has this\n"
                     "        shape; so do Poly1305, Argon2, big-integer libraries and some other code. Not a finding: no algorithm is shown by it.\n",
@@ -1382,7 +1415,7 @@ int wmain(int argc, wchar_t **argv) {
         "analysis complete, at least one SUPPORTED finding", "partial analysis for at least one input",
         "analysis failed or input unsupported for at least one input"};
     fprintf(g_human, "%s %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
-                     "data-flow analysis, "
+                     "data flow beyond the constants passed to Windows crypto functions, "
                      "keys other than RSA, .NET IL (only type references are read), runtime observation, non-ASCII strings, signature validity\n"
                      "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n"
                      "runtime: not tested by design: QuantumScan never runs a scanned file (it may be hostile); "

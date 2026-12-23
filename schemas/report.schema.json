@@ -218,6 +218,22 @@
             "size": { "$ref": "#/$defs/u64" }, "signature_dropped": { "type": "boolean" }
           }
         }] },
+        "crypto_calls": {
+          "type": "object", "additionalProperties": false,
+          "required": ["calls", "public_key", "key_size_only", "other_algorithm", "undetermined", "truncated", "listed"],
+          "description": "Decoded calls to the watched Windows crypto functions and the constants passed to them (SPEC D42). Calls that pass another algorithm (AES, SHA-256 ...) are counted, not listed. undetermined: the value does not come from constants just before the call.",
+          "properties": {
+            "calls": { "$ref": "#/$defs/u64" }, "public_key": { "$ref": "#/$defs/u64" }, "key_size_only": { "$ref": "#/$defs/u64" },
+            "other_algorithm": { "$ref": "#/$defs/u64" }, "undetermined": { "$ref": "#/$defs/u64" }, "truncated": { "type": "boolean" },
+            "listed": { "type": "array", "maxItems": 256, "items": {
+              "type": "object", "additionalProperties": false, "required": ["rva", "api", "reachable"],
+              "properties": { "rva": { "$ref": "#/$defs/u64" },
+                "api": { "enum": ["BCryptOpenAlgorithmProvider", "BCryptGenerateKeyPair", "BCryptImportKeyPair", "BCryptSetProperty",
+                                  "NCryptCreatePersistedKey", "NCryptImportKey", "NCryptSetProperty", "CryptGenKey"] },
+                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA"] },
+                "key_bits": { "type": "integer", "minimum": 128, "maximum": 65535 }, "reachable": { "type": "boolean" } } } }
+          }
+        },
         "bignum_code": {
           "type": "object", "additionalProperties": false, "required": ["regions", "reachable", "truncated", "listed"],
           "description": "Code shaped like big-number multiplication (SPEC D37). An observation, not a finding.",
@@ -286,7 +302,7 @@
         "id": { "$ref": "#/$defs/u64" },
         "kind": { "enum": ["IMPORT", "DELAY_IMPORT", "BOUND_IMPORT", "EXPORT", "FORWARDER", "STRING_ANSI", "STRING_UTF16",
                            "BYTE_PATTERN", "DER_OBJECT", "AUTHENTICODE", "PDATA_FUNCTION", "KEY_MATERIAL",
-                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF"] },
+                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF", "CALL_ARGUMENT"] },
         "subtype": { "$ref": "#/$defs/u64" },
         "strength": { "$ref": "#/$defs/strength" },
         "flags": { "type": "array", "items": { "enum": ["CODE_SIGNING_CONTEXT", "WHOLE_STRING", "IN_PACKED_REGION", "TOOL_DERIVED", "DECODED_FROM_ENTRY_ROOT"] } },

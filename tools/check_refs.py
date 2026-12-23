@@ -15,9 +15,10 @@ For every CODE_REFERENCE evidence item in a report, from the raw bytes of the sc
   - CODE_IMMEDIATE (SPEC D23): the instruction is `length` bytes at the evidence's file offset;
     the immediate its text names ("immediate V (S-byte operand at instruction +O)") must lie
     inside it and its S bytes, little-endian, must equal V.
+  - CALL_ARGUMENT (SPEC D42): the evidence's bytes are a CALL or JMP, direct or through memory.
   - a hypothesis is POTENTIALLY_REACHABLE only if some reference to its evidence says
-    "an entry root" or one of its CODE_IMMEDIATE items is DECODED_FROM_ENTRY_ROOT, and
-    NO_REFERENCE_FOUND only if none of its evidence is referenced and none is CODE_IMMEDIATE.
+    "an entry root" or one of its CODE_IMMEDIATE or CALL_ARGUMENT items is DECODED_FROM_ENTRY_ROOT, and
+    NO_REFERENCE_FOUND only if none of its evidence is referenced and none is CODE_IMMEDIATE or CALL_ARGUMENT.
 Exit 0 if every item checks out (and at least one was checked), else 1.
 """
 import glob
@@ -100,6 +101,17 @@ def main():
             if io < 1 or io + sz > n or int.from_bytes(data[off + io:off + io + sz], "little") != v:
                 fail(f"evidence {e['id']}: bytes at {off:#x}+{io} are not the {sz}-byte value {v}")
             # the instruction itself is the evidence: its decode root gives its reachability
+            referenced.setdefault(e["id"], set()).add("entry" if "DECODED_FROM_ENTRY_ROOT" in e["flags"] else "other")
+        for e in ev.values():
+            if e["kind"] != "CALL_ARGUMENT":
+                continue
+            checked += 1
+            off, n = e["location"].get("file_offset"), e["length"]
+            insn = data[off:off + n] if off is not None else b""
+            op = insn[1:] if not pe32 and insn[:1] and 0x40 <= insn[0] <= 0x4F else insn
+            if not (op[:1] in (b"\xE8", b"\xE9") and len(op) == 5 or op[:1] == b"\xEB" and len(op) == 2
+                    or op[:2] in (b"\xFF\x15", b"\xFF\x25") and len(op) == 6):
+                fail(f"evidence {e['id']}: {insn.hex()} is not a call or jump")
             referenced.setdefault(e["id"], set()).add("entry" if "DECODED_FROM_ENTRY_ROOT" in e["flags"] else "other")
         for e in ev.values():
             if e["kind"] != "CODE_REFERENCE":

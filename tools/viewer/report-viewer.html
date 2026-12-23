@@ -575,6 +575,17 @@ function findings(c, evById, read) {
     sec.append(el("p", { class: "note" }, `Big-number multiplication code in ${Number(bn.regions).toLocaleString()} place(s), first at RVA ` +
       arr(bn.listed).slice(0, 3).map(r => hex(r.rva)).join(", ") + ". RSA, DH and elliptic-curve code has this shape; so do Poly1305, Argon2, " +
       "big-integer libraries and some other code. This is not a finding: it does not show an algorithm."));
+  const cc = c.crypto_calls;
+  if (cc && cc.calls > 0) {
+    const MAXC = 40, rows = arr(cc.listed).filter(r => r.algorithm || r.key_bits);
+    sec.append(el("p", { class: "note" }, `Calls to Windows key functions: ${Number(cc.calls).toLocaleString()}. Constants passed: a public-key algorithm in ${Number(cc.public_key).toLocaleString()}, ` +
+      `only a key size in ${Number(cc.key_size_only).toLocaleString()}, another algorithm (AES, SHA-256 ...) in ${Number(cc.other_algorithm).toLocaleString()}, not determined in ${Number(cc.undetermined).toLocaleString()}.`));
+    if (rows.length) sec.append(el("div", { style: "overflow-x:auto" }, el("table", null,
+      el("thead", null, el("tr", null, ...["Call at RVA", "Function", "Algorithm passed", "Key size passed", "Reachable from entry"].map(h => el("th", null, h)))),
+      el("tbody", null, ...rows.slice(0, MAXC).map(r => el("tr", null, el("td", { class: "mono" }, hex(r.rva)), el("td", null, r.api),
+        el("td", null, r.algorithm || "not determined"), el("td", null, r.key_bits ? r.key_bits + " bits" : ""), el("td", null, r.reachable ? "yes" : "not shown")))))));
+    if (rows.length > MAXC) sec.append(el("p", { class: "note" }, `${rows.length - MAXC} more are in the JSON report.`));
+  }
   if (!fs.length) {
     sec.append(el("p", { class: "none" }, read
       ? "No findings. Read this together with the analyses that were not performed, below."
@@ -831,7 +842,7 @@ function pqcSection(doc) {
     el("p", { class: "note" }, pa.statement),
     chart ? el("p", { class: "note" }, "Classical security strength of the curves and RSA key sizes in the evidence (bits; SP 800-57 Table 2, RFC 7748, RFC 8032). " +
       "Size does not help against a quantum computer: Shor's algorithm breaks all of them.") : null, chart,
-    table(["Algorithm", "Outcome", "Role", "Parameters", "NIST status", "Harvest now, decrypt later", "Replace with"], rows),
+    el("div", { style: "overflow-x:auto" }, table(["Algorithm", "Outcome", "Role", "Parameters", "NIST status", "Harvest now, decrypt later", "Replace with"], rows)),
     el("p", { class: "note" }, "Sources: " + arr(pa.sources).join("; ")));
 }
 

@@ -3,6 +3,8 @@
 #include "qs/report.h"
 #include "qs/bignum.h"
 #include "qs/callgraph.h"
+#include "qs/model.h" /* before pe_tables.h: both define QS_STR_NONE */
+#include "qs/dataflow.h"
 #include "qs/heatmap.h"
 #include "qs/upx.h"
 #include "qs/pqc.h"
@@ -51,6 +53,47 @@ static const char *check_bignum(const qs_jv *d, uint32_t b, qs_report_view *v) {
     }
     if (reach > d->v[r].u || (d->v[l].count == d->v[n].u && reach != d->v[r].u)) return "bignum_code reachable count";
     v->bn_regions = (uint32_t)d->v[n].u, v->bn_reachable = (uint32_t)d->v[r].u;
+    return NULL;
+}
+
+/* SPEC D42: the counts add up and agree with the list; each listed call with an algorithm has its evidence */
+static const char *check_calls(const qs_jv *d, uint32_t b, uint32_t ev, qs_report_view *v) {
+    static const char *const names[] = {"calls", "public_key", "key_size_only", "other_algorithm", "undetermined"};
+    uint64_t n[5], got[3] = {0};
+    if (d->v[b].type != QS_JV_OBJ || d->v[b].count != 7 || !is_bool(d, qs_jv_get(d, b, "truncated"))) return "crypto_calls members";
+    for (int i = 0; i < 5; i++) {
+        uint32_t x = qs_jv_get(d, b, names[i]);
+        if (!is_u(d, x, QS_DF_MAX_CALLS)) return "crypto_calls counts";
+        n[i] = d->v[x].u;
+    }
+    if (n[0] != n[1] + n[2] + n[3] + n[4]) return "crypto_calls sum";
+    uint32_t l = qs_jv_get(d, b, "listed");
+    uint64_t want = n[0] - n[3];
+    if (!l || d->v[l].type != QS_JV_ARR || d->v[l].count != (want < QS_DF_MAX_LISTED ? want : QS_DF_MAX_LISTED)) return "crypto_calls list length";
+    int64_t last = -1;
+    uint32_t e = d->v[ev].first; /* evidence is not in address order: searched from the start for each call */
+    for (uint32_t s = d->v[l].first; s; s = d->v[s].next) {
+        uint32_t a = qs_jv_get(d, s, "rva"), p = qs_jv_get(d, s, "api"), g = qs_jv_get(d, s, "algorithm"), k = qs_jv_get(d, s, "key_bits");
+        int known = 0;
+        for (uint32_t i = 0; qs_df_api_name(i); i++) known |= p && qs_jv_str_is(d, p, qs_df_api_name(i));
+        if (d->v[s].type != QS_JV_OBJ || d->v[s].count != 3u + (g != 0) + (k != 0) || !known || !is_bool(d, qs_jv_get(d, s, "reachable")))
+            return "crypto_calls item";
+        if (!is_u(d, a, 0xFFFFFFFFu) || (int64_t)d->v[a].u <= last || (k && (!is_u(d, k, 65535) || d->v[k].u < 128))) return "crypto_calls value";
+        last = (int64_t)d->v[a].u;
+        got[g ? 0 : k ? 1 : 2]++;
+        if (!g) continue;
+        int alg = 0, found = 0;
+        for (uint32_t i = 1; i < QS_ALG_COUNT_; i++) alg |= qs_jv_str_is(d, g, qs_algorithm_name(i));
+        if (!alg) return "crypto_calls algorithm";
+        for (uint32_t x = e; x && !found; x = d->v[x].next) {
+            uint32_t loc = qs_jv_get(d, x, "location"), r = loc ? qs_jv_get(d, loc, "rva") : 0;
+            found = r && d->v[r].type == QS_JV_INT && d->v[r].u == d->v[a].u && qs_jv_str_is(d, qs_jv_get(d, x, "kind"), "CALL_ARGUMENT");
+        }
+        if (!found) return "crypto_calls without evidence";
+    }
+    if (got[0] > n[1] || got[1] > n[2] || got[2] > n[4] || (d->v[l].count == want && (got[0] != n[1] || got[1] != n[2])))
+        return "crypto_calls counts and list";
+    v->calls = b;
     return NULL;
 }
 
@@ -349,6 +392,11 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
         const char *w = check_unpacked(d, unn, c);
         if (w) FAIL(w);
         v->unpacked = unn;
+    }
+    uint32_t dcn = qs_jv_get(d, c, "crypto_calls");
+    if (dcn) {
+        const char *w = check_calls(d, dcn, ev, v);
+        if (w) FAIL(w);
     }
     uint32_t bnn = qs_jv_get(d, c, "bignum_code");
     if (bnn) {

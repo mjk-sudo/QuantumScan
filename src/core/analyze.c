@@ -23,6 +23,7 @@ void qs_analysis_free(qs_analysis *a) {
     free(a->heat_dec);
     free(a->heatmap_json);
     free(a->bignum_json);
+    free(a->calls_json);
     memset(a, 0, sizeof *a);
 }
 
@@ -117,7 +118,7 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
             *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
             continue;
         }
-        if (target.kind == QS_EV_CODE_IMMEDIATE) {
+        if (target.kind == QS_EV_CODE_IMMEDIATE || target.kind == QS_EV_CALL_ARGUMENT) {
             /* the evidence is an instruction itself (SPEC D23): its own decode root decides */
             if (target.flags & QS_EVF_DECODED_FROM_ENTRY) *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
             else if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
@@ -404,6 +405,30 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (group_add(&impl_g[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
     }
 
+    /* SPEC D42: calls that pass an algorithm to a Windows crypto function */
+    for (uint32_t i = 0; code && rc == QS_RC_OK && !budget_hit && i < code->n_df; i++) {
+        const qs_df_call *h = &code->df[i];
+        qs_df_fact w = qs_df_meaning(f, &a->pe, h);
+        if (w.cls != QS_DF_PUBLIC_KEY) continue;
+        qs_evidence ev;
+        memset(&ev, 0, sizeof ev);
+        if (qs_pe_rva_to_loc(&a->pe, h->rva, &ev.loc) != QS_RC_OK) continue;
+        ev.kind = QS_EV_CALL_ARGUMENT;
+        ev.strength = (uint8_t)(w.writable ? QS_STR_MODERATE : QS_STR_STRONG);
+        ev.rule_id = QS_RULE_CALL_ARGUMENT;
+        ev.rule_version = 1;
+        ev.length = h->ilen;
+        if (h->reachable) ev.flags |= QS_EVF_DECODED_FROM_ENTRY;
+        char text[128];
+        int n = snprintf(text, sizeof text, "%s is passed %s", qs_df_api_name(h->api), qs_algorithm_name(w.algorithm));
+        if (w.bits) snprintf(text + n, sizeof text - (size_t)n, ", %u bits", w.bits);
+        if (w.writable) strcat_s(text, sizeof text, " (name in writable data)");
+        uint32_t idx;
+        rc = qs_model_add_evidence(m, &ev, text, &idx);
+        if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
+        if (rc == QS_RC_OK && group_add(&api[w.algorithm], idx, ev.strength) != 0) rc = QS_RC_NO_MEMORY;
+    }
+
     /* SPEC D34: library functions by name. An import (or a forwarder) means this module asks another
      * one for the algorithm; its evidence is the IAT slot, so code that calls through the slot is a
      * reference to it. An exported code address means this module offers the function itself. */
@@ -515,8 +540,9 @@ static qs_rc write_call_graph(qs_analysis *a, const qs_callgraph *g, const qs_co
             const qs_evidence *e = &m->ev[m->hyp_ev[h->first_ev + k]];
             if (!(e->loc.validity & QS_LOC_HAS_RVA)) continue;
             uint32_t first = 0, nr = 0;
-            if (e->kind != QS_EV_CODE_IMMEDIATE) nr = qs_code_refs_in(code, e->loc.rva, e->length, &first);
-            for (uint32_t r = 0; r < (e->kind == QS_EV_CODE_IMMEDIATE ? 1u : nr); r++) {
+            int is_code = e->kind == QS_EV_CODE_IMMEDIATE || e->kind == QS_EV_CALL_ARGUMENT;
+            if (!is_code) nr = qs_code_refs_in(code, e->loc.rva, e->length, &first);
+            for (uint32_t r = 0; r < (is_code ? 1u : nr); r++) {
                 if (n == MAX_SINKS) break;
                 if (n == cap) {
                     uint32_t nc = cap ? cap * 2 : 256;
@@ -525,7 +551,7 @@ static qs_rc write_call_graph(qs_analysis *a, const qs_callgraph *g, const qs_co
                     s = ns, cap = nc;
                 }
                 qs_cg_sink x = {h->id, e->id, e->loc.rva, QS_SINK_IMMEDIATE, {0, 0, 0}};
-                if (e->kind != QS_EV_CODE_IMMEDIATE) {
+                if (!is_code) {
                     const qs_code_ref *cr = &code->refs[first + r];
                     x.site = cr->from_rva;
                     x.kind = cr->kind == QS_CREF_CODE_RIP ? QS_SINK_CODE_REFERENCE : QS_SINK_DATA_POINTER;
@@ -667,11 +693,27 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         lim.imm_watch = a->imm_watch;
         lim.n_imm_watch = a->n_imm_watch;
         lim.record_calls = want_cg;
+        qs_df_import *dfi = NULL;
+        rc = qs_df_imports(&t, &dfi, &lim.n_df_imports);
+        lim.df_imports = dfi;
         lim.find_bignum = 1;
         lim.heat_decoded = a->heat_dec;
         lim.heat_bin_size = qs_heat_bin_size(f.len);
         lim.heat_bins = qs_heat_bin_count(f.len);
-        rc = qs_code_analyze(f, &a->pe, &t, &pd, use_asm, &lim, &code);
+        if (rc == QS_RC_OK) rc = qs_code_analyze(f, &a->pe, &t, &pd, use_asm, &lim, &code);
+        free(dfi);
+        if (rc == QS_RC_OK && lim.n_df_imports) {
+            qs_json dj;
+            qs_json_init(&dj, 0, 0);
+            rc = qs_df_write(&dj, f, &a->pe, code.df, code.n_df, code.df_truncated);
+            if (rc == QS_RC_OK) rc = qs_json_finish(&dj);
+            if (rc == QS_RC_OK) {
+                a->calls_json = (char *)malloc(dj.len + 1);
+                if (a->calls_json) memcpy(a->calls_json, dj.buf, dj.len + 1), a->calls_len = dj.len;
+                else rc = QS_RC_NO_MEMORY;
+            }
+            qs_json_free(&dj);
+        }
         if (rc == QS_RC_OK && want_cg) { /* SPEC D24; written after the findings are final (exposure paths, D25) */
             rc = qs_callgraph_build(&code, &a->pe, &t, &pd, &cg);
             have_cg = rc == QS_RC_OK;
@@ -870,6 +912,8 @@ void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *
     info->call_graph_json = a->call_graph_json;
     info->call_graph_len = a->call_graph_len;
     info->unpacked = a->unpacked;
+    info->calls_json = a->calls_json;
+    info->calls_len = a->calls_len;
     info->bignum_json = a->bignum_json;
     info->bignum_len = a->bignum_len;
     info->heatmap_json = a->heatmap_json;

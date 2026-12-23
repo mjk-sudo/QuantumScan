@@ -34,6 +34,7 @@ typedef enum qs_ev_kind {
     QS_EV_CODE_REFERENCE, /* M3: an instruction or relocated pointer that references other evidence */
     QS_EV_CODE_IMMEDIATE, /* SPEC D23: a decoded instruction whose immediate operand is a DB value */
     QS_EV_CLR_TYPEREF,    /* SPEC D33: a .NET TypeRef row naming a DB type (metadata, not code) */
+    QS_EV_CALL_ARGUMENT,  /* SPEC D42: a decoded call that passes an algorithm to a Windows crypto function */
     QS_EV_KIND_COUNT_
 } qs_ev_kind;
 
