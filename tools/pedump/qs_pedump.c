@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
+#include "qs/emu.h"
 #include "qs/upx.h"
 #include "qs/input.h"
 #include "qs/pe.h"
@@ -236,6 +237,23 @@ static int unpack_upx(const wchar_t *path, const wchar_t *out_path) {
     return r;
 }
 
+static int emulate(const wchar_t *path, const wchar_t *out_path) {
+    static qs_pe pe;
+    qs_input in;
+    qs_emu e;
+    if (qs_input_load_file(path, 0, &in) != QS_RC_OK || qs_pe_parse(qs_input_buf(&in), &pe) != QS_RC_OK) return 2;
+    qs_rc rc = qs_emu_unpack(qs_input_buf(&in), &pe, 0, &e);
+    printf("rc=%s stop=%s api=%s stop_rva=%X insns=%llu layers=%u entry=%X imports=%u unpacked=%llu\n", qs_rc_name(rc), qs_emu_stop_name(e.stop),
+           e.stop_api, e.stop_rva, (unsigned long long)e.insns, e.layers, e.entry_rva, e.n_imports, (unsigned long long)e.image_len);
+    int r = rc == QS_RC_OK && e.image ? 0 : 3;
+    FILE *f = r == 0 ? _wfopen(out_path, L"wb") : NULL;
+    if (r == 0 && (!f || fwrite(e.image, 1, (size_t)e.image_len, f) != e.image_len)) r = 2;
+    if (f) fclose(f);
+    qs_emu_free(&e);
+    qs_input_free(&in);
+    return r;
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc == 4 && wcscmp(argv[1], L"--der") == 0) {
         wchar_t *e = NULL;
@@ -255,6 +273,7 @@ int wmain(int argc, wchar_t **argv) {
         return r;
     }
     if (argc == 4 && wcscmp(argv[1], L"--unpack-upx") == 0) return unpack_upx(argv[2], argv[3]);
+    if (argc == 4 && wcscmp(argv[1], L"--emulate") == 0) return emulate(argv[2], argv[3]);
     int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings, 5 packing, 6 code, 7 clr */
     if (argc == 3) {
         if (wcscmp(argv[1], L"--tables") == 0) mode = 1;
@@ -270,7 +289,8 @@ int wmain(int argc, wchar_t **argv) {
     if (argc != 2 && mode == 0) {
         fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing|--code|--bignum|--bignum-all|--clr] FILE\n"
               "       qs-pedump --der HEXOFFSET FILE\n"
-              "       qs-pedump --unpack-upx FILE OUT   (rebuilds the original; FILE is never run)\n", stderr);
+              "       qs-pedump --unpack-upx FILE OUT   (rebuilds the original; FILE is never run)\n"
+              "       qs-pedump --emulate FILE OUT      (interprets the start-up code in software; FILE is never run)\n", stderr);
         return 64;
     }
     int tables = mode == 1;

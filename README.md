@@ -121,4 +121,8 @@ never a finding.
 Files packed with UPX are unpacked in memory without running them (NRV2B, NRV2D, NRV2E and LZMA; 32- and 64-bit,
 also with renamed sections), and the original program is analysed. The report then has an `unpacked` entry, and all
 offsets are in the unpacked image. A UPX file that was damaged or altered so that its checksums fail is reported as
-PARTIAL with the reason. Other packers (Themida, VMProtect, custom ones) are not unpacked.
+PARTIAL with the reason.
+
+For other packed files the scanner interprets the start-up code in software (it never runs on the PC) until the
+program has unpacked itself, and analyses the result. This is always reported as PARTIAL. It works for stubs that
+only need the usual loader functions; Themida, VMProtect and stubs that detect an emulator are not unpacked.

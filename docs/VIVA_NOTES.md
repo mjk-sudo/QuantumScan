@@ -235,9 +235,12 @@ thing that can differ between them is the walking logic, which is what the tests
   multiplication in the decoded code. It reports this as a note, not a finding, because Poly1305,
   Argon2 and big-integer libraries have the same shape.
 - *What if the file is packed?* UPX files are unpacked in memory: our own decoder reads the compressed
-  data and rebuilds the original program; the packed file is never run. Other packers are only flagged.
+  data and rebuilds the original program; the packed file is never run. For other packers our own
+  interpreter (`src/emu/cpu.c`) computes the start-up code step by step in private memory, waits until
+  the program has written and entered its own code, and scans that memory. The result is always
+  PARTIAL, because nobody can prove that everything was unpacked.
 - *What is not done?* Resolving other indirect calls (virtual calls, function pointers), packers
-  other than UPX, a production signing key for Release builds.
+  that detect an emulator or use their own virtual machine (VMProtect, Themida), a production signing key for Release builds.
 
 ## 8. Running the demo
 

@@ -29,7 +29,7 @@ static const char *const k_performed[] = {
     "PE_HEADERS", "IMPORTS", "DELAY_IMPORTS", "BOUND_IMPORTS", "EXPORTS", "PDATA", "SECURITY_DIRECTORY",
     "OVERLAY", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "PACKING_INDICATORS", "X86_64_INSTRUCTION_DECODING",
     "DIRECT_CONTROL_FLOW_FROM_ENTRY_EXPORTS_TLS_PDATA", "MSVC_SWITCH_JUMP_TABLES", "RIP_RELATIVE_REFERENCES",
-    "BASE_RELOCATION_POINTERS", "RSA_KEY_AND_CERTIFICATE_SIZES", "STATIC_UPX_UNPACKING"};
+    "BASE_RELOCATION_POINTERS", "RSA_KEY_AND_CERTIFICATE_SIZES", "STATIC_UPX_UNPACKING", "EMULATED_UNPACKING_OF_OTHER_PACKED_FILES"};
 static const char *const k_not_performed[] = {
     "INDIRECT_CONTROL_FLOW_RESOLUTION_OTHER_THAN_SWITCH_TABLES", "DATA_FLOW_ANALYSIS", "NON_RSA_KEY_MATERIAL", "DOTNET_IL",
     "RUNTIME_OBSERVATION", "NON_ASCII_STRINGS", "SIGNATURE_VALIDITY"};
@@ -249,12 +249,20 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     if (in->unpacked.present) {
         qs_json_key(j, "unpacked");
         qs_json_obj_begin(j);
-        qs_json_kstr(j, "packer", "UPX");
-        qs_json_ku64(j, "format_version", in->unpacked.format_version);
-        qs_json_kstr(j, "method", in->unpacked.method);
+        qs_json_kstr(j, "packer", in->unpacked.emulated ? "UNKNOWN" : "UPX");
+        if (in->unpacked.emulated) {
+            qs_json_kstr(j, "method", "EMULATION");
+            qs_json_ku64(j, "layers", in->unpacked.layers);
+            qs_json_ku64(j, "instructions", in->unpacked.insns);
+            qs_json_ku64(j, "entry_rva", in->unpacked.entry_rva);
+            qs_json_kstr(j, "stop", in->unpacked.stop);
+        } else {
+            qs_json_ku64(j, "format_version", in->unpacked.format_version);
+            qs_json_kstr(j, "method", in->unpacked.method);
+        }
         qs_json_khex(j, "sha256", in->unpacked.sha256, 32);
         qs_json_ku64(j, "size", in->unpacked.size);
-        qs_json_kbool(j, "signature_dropped", in->unpacked.signature_dropped);
+        if (!in->unpacked.emulated) qs_json_kbool(j, "signature_dropped", in->unpacked.signature_dropped);
         qs_json_obj_end(j);
     }
     if (in->bignum_json) {

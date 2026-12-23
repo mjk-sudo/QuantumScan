@@ -198,7 +198,17 @@
         "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
         "relations": { "type": "array", "items": { "$ref": "#/$defs/relation" } },
         "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
-        "unpacked": {
+        "unpacked": { "oneOf": [{
+          "type": "object", "additionalProperties": false,
+          "required": ["packer", "layers", "method", "instructions", "entry_rva", "stop", "sha256", "size"],
+          "description": "Present when a packed file was unpacked by interpreting its start-up code in software (SPEC D39). The report then describes the rebuilt image, and PACKING coverage is PARTIAL: completeness cannot be shown.",
+          "properties": {
+            "packer": { "const": "UNKNOWN" }, "method": { "const": "EMULATION" }, "layers": { "type": "integer", "minimum": 1 },
+            "instructions": { "$ref": "#/$defs/u64" }, "entry_rva": { "type": "integer", "minimum": 1 },
+            "stop": { "enum": ["UNKNOWN_API", "EXIT", "LIMIT", "UNSUPPORTED_INSTRUCTION", "BAD_MEMORY", "TRAP"] },
+            "sha256": { "$ref": "#/$defs/sha256" }, "size": { "$ref": "#/$defs/u64" }
+          }
+        }, {
           "type": "object", "additionalProperties": false,
           "required": ["packer", "format_version", "method", "sha256", "size", "signature_dropped"],
           "description": "Present when the input is a UPX file that was unpacked statically (SPEC D38): pe, coverage, evidence, findings, bignum_code, call_graph and heatmap describe the unpacked image, whose hash and size are given here. input is the file on disk.",
@@ -207,7 +217,7 @@
             "method": { "enum": ["NRV2B", "NRV2D", "NRV2E", "LZMA"] }, "sha256": { "$ref": "#/$defs/sha256" },
             "size": { "$ref": "#/$defs/u64" }, "signature_dropped": { "type": "boolean" }
           }
-        },
+        }] },
         "bignum_code": {
           "type": "object", "additionalProperties": false, "required": ["regions", "reachable", "truncated", "listed"],
           "description": "Code shaped like big-number multiplication (SPEC D37). An observation, not a finding.",

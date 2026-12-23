@@ -62,7 +62,8 @@ typedef struct qs_analysis {
     int heat_code;            /* code analysis ran, heat_dec is meaningful */
     char *bignum_json;        /* SPEC D37: canonical "bignum_code", when code analysis ran */
     size_t bignum_len;
-    qs_report_unpacked unpacked; /* SPEC D38: the model describes the image rebuilt from a UPX file */
+    qs_report_unpacked unpacked; /* SPEC D38: the model describes the image rebuilt from a packed file */
+    int packing_indicated;    /* the PACKING stage found packing indicators */
     char *heatmap_json;       /* SPEC D27: the "heatmap" value, for every input that was read */
     size_t heatmap_len;
 } qs_analysis;

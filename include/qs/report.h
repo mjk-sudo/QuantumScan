@@ -53,6 +53,10 @@ typedef struct qs_report_unpacked { /* SPEC D38: written as canonical "unpacked"
     uint8_t sha256[32];      /* of the rebuilt image: every location in the report is in this image */
     uint64_t size;
     int signature_dropped;   /* the packed file's certificate table is not part of the image */
+    int emulated;            /* SPEC D39: rebuilt by emulation; the fields above except sha256 and size are unused */
+    uint32_t layers, entry_rva;
+    uint64_t insns;
+    const char *stop;        /* qs_emu_stop_name: why the emulation ended */
 } qs_report_unpacked;
 
 typedef struct qs_report_info {

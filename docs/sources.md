@@ -273,3 +273,12 @@ Source: UPX 5.3.1, official release `upx-5.3.1-src.tar.xz` (github.com/upx/upx, 
 | Branch filters 0x11 to 0x16, 0x24 to 0x26, 0x36, 0x46, 0x49 | src/filter/ |
 | NRV2B/2D/2E bit streams | vendor/ucl/src/n2b_d.c, n2d_d.c, n2e_d.c |
 | LZMA stream and UPX's two property bytes | vendor/lzma-sdk (public domain), src/compress/compress_lzma.cpp |
+
+## 13. Emulation (SPEC D39)
+
+| Fact | Status | Source |
+|---|---|---|
+| Results and defined flags of the interpreted instructions | VERIFIED | this PC's CPU: `tools/emucheck`, random instructions, 64-bit and 32-bit, 0 differences. Flags the CPU manual leaves undefined are not compared |
+| Instruction lengths and immediates | VERIFIED | the decoder tables generated from Zydis (D20) |
+| Parameter counts of the 24 imitated Windows functions (x86 stdcall stack cleanup) | VERIFIED | Windows SDK 10.0.26100.0 headers (libloaderapi.h, memoryapi.h, heapapi.h, winbase.h, ...), compared by script |
+| Unicorn license | VERIFIED | GitHub API, repository unicorn-engine/unicorn: GPL-2.0 |

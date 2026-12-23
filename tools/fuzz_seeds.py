@@ -24,7 +24,7 @@ import sys
 
 def main():
     dbg, out = sys.argv[1], sys.argv[2]
-    for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx"):
+    for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx", "emu"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
     n_pe = 0
@@ -38,6 +38,8 @@ def main():
         at = data.find(b"UPX!")
         for sel in (2, 5, 8, 12):
             open(os.path.join(out, "upx", os.path.basename(f) + f".d{sel}"), "wb").write(bytes([128 + sel, 140]) + data[at + 32:])
+    for f in glob.glob(os.path.join(dbg, "test_out", "emu_*.bin")):  # packed files written by test_emu
+        shutil.copy(f, os.path.join(out, "emu", os.path.basename(f)))
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "unit", "vectors")
     for f in glob.glob(os.path.join(here, "upx_lzma_*.h")):
         v = bytes(int(x, 16) for x in open(f).read().replace("\n", "").split(",") if x.strip())

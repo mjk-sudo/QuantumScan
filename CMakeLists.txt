@@ -80,6 +80,8 @@ add_library(qs_core STATIC
   src/pe/pe_security.c
   src/pe/pe_packing.c
   src/pe/upx.c
+  src/emu/cpu.c
+  src/emu/unpack.c
   src/pe/pe_dump.c
   src/scan/scan.c
   src/scan/scan_seg.asm     # MASM x64 kernel (product path); scan.c holds its C twin
@@ -100,7 +102,7 @@ target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 # ---- T10: fuzz build (preset msvc-fuzz) builds the libFuzzer harnesses and nothing else ----
 if(QS_FUZZ)
   target_compile_definitions(qs_flags INTERFACE QS_FUZZING)
-  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der fuzz_cbom fuzz_x86 fuzz_upx)
+  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der fuzz_cbom fuzz_x86 fuzz_upx fuzz_emu)
     add_executable(${_h} fuzz/${_h}.c)
     target_link_libraries(${_h} PRIVATE qs_core)
     target_include_directories(${_h} PRIVATE src src/app)
@@ -159,6 +161,12 @@ qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_rsakey tests/unit/test_rsakey.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)
 qs_add_unit_test(test_upx tests/unit/test_upx.c)
+qs_add_unit_test(test_emu tests/unit/test_emu.c)
+# the emulator's arithmetic against this PC's CPU (x64 here; scripts/emucheck.cmd also builds x86)
+add_executable(emucheck tools/emucheck/emucheck.c)
+target_include_directories(emucheck PRIVATE src)
+target_link_libraries(emucheck PRIVATE qs_core)
+add_test(NAME emucheck COMMAND emucheck 7 60000)
 qs_add_unit_test(test_x86 tests/unit/test_x86.c)
 target_compile_definitions(test_x86 PRIVATE "QS_X86_VECTORS=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors.txt\""
   "QS_X86_VECTORS32=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors32.txt\"")
@@ -181,6 +189,7 @@ set(QS_TEST_OUT_DIR "${CMAKE_BINARY_DIR}/test_out")
 file(MAKE_DIRECTORY "${QS_TEST_OUT_DIR}")
 qs_add_unit_test(test_model tests/unit/test_model.c)
 target_compile_definitions(test_upx PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
+target_compile_definitions(test_emu PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_model PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 set_tests_properties(test_model PROPERTIES FIXTURES_SETUP qs_reports)
 add_test(NAME test_report_schema

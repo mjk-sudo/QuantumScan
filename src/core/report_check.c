@@ -57,10 +57,24 @@ static const char *check_bignum(const qs_jv *d, uint32_t b, qs_report_view *v) {
 /* SPEC D38 */
 static const char *check_unpacked(const qs_jv *d, uint32_t u, uint32_t canon) {
     static const char *const methods[] = {"NRV2B", "NRV2D", "NRV2E", "LZMA"};
-    if (d->v[u].type != QS_JV_OBJ || d->v[u].count != 6 || !qs_jv_str_is(d, qs_jv_get(d, u, "packer"), "UPX")) return "unpacked members";
+    static const char *const stops[] = {"UNKNOWN_API", "EXIT", "LIMIT", "UNSUPPORTED_INSTRUCTION", "BAD_MEMORY", "TRAP"};
+    int emu = d->v[u].type == QS_JV_OBJ && qs_jv_str_is(d, qs_jv_get(d, u, "method"), "EMULATION"); /* SPEC D39 */
+    if (d->v[u].type != QS_JV_OBJ || d->v[u].count != (emu ? 8u : 6u) || !qs_jv_str_is(d, qs_jv_get(d, u, "packer"), emu ? "UNKNOWN" : "UPX"))
+        return "unpacked members";
     uint32_t fv = qs_jv_get(d, u, "format_version"), sz = qs_jv_get(d, u, "size"), h = qs_jv_get(d, u, "sha256");
-    if (!is_u(d, fv, 14) || d->v[fv].u < 12 || !one_of(d, qs_jv_get(d, u, "method"), methods, 4)) return "unpacked format";
-    if (!is_u(d, sz, QS_UPX_MAX_IMAGE) || d->v[sz].u == 0 || !is_bool(d, qs_jv_get(d, u, "signature_dropped"))) return "unpacked size";
+    if (emu) {
+        uint32_t la = qs_jv_get(d, u, "layers"), er = qs_jv_get(d, u, "entry_rva"), cv = qs_jv_get(d, canon, "coverage"), part = 0;
+        if (!is_u(d, la, UINT32_MAX) || d->v[la].u == 0 || !is_u(d, er, UINT32_MAX) || d->v[er].u == 0 ||
+            !is_u(d, qs_jv_get(d, u, "instructions"), UINT64_MAX) || !one_of(d, qs_jv_get(d, u, "stop"), stops, 6))
+            return "unpacked emulation";
+        for (uint32_t x = cv && d->v[cv].type == QS_JV_ARR ? d->v[cv].first : 0; x; x = d->v[x].next)
+            part |= qs_jv_str_is(d, qs_jv_get(d, x, "stage"), "PACKING") && qs_jv_str_is(d, qs_jv_get(d, x, "status"), "PARTIAL");
+        if (!part) return "emulated image not reported as partial"; /* completeness cannot be shown */
+    } else if (!is_u(d, fv, 14) || d->v[fv].u < 12 || !one_of(d, qs_jv_get(d, u, "method"), methods, 4) ||
+               !is_bool(d, qs_jv_get(d, u, "signature_dropped"))) {
+        return "unpacked format";
+    }
+    if (!is_u(d, sz, QS_UPX_MAX_IMAGE) || d->v[sz].u == 0) return "unpacked size";
     char hex[80];
     if (!h || d->v[h].type != QS_JV_STR) return "unpacked sha256";
     qs_jv_str_copy(d, h, hex, sizeof hex);

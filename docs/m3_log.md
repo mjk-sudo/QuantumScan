@@ -485,3 +485,17 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Planted bugs: 64 of 86 caught at first; tests added, then the survivors and the report changes repeated: 4 left. Two cannot change a result (relocation flag tested twice, one-descriptor import table), one is an LZMA length class that our two test vectors do not reach (real LZMA files do), one is the size limit for a very large overlay.
 - New harness fuzz_upx (checksums off). 30 s: fuzz_upx 121,059 inputs, fuzz_pe, fuzz_worker_proto, fuzz_cbom: 0 crashes. Debug 36/36, Release 34/34, ASan 36/36.
 - Not covered: other packers, UPX files whose pack header was wiped, UPX versions other than 5.3.1 (the format versions 12 and 13 are the same code path, but no old release was tried).
+
+30-minute runs on c88b4fc (D38): fuzz_upx 16,277,286 inputs, fuzz_pe 68,535, fuzz_worker_proto 16,995,431, 0 crashes. Other work ran on the PC at the same time.
+
+## Phase 3, step 3: unpacking by emulation (SPEC D39, 2026-12-23)
+
+- Interpreter against the real CPU (`scripts\emucheck.cmd`): first 2,665,510 (64-bit) and 2,704,925 (32-bit) instructions, after the last change to cpu.c 887,966 and 901,525: 0 differences. A short 64-bit run is now a ctest. Jumps, calls, RIP-relative and absolute addresses are covered by `test_emu` instead.
+- Test files: the 65 UPX files of step 2 with the pack header overwritten and the sections renamed, so that neither UPX nor our static unpacker accepts them. Before: 0 findings. Now 65 of 65 give the findings and evidence of the original program (59 findings, 386 evidence items). Entry point right in 65 of 65 (against `upx -d`).
+- Reaching that took three fixes. Without relocations 12 of 65 differed (references through pointer tables were missing): the relocation table is now rebuilt from a second run at another base. The second run needs the packed file's own relocations applied, as the loader does. Rebuilt tables against `upx -d`: all 257,800 relocations present, 575 extra ones, all in the stub's own area.
+- Found by reading the code: the rebuilt import table's buffer was sized for module names of at most 256 characters; it now uses the real length.
+- Ordinary files: 500 random files from System32, SysWOW64 and Git, 1 with packing indicated, none emulated into an image, 9 s in total.
+- Worst case, a stub that never ends: 19 to 35 s in Debug, 21 s in Release (worker timeout 120 s).
+- Planted bugs. Unpacking and reports: 43 of 77 caught at first, after more tests 62 of 77 (1 did not apply). Of the 14 left, 2 are buffer sizes that only ASan could see and the rest are redundant checks or cannot change a result in the tests. Interpreter: 53 of 72 random mutants caught; the survivors showed two untested forms (RIP-relative operand followed by an immediate, MOV with an absolute address), for which tests were added; not repeated after that.
+- New harness fuzz_emu. All eight harnesses 30 s: 0 crashes (fuzz_emu 12,435 inputs; 20,263 in an earlier 60 s run). Two crashes before that were mistakes in the harness itself. Debug 38/38, Release 36/36, ASan 38/38; corpus 48/48.
+- Not covered: every real stub tested is UPX's; other packers were not available as test files, only stubs written for `test_emu`. Stubs that detect an emulator, wait for events, use exceptions, FPU code or their own virtual machine stop early, and the file is then reported as before (PACKING PARTIAL).

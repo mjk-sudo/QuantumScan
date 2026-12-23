@@ -1,5 +1,6 @@
 /* T11 analysis pipeline. See analyze.h for the classification rules. */
 #include "qs/analyze.h"
+#include "qs/emu.h"
 #include "qs/callgraph.h"
 #include "qs/code.h"
 #include "qs/heatmap.h"
@@ -621,6 +622,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         static const qs_cov_reason pr[] = {QS_CR_NONE, QS_CR_NONE, QS_CR_PACKED_SUSPECTED, QS_CR_PACKED_CONFIRMED,
                                            QS_CR_OPAQUE};
         int clean = pk->outcome == QS_PACK_NOT_INDICATED;
+        a->packing_indicated = !clean;
         int known = note && note->partial;
         rc = qs_model_add_coverage(m, QS_STAGE_PACKING, clean && !known ? QS_COV_ANALYZED : QS_COV_PARTIAL,
                                    known ? QS_CR_PACKED_CONFIRMED : pk->outcome < 5 ? pr[pk->outcome] : QS_CR_OPAQUE, 0, 0,
@@ -779,6 +781,43 @@ static qs_rc unpack_layer(const qs_input *in, const qs_sigdb *db, const qs_scan_
     return rc;
 }
 
+/* SPEC D39: a, the finished analysis of a file with packing indicators, is replaced by the analysis of
+ * the image that emulating its start-up code produced, if it produced one. */
+static qs_rc emulate_layer(const qs_input *in, const qs_sigdb *db, const qs_scan_impl *impl, const qs_analyze_opts *opts, qs_analysis *a) {
+    qs_emu e;
+    qs_rc rc = qs_emu_unpack(qs_input_buf(in), &a->pe, 0, &e);
+    if (rc != QS_RC_OK || e.image == NULL) return rc;
+    qs_analysis *b = (qs_analysis *)calloc(1, sizeof *b);
+    pack_note note;
+    memset(&note, 0, sizeof note);
+    note.partial = 1;
+    snprintf(note.text, sizeof note.text,
+             "unpacked by interpreting the start-up code (%u layer(s), stopped: %s); it may be incomplete; locations are in the unpacked image; "
+             "the packed file's own bytes hold %u finding(s) not listed here",
+             e.layers, qs_emu_stop_name(e.stop), a->m.n_hyp);
+    qs_input img;
+    memset(&img, 0, sizeof img);
+    img.data = e.image, img.len = e.image_len;
+    rc = b ? qs_hash(QS_HASH_SHA256, img.data, img.len, img.sha256, sizeof img.sha256) : QS_RC_NO_MEMORY;
+    if (rc == QS_RC_OK) rc = analyze_inner(&img, NULL, db, impl, opts, &note, b);
+    if (rc == QS_RC_OK && b->have_pe && b->pe.outcome == QS_PE_VALID) {
+        qs_report_unpacked *u = &b->unpacked;
+        u->present = u->emulated = 1;
+        u->layers = e.layers, u->entry_rva = e.entry_rva, u->insns = e.insns, u->stop = qs_emu_stop_name(e.stop);
+        memcpy(u->sha256, img.sha256, 32);
+        u->size = img.len;
+        b->input_size = in->len;
+        memcpy(b->input_sha256, in->sha256, 32);
+        qs_analysis_free(a);
+        *a = *b;
+    } else if (b) {
+        qs_analysis_free(b);
+    }
+    free(b);
+    qs_emu_free(&e);
+    return rc;
+}
+
 qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
                     const qs_analyze_opts *opts, qs_analysis *a) {
     if (a == NULL || db == NULL || impl == NULL) return QS_RC_BAD_ARG;
@@ -807,6 +846,7 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
         }
     } else {
         rc = analyze_inner(in, load_failure_reason, db, impl, opts, note.partial ? &note : NULL, a);
+        if (rc == QS_RC_OK && in && a->have_pe && (a->packing_indicated || note.partial)) rc = emulate_layer(in, db, impl, opts, a);
     }
     qs_upx_free(&u);
     if (rc != QS_RC_OK || !a->has_input) return rc;
