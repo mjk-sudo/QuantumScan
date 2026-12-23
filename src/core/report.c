@@ -285,10 +285,10 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
 
 void qs_report_write_run_metadata(qs_json *j, const qs_report_run *r) {
     qs_json_obj_begin(j);
-    qs_json_kstr(j, "input_path", r->input_path_utf8);
+    qs_json_key(j, "input_path"), qs_json_utf8(j, r->input_path_utf8);
     qs_json_kstr(j, "started_utc", r->started_utc);
     qs_json_kstr(j, "finished_utc", r->finished_utc);
-    qs_json_kstr(j, "host", r->host);
+    qs_json_key(j, "host"), qs_json_utf8(j, r->host);
     qs_json_kstr(j, "scanner_impl", r->scanner_impl);
     qs_json_ku64(j, "duration_ms", r->duration_ms);
     qs_json_kstr(j, "db_expiry_checked_utc", r->db_expiry_checked_utc);

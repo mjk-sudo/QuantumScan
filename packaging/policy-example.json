@@ -1,0 +1,10 @@
+{
+  "schema": "quantumscan-policy/1",
+  "fail_on": ["*"],
+  "outcome": "SUPPORTED",
+  "on_partial": "pass",
+  "on_failed": "fail",
+  "allow": [
+    {"file": "vendor/old-crypto.dll", "algorithm": "RSA", "reason": "Example: replaced in the next release"}
+  ]
+}

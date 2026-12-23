@@ -8,6 +8,7 @@ Usage: python -I fuzz_seeds.py DEBUG_BUILD_DIR OUT_DIR
              every JSON report in DEBUG/test_out, plus a few broken frames
   OUT/der    hand-made DER elements + bCertificate (PKCS#7) blobs of the System32 copies
   OUT/cbom   full reports (schema, canonical, run_metadata) for the CBOM builder
+  OUT/gate   policy NUL baseline NUL full report, for the CI gate
   OUT/upx    UPX files written by test_upx (QS_TEST_OUT_DIR) and raw decoder inputs
 Nothing here is downloaded, and no sample is executed (qs-pedump only reads them). Seeds are
 build outputs; they are not committed.
@@ -24,7 +25,7 @@ import sys
 
 def main():
     dbg, out = sys.argv[1], sys.argv[2]
-    for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx", "emu"):
+    for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx", "emu", "gate"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
     n_pe = 0
@@ -76,6 +77,13 @@ def main():
                                             "finished_utc": "2026-12-17T00:00:00Z"}},
                           separators=(",", ":")).encode("ascii")
         open(os.path.join(out, "cbom", base + ".report.json"), "wb").write(full)
+        base_doc = {"schema": "quantumscan-baseline/1", "findings": [
+            {"file": "a.dll", "algorithm": x["algorithm"], "asset_class": x["asset_class"], "param": x["param"],
+             "outcome": x["outcome"], "keys": []} for x in doc["canonical"]["findings"]]}
+        policy = b'{"schema":"quantumscan-policy/1","fail_on":["*"],"outcome":"ANY","on_partial":"fail","on_failed":"pass",' \
+                 b'"allow":[{"file":"A.dll","algorithm":"RSA","reason":"x"}]}'
+        open(os.path.join(out, "gate", base), "wb").write(
+            policy + b"\0" + json.dumps(base_doc, separators=(",", ":")).encode("ascii") + b"\0" + full)
     for name, data in (("empty", b""), ("magic_only", b"QSR1"),
                        ("len_huge", b"QSR1\xff\xff\xff\xff{}QEND"), ("no_end", b"QSR1\x02\x00\x00\x00{}")):
         open(os.path.join(out, "proto", name), "wb").write(data)

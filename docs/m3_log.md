@@ -501,3 +501,12 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Not covered: every real stub tested is UPX's; other packers were not available as test files, only stubs written for `test_emu`. Stubs that detect an emulator, wait for events, use exceptions, FPU code or their own virtual machine stop early, and the file is then reported as before (PACKING PARTIAL).
 
 30-minute runs on a0b0035 (D39): fuzz_emu 339,458 inputs, 0 crashes. fuzz_pe stopped after 68,433 inputs with one timeout (24 s, limit 20 s) and two slow inputs, no memory error. The input is a 787-byte file that claims more than a million exports: the export parser's known weak spot, made worse because emulation analyses a second image. The export limit is now 65,536 entries instead of 1,048,576: ordinals and the ordinal table are 16-bit, so nothing can refer to a later entry, and a larger table is reported PARTIAL as before. The largest table in 4,210 DLLs on this PC has 65,527 (OART.DLL). The timeout input now takes 1.6 s in the fuzzer and 0.5 s as a Debug scan (before 2.1 s). Debug 38/38.
+
+## Phase 4: CI gate (D40, 2026-12-23)
+
+- New: `--policy`, `--baseline`, `--write-baseline`, `--sarif`; `docs/CI.md`, `tools/validate_sarif.py`, `fuzz/fuzz_gate.c`.
+- The unit tests found a real bug while writing: a misspelt top-level policy member was accepted.
+- Fixed on the way: non-ASCII file names were written byte by byte (`caf\u00c3\u00a9`) in reports, HTML, CBOMs, dependency maps and `--compare`. They are now correct, tested with Urdu and an emoji.
+- Planted bugs in gate.c: 33 of 33 caught in the last run. Earlier runs had survivors: one was dead code and was removed, the others got tests. The first count was unreliable (mutants shared one output folder), so it was redone with a folder each.
+- fuzz_gate 30 s: 213,769 inputs, 0 crashes; fuzz_cbom 30 s: 399,090, 0 crashes. Debug 40/40, Release 38/38, ASan 40/40.
+- Not tried: a SARIF viewer, a real CI server. GitHub code scanning needs line numbers, which programs do not have.

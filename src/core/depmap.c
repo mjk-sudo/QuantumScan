@@ -381,7 +381,7 @@ qs_rc qs_depmap_write(qs_json *j, const char *const *reports, const size_t *lens
         const qs_jv *d = &ms[i].d;
         qs_json_obj_begin(j);
         qs_json_ku64(j, "index", i);
-        qs_json_kstr(j, "file", ms[i].name);
+        qs_json_key(j, "file"), qs_json_utf8(j, ms[i].name);
         qs_json_key(j, "sha256");
         raw_str(j, str_of(d, qs_jv_get(d, qs_jv_get(d, ms[i].canon, "input"), "sha256")));
         qs_json_kbool(j, "call_graph", ms[i].has_cg);

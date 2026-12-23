@@ -83,7 +83,8 @@ static void prop_u64(ctx *c, const char *name, uint64_t v) {
 static size_t unescape(const qs_jv *d, uint32_t n, char *out, size_t cap) {
     const char *s = d->text + d->v[n].off;
     size_t len = d->v[n].len, o = 0;
-    for (size_t i = 0; i < len && o + 1 < cap; i++) {
+    unsigned hi = 0; /* first half of a surrogate pair */
+    for (size_t i = 0; i < len && o + 4 < cap; i++) {
         char ch = s[i];
         if (ch == '\\' && i + 1 < len) {
             char e = s[++i];
@@ -94,7 +95,16 @@ static size_t unescape(const qs_jv *d, uint32_t n, char *out, size_t cap) {
                     v = v * 16 + (unsigned)(h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : 0);
                 }
                 i += 4;
-                ch = v <= 0xFF ? (char)v : '?';
+                if (v >= 0xD800 && v < 0xDC00) { hi = v; continue; }
+                if (v >= 0xDC00 && v < 0xE000) v = hi ? 0x10000 + ((hi - 0xD800) << 10) + (v - 0xDC00) : '?';
+                hi = 0;
+                if (v >= 0x80) { /* to UTF-8 */
+                    int k = v < 0x800 ? 1 : v < 0x10000 ? 2 : 3;
+                    out[o++] = (char)((k == 1 ? 0xC0u : k == 2 ? 0xE0u : 0xF0u) | v >> (6 * k));
+                    while (k--) out[o++] = (char)(0x80 | (v >> (6 * k) & 0x3F));
+                    continue;
+                }
+                ch = (char)v;
             } else {
                 ch = e == 'n' ? '\n' : e == 't' ? '\t' : e == 'r' ? '\r' : e == 'b' ? '\b' : e == 'f' ? '\f' : e;
             }
@@ -326,7 +336,7 @@ int qs_cbom_from_report(const char *report, size_t len, const char *serial, qs_j
     qs_json_obj_begin(out);
     qs_json_kstr(out, "type", "file");
     qs_json_kstr(out, "bom-ref", "qs-input");
-    qs_json_kstr(out, "name", name);
+    qs_json_key(out, "name"), qs_json_utf8(out, name);
     uint32_t in = qs_jv_get(d, can, "input"), sha = in ? qs_jv_get(d, in, "sha256") : 0;
     if (is_hex64(d, sha)) {
         qs_json_key(out, "hashes");

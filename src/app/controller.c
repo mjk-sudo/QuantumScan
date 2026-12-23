@@ -45,6 +45,7 @@
 #include "qs/analyze.h"
 #include "qs/cbom.h"
 #include "qs/depmap.h"
+#include "qs/gate.h"
 #include "qs/impact.h"
 #include "qs/heatmap.h"
 #include "qs/pqc.h"
@@ -57,11 +58,13 @@
 #include "qs/version.h"
 #include "trusted_key.h"
 
+#define EXIT_POLICY 4
 #define EXIT_USAGE 64
 #define EXIT_DB 65
 
 typedef struct opts {
     const wchar_t *db, *json_dir, *worker, *fault, *state_dir, *cbom_dir, *dep_map, *html;
+    const wchar_t *policy, *baseline, *write_baseline, *sarif;
     int jsonl;
     const wchar_t *impl;
     int call_graph;
@@ -73,6 +76,9 @@ typedef struct opts {
 } opts;
 
 static FILE *g_human; /* stdout, or stderr with --jsonl */
+static qs_gate g_gate;        /* --policy, --baseline, --write-baseline, --sarif (SPEC D40) */
+static int g_gate_on;
+static int g_write_failed;    /* an output file is missing or incomplete: exit 3 in policy mode too */
 
 /* ---- --html: the offline viewer (an RCDATA resource) with the documents embedded, written as the
  * scan goes so that memory does not grow with the number of files ---- */
@@ -120,7 +126,7 @@ static void html_add(const char *name8, const char *json, size_t len, size_t ski
     qs_json nj;
     qs_json_init(&nj, 0, 0);
     qs_json_obj_begin(&nj);
-    qs_json_kstr(&nj, "name", name8);
+    qs_json_key(&nj, "name"), qs_json_utf8(&nj, name8);
     qs_json_obj_end(&nj);
     if (qs_json_finish(&nj) == QS_RC_OK && nj.len > 2) {
         if (g_html_docs++) g_html_bad |= fputc(',', g_html) == EOF;
@@ -147,7 +153,9 @@ static int html_close(void) {
 /* ---- input list ---- */
 typedef struct file_list {
     wchar_t **v;
+    uint32_t *rel;        /* where the path relative to the scanned folder starts; 0: a single file */
     uint32_t n, cap;
+    uint32_t root;        /* rel for the paths being added */
     uint32_t unread_dirs; /* folders that could not be listed: said aloud, never silently skipped */
     int oom;
 } file_list;
@@ -158,10 +166,14 @@ static void list_add(file_list *l, const wchar_t *p) {
         wchar_t **nv = (wchar_t **)realloc(l->v, (size_t)nc * sizeof *nv);
         if (nv == NULL) { l->oom = 1; return; }
         l->v = nv;
+        uint32_t *nr = (uint32_t *)realloc(l->rel, (size_t)nc * sizeof *nr);
+        if (nr == NULL) { l->oom = 1; return; }
+        l->rel = nr;
         l->cap = nc;
     }
     wchar_t *c = _wcsdup(p);
     if (c == NULL) { l->oom = 1; return; }
+    l->rel[l->n] = l->root;
     l->v[l->n++] = c;
 }
 
@@ -175,6 +187,7 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
     size_t cap = n + 3 + MAX_PATH;
     wchar_t *p = (wchar_t *)malloc(cap * sizeof *p);
     if (p == NULL) { l->oom = 1; return; }
+    if (depth == 0) l->root = (uint32_t)n + 1;
     swprintf(p, cap, L"%.*s\\*", (int)n, dir);
     WIN32_FIND_DATAW fd;
     HANDLE h = depth > 64 ? INVALID_HANDLE_VALUE : FindFirstFileW(p, &fd);
@@ -203,8 +216,9 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
     for (uint32_t i = 0; i < files.n; i++) list_add(l, files.v[i]), free(files.v[i]);
     for (uint32_t i = 0; i < subs.n; i++) list_dir(l, subs.v[i], depth + 1), free(subs.v[i]);
     l->oom |= files.oom | subs.oom;
-    free(files.v);
-    free(subs.v);
+    free(files.v), free(files.rel);
+    free(subs.v), free(subs.rel);
+    if (depth == 0) l->root = 0;
 }
 
 static void utc_now(char *out, size_t cap) {
@@ -676,7 +690,8 @@ static void scan_one(const opts *o, const wchar_t *worker, const wchar_t *path_a
 }
 
 /* Reports one analysed input: text, JSON, CBOM, HTML. Consumes the slot; returns the exit class. */
-static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, uint32_t index, uint32_t total) {
+/* rel: path relative to the scanned folder, NULL for a single file (its name is used). */
+static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wchar_t *rel, uint32_t index, uint32_t total) {
     char host[256] = "?";
     wchar_t hw[128];
     DWORD hl = 128;
@@ -755,9 +770,21 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, uint32_t i
     }
     free(t->w.out.buf);
     t->w.out.buf = NULL;
-    if (json == NULL) return 3;
+    if (json == NULL) {
+        g_write_failed = 1;
+        g_gate.bad = 1;
+        return 3;
+    }
     qs_pqc_print(g_human, json, json_len);
     if (o->heatmap) qs_heatmap_print(g_human, json, json_len);
+    if (g_gate_on) {
+        const wchar_t *base = wcsrchr(full, L'\\');
+        char r8[4 * MAX_PATH];
+        to_utf8(rel ? rel : base ? base + 1 : full, r8, sizeof r8);
+        for (char *p = r8; *p; p++)
+            if (*p == '\\') *p = '/';
+        qs_gate_add(&g_gate, r8, json, json_len, g_human);
+    }
     if (o->jsonl) {
         fwrite(json, 1, json_len, stdout);
         fputc('\n', stdout);
@@ -773,6 +800,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, uint32_t i
             fclose(f);
         } else {
             fprintf(g_human, "  (could not write the JSON report)\n");
+            g_write_failed = 1;
             cls = cls < 3 ? 3 : cls;
         }
     }
@@ -795,11 +823,13 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, uint32_t i
                 fclose(f);
             } else {
                 fprintf(g_human, "  (could not write the CBOM)\n");
+                g_write_failed = 1;
                 cls = cls < 3 ? 3 : cls;
             }
             qs_json_free(&cb);
         } else {
             fprintf(g_human, "  (CBOM not written: %s)\n", why ? why : "?");
+            g_write_failed = 1;
             cls = cls < 3 ? 3 : cls;
         }
     }
@@ -893,7 +923,7 @@ static int scan_all(const opts *o, const wchar_t *worker, const db_ctx *dc, cons
         } else {
             scan_one(o, worker, in->v[i], dc, t);
         }
-        int c = finish_file(o, dc, t, i + 1, in->n);
+        int c = finish_file(o, dc, t, in->rel[i] ? in->v[i] + in->rel[i] : NULL, i + 1, in->n);
         if (c >= 0 && c < 4) per_class[c]++;
         if (c > worst) worst = c;
         if (started) ReleaseSemaphore(p.room, 1, NULL);
@@ -909,9 +939,11 @@ static int scan_all(const opts *o, const wchar_t *worker, const db_ctx *dc, cons
 static int usage(void) {
     fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--call-graph] [--heatmap] [--dep-map FILE]\n"
           "                   [--report-dir DIR] [--html FILE] [--recurse] [--impl masm|c]\n"
+          "                   [--sarif FILE] [--policy FILE [--baseline FILE]] [--write-baseline FILE]\n"
           "                   [--jobs N] [--timeout-ms N] [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
           "exit: 0 complete, no SUPPORTED finding (NOT 'no crypto'); 1 SUPPORTED finding; 2 partial;\n"
           "      3 failed/unsupported; 64 usage; 65 signature DB refused\n"
+          "with --policy: 0 policy passed; 4 policy failed; 3 an output file could not be written; 64, 65 as above\n"
           "       quantumscan --compare OLD_REPORT.json NEW_REPORT.json [--out FILE]\n"
           "exit: 0 no finding changed; 1 a finding was added, removed or changed; 3 a report is invalid\n",
           stderr);
@@ -941,6 +973,25 @@ static char *read_report(const wchar_t *path, size_t *len) {
     buf[n] = 0;
     *len = n;
     return buf;
+}
+
+/* Loads --policy / --baseline into the gate; the text stays allocated, the gate points into it. */
+static int gate_load(const wchar_t *path, const char *what, int (*load)(qs_gate *, const char *, size_t, const char **)) {
+    size_t n = 0;
+    const char *why = "cannot be read";
+    char *t = read_report(path, &n);
+    if (t && load(&g_gate, t, n, &why) == 0) return 0;
+    fprintf(stderr, "quantumscan: %s %ls: %s\n", what, path, why ? why : "?");
+    return -1;
+}
+
+static void gate_save(const wchar_t *path, const char *what, qs_rc rc, qs_json *j) {
+    FILE *f = rc == QS_RC_OK ? _wfopen(path, L"wb") : NULL;
+    int ok = f && fwrite(j->buf, 1, j->len, f) == j->len;
+    if (f && fclose(f) != 0) ok = 0;
+    fprintf(g_human, "%s: %s%ls\n", what, ok ? "" : "NOT written: ", path);
+    if (!ok) g_write_failed = 1;
+    qs_json_free(j);
 }
 
 /* SPEC D28: quantumscan --compare OLD NEW [--out FILE] */
@@ -1060,6 +1111,10 @@ int wmain(int argc, wchar_t **argv) {
         else if (wcscmp(a, L"--cbom-dir") == 0) o.cbom_dir = val;
         else if (wcscmp(a, L"--dep-map") == 0) o.dep_map = val, o.call_graph = 1;
         else if (wcscmp(a, L"--html") == 0) o.html = val;
+        else if (wcscmp(a, L"--sarif") == 0) o.sarif = val;
+        else if (wcscmp(a, L"--policy") == 0) o.policy = val;
+        else if (wcscmp(a, L"--baseline") == 0) o.baseline = val;
+        else if (wcscmp(a, L"--write-baseline") == 0) o.write_baseline = val;
         else if (wcscmp(a, L"--report-dir") == 0) report_dir = val;
         else if (wcscmp(a, L"--impl") == 0) o.impl = val;
         else if (wcscmp(a, L"--worker") == 0) o.worker = val;
@@ -1083,6 +1138,15 @@ int wmain(int argc, wchar_t **argv) {
         o.mem_mb < 64 || o.mem_mb > (1u << 20) || o.cpu_s == 0 || o.cpu_s > 86400)
         return usage();
     if (o.jsonl) g_human = stderr;
+    if (o.baseline && !o.policy) {
+        fputs("quantumscan: --baseline needs --policy\n", stderr);
+        return usage();
+    }
+    g_gate_on = o.policy || o.write_baseline || o.sarif;
+    qs_gate_init(&g_gate);
+    if ((o.policy && gate_load(o.policy, "policy", qs_gate_policy) != 0) ||
+        (o.baseline && gate_load(o.baseline, "baseline", qs_gate_baseline) != 0))
+        return EXIT_USAGE;
 
     file_list in = {0};
     for (int i = 0; i < nfiles; i++) {
@@ -1201,7 +1265,7 @@ int wmain(int argc, wchar_t **argv) {
         } else {
             if (f) fclose(f);
             fprintf(g_human, "dependency map: NOT written\n");
-            worst = 3;
+            worst = 3, g_write_failed = 1;
         }
         qs_json_free(&dj);
         for (uint32_t i = 0; i < g_dm_n; i++) free(g_dm_json[i]), free(g_dm_name[i]);
@@ -1210,20 +1274,48 @@ int wmain(int argc, wchar_t **argv) {
         if (html_close() == 0) fprintf(g_human, "HTML report: %ls\n", o.html);
         else {
             fprintf(g_human, "HTML report: NOT written completely\n");
-            worst = 3;
+            worst = 3, g_write_failed = 1;
         }
+    }
+    if (g_gate_on) {
+        qs_json gj;
+        qs_gate_unread(&g_gate, in.unread_dirs, g_human);
+        qs_gate_print(&g_gate, g_human);
+        if (o.write_baseline) {
+            qs_json_init(&gj, 0, 1);
+            qs_rc rc = qs_gate_write_baseline(&g_gate, &gj);
+            gate_save(o.write_baseline, "baseline", rc, &gj);
+            if (g_gate.n_incomplete)
+                fprintf(g_human, "  note: %u input(s) were not completely analysed; what they hide is not in the baseline\n",
+                        g_gate.n_incomplete);
+        }
+        if (g_gate.bad) g_write_failed = 1;
+        int code = g_write_failed ? 3 : o.policy ? (qs_gate_violated(&g_gate) ? EXIT_POLICY : 0) : worst;
+        if (o.sarif) {
+            qs_json_init(&gj, 0, 0);
+            qs_rc rc = qs_gate_write_sarif(&g_gate, qs_version_string(), code, &gj);
+            gate_save(o.sarif, "SARIF", rc, &gj);
+        }
+        if (g_write_failed) worst = 3;
     }
     static const char *const meaning[] = {
         "analysis complete, no SUPPORTED finding in scope (this is NOT a statement that no crypto exists)",
         "analysis complete, at least one SUPPORTED finding", "partial analysis for at least one input",
         "analysis failed or input unsupported for at least one input"};
-    fprintf(g_human, "exit %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
+    fprintf(g_human, "%s %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
                      "data-flow analysis, "
                      "keys other than RSA, .NET IL (only type references are read), runtime observation, non-ASCII strings, signature validity\n"
                      "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n"
                      "runtime: not tested by design: QuantumScan never runs a scanned file (it may be hostile); "
                      "every finding is static evidence\n",
-            worst, meaning[worst]);
+            o.policy ? "scan result" : "exit", worst, meaning[worst]);
+    if (o.policy) {
+        worst = g_write_failed ? 3 : qs_gate_violated(&g_gate) ? EXIT_POLICY : 0;
+        fprintf(g_human, "exit %d (policy mode): %s\n", worst,
+                worst == 3 ? "an output is missing or incomplete"
+                : worst    ? "the policy is not met"
+                           : "the policy is met (this is NOT a statement that no crypto exists)");
+    }
     qs_sigdb_free(&db);
     free(dbb);
     return worst;

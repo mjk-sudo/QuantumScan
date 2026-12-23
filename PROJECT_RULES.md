@@ -49,6 +49,7 @@ scripts\ci.cmd                               :: debug + release + asan, build + 
 - New unit test: add `tests/unit/test_<name>.c` ending in `QS_TEST_MAIN(QS_T(fn), ...)` and register it with `qs_add_unit_test` in CMakeLists.txt.
 - Scanner benchmark: `build\msvc-release\qs-bench-scan.exe DB PUBFILE SIGNER [--reps N] FILE...` (Release build; DB from the Debug build dir; checks kernels give identical matches).
 - Build with `CMAKE_BUILD_PARALLEL_LEVEL=2` when memory is short (LNK1102 / ASan out-of-memory seen with ~600 MB free).
+- CI gate (D40): `docs/CI.md`; SARIF is checked by `tools/validate_sarif.py`; unit test `test_gate`, fuzzer `fuzz_gate`.
 - Report viewer: `tools/viewer/report-viewer.html` (offline; CSP blocks all network; insert report values with textContent only, never innerHTML).
 - PE test corpus: `tools/make_test_pe.py` runs at build time into `build/<preset>/testdata/pe`. Expectations are hand-written there; never derive them from the parser's output.
 - PE parser oracle: `python -I tools\xcheck_dumpbin.py --pedump build\msvc-debug\qs-pedump.exe --dumpbin <MSVC bin>\dumpbin.exe FILE...` (dumpbin crashes on some NumberOfRvaAndSizes edge cases; those are reported as NO-ORACLE).

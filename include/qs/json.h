@@ -41,6 +41,13 @@ void qs_json_arr_begin(qs_json *j);
 void qs_json_arr_end(qs_json *j);
 void qs_json_key(qs_json *j, const char *k);
 void qs_json_str(qs_json *j, const char *s);              /* NULL => null */
+/* A UTF-8 string of ours (path, computer name): characters become \uXXXX. Text that is not valid UTF-8 is
+   written byte by byte, as qs_json_str does for bytes taken from a scanned file. */
+void qs_json_utf8(qs_json *j, const char *s);
+/* Length (1..4) of the UTF-8 character at s and its code point, or 0 if it is malformed. */
+uint32_t qs_utf8_next(const uint8_t *s, size_t n, uint32_t *cp);
+/* \uXXXX, or a surrogate pair, without a terminator; returns 6 or 12. */
+size_t qs_utf16_escape(uint32_t cp, char out[12]);
 void qs_json_strn(qs_json *j, const char *s, size_t n);
 void qs_json_u64(qs_json *j, uint64_t v);
 void qs_json_i64(qs_json *j, int64_t v);

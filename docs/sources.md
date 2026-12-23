@@ -282,3 +282,11 @@ Source: UPX 5.3.1, official release `upx-5.3.1-src.tar.xz` (github.com/upx/upx, 
 | Instruction lengths and immediates | VERIFIED | the decoder tables generated from Zydis (D20) |
 | Parameter counts of the 24 imitated Windows functions (x86 stdcall stack cleanup) | VERIFIED | Windows SDK 10.0.26100.0 headers (libloaderapi.h, memoryapi.h, heapapi.h, winbase.h, ...), compared by script |
 | Unicorn license | VERIFIED | GitHub API, repository unicorn-engine/unicorn: GPL-2.0 |
+
+## 15. SARIF (SPEC D40)
+
+| Fact | Status | Source |
+|---|---|---|
+| SARIF 2.1.0 schema | VERIFIED | OASIS, docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json, SHA-256 ad6db49878699b091f3eeb765b6e29e92a34bad4da88664d000c923b549c3a25; copy in `schemas/sarif-2.1.0` |
+| `kind` other than `fail` requires `level` `none`; `open` = not enough information to decide; `baselineState` values | VERIFIED | SARIF 2.1.0 OASIS Standard, 3.27.9, 3.27.10, 3.27.24 |
+| GitHub code scanning requires `region.startLine` | VERIFIED | docs.github.com, "SARIF support for code scanning", physicalLocation table (read 2026-12-23) |

@@ -1,9 +1,9 @@
 # T10 fuzz campaign runner (build first: scripts\build.cmd msvc-fuzz).
-#   powershell -File scripts\fuzz.ps1 [-Seconds 1800] [-Harness fuzz_pe,fuzz_db,fuzz_worker_proto,fuzz_der,fuzz_cbom,fuzz_x86,fuzz_upx,fuzz_emu]
+#   powershell -File scripts\fuzz.ps1 [-Seconds 1800] [-Harness fuzz_pe,fuzz_db,fuzz_worker_proto,fuzz_der,fuzz_cbom,fuzz_x86,fuzz_upx,fuzz_emu,fuzz_gate]
 # Runs the harnesses in parallel, each with its own growing corpus (build\msvc-fuzz\WORK\corpus\H),
 # seed corpus (build\msvc-fuzz\seeds\*) and crash folder (build\msvc-fuzz\WORK\artifacts\H\).
 # Logs go to build\msvc-fuzz\WORK\logs\H.log. Exit 0 only if every harness finished with no crash.
-param([int]$Seconds = 1800, [string[]]$Harness = @('fuzz_pe', 'fuzz_db', 'fuzz_worker_proto', 'fuzz_der', 'fuzz_cbom', 'fuzz_x86', 'fuzz_upx', 'fuzz_emu'),
+param([int]$Seconds = 1800, [string[]]$Harness = @('fuzz_pe', 'fuzz_db', 'fuzz_worker_proto', 'fuzz_der', 'fuzz_cbom', 'fuzz_x86', 'fuzz_upx', 'fuzz_emu', 'fuzz_gate'),
       [string]$Work = 'campaign') # subfolder for corpus / artifacts / logs (CI uses 'smoke')
 $ErrorActionPreference = 'Stop'
 # with powershell -File, '-Harness a,b' arrives as ONE string: split it here
@@ -14,8 +14,8 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 $vs = & $vswhere -latest -products * -property installationPath
 $ver = (Get-Content "$vs\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt").Trim()
 $env:PATH = "$vs\VC\Tools\MSVC\$ver\bin\Hostx64\x64;$env:PATH" # ASan / libFuzzer runtime DLLs
-$seed = @{ fuzz_pe = 'pe'; fuzz_db = 'db'; fuzz_worker_proto = 'proto'; fuzz_der = 'der'; fuzz_cbom = 'cbom'; fuzz_x86 = 'x86'; fuzz_upx = 'upx'; fuzz_emu = 'emu' }
-$maxlen = @{ fuzz_pe = 65536; fuzz_db = 16384; fuzz_worker_proto = 65536; fuzz_der = 65536; fuzz_cbom = 65536; fuzz_x86 = 4096; fuzz_upx = 65536; fuzz_emu = 16384 }
+$seed = @{ fuzz_pe = 'pe'; fuzz_db = 'db'; fuzz_worker_proto = 'proto'; fuzz_der = 'der'; fuzz_cbom = 'cbom'; fuzz_x86 = 'x86'; fuzz_upx = 'upx'; fuzz_emu = 'emu'; fuzz_gate = 'gate' }
+$maxlen = @{ fuzz_pe = 65536; fuzz_db = 16384; fuzz_worker_proto = 65536; fuzz_der = 65536; fuzz_cbom = 65536; fuzz_x86 = 4096; fuzz_upx = 65536; fuzz_emu = 16384; fuzz_gate = 65536 }
 $w = Join-Path $b $Work
 New-Item -ItemType Directory -Force "$w\logs" | Out-Null
 $procs = @()

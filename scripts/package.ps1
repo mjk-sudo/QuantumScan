@@ -34,7 +34,7 @@ $dist = Join-Path $root 'build\dist'
 $stage = Join-Path $dist $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage } # our own staging folder, rebuilt every time
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item "$b\quantumscan.exe", "$b\qs-worker.exe", "$root\packaging\QuantumScan-Report.cmd" $stage
+Copy-Item "$b\quantumscan.exe", "$b\qs-worker.exe", "$root\packaging\QuantumScan-Report.cmd", "$root\packaging\policy-example.json" $stage
 Copy-Item $Db "$stage\m1.qsdb"
 
 # the packaged program itself must accept the packaged DB, from outside the build tree and without

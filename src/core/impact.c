@@ -170,7 +170,7 @@ static uint32_t roots_diff(qs_json *j, const char *key, const expo *a, const exp
 static void side(qs_json *j, const qs_jv *d, const char *name) {
     uint32_t c = qs_jv_get(d, 0, "canonical"), in = qs_jv_get(d, c, "input"), db = qs_jv_get(d, c, "db");
     qs_json_obj_begin(j);
-    qs_json_kstr(j, "report", name);
+    qs_json_key(j, "report"), qs_json_utf8(j, name);
     qs_json_key(j, "sha256");
     if (qs_jv_get(d, in, "sha256")) raw_str(j, str_of(d, qs_jv_get(d, in, "sha256")));
     else qs_json_null(j);

@@ -356,6 +356,61 @@ def main():
         check("recurse on an empty folder is not a clean result", rc == 3 and "no .exe" in err, f"rc={rc} {err[-200:]}")
         rc, _, err = run(["--db", DB, "--html", os.path.join(work, "no_dir", "x.html"), plain], state)
         check("unwritable --html is refused before scanning", rc == 64 and "cannot write" in err, f"rc={rc}")
+
+        # --- policy gate: --policy / --baseline / --write-baseline / --sarif (SPEC D40) ---
+        def put(name, text):
+            with open(os.path.join(work, name), "w", encoding="utf-8") as f:
+                f.write(text)
+            return os.path.join(work, name)
+
+        def policy(name, partial="fail", failed="fail", allow="[]"):
+            return put(name, '{"schema":"quantumscan-policy/1","fail_on":["*"],"outcome":"SUPPORTED",'
+                             f'"on_partial":"{partial}","on_failed":"{failed}","allow":{allow}}}')
+
+        gate = os.path.join(work, "gate")
+        os.makedirs(os.path.join(gate, "sub"))
+        shutil.copy(plain, os.path.join(gate, "clean.exe"))
+        shutil.copy(found, os.path.join(gate, "sub", "caf\u00e9.dll"))
+        g = ["--db", DB, "--recurse", gate]
+        pol, base, sarif = policy("p.json"), os.path.join(work, "base.json"), os.path.join(work, "r.sarif")
+        rc, out, _ = run(["--db", DB, "--jsonl", os.path.join(gate, "sub", "caf\u00e9.dll")], state)
+        check("a non-English file name is written correctly", jsonl_reports(out)[0]["run_metadata"]["input_path"].endswith("caf\u00e9.dll"))
+        name = "\u0627\u0631\u062f\u0648 \U0001f600.dll"  # Urdu, and a character outside the BMP
+        os.makedirs(os.path.join(work, "gc"))
+        shutil.copy(plain, os.path.join(work, name))
+        run(["--db", DB, "--cbom-dir", os.path.join(work, "gc"), os.path.join(work, name)], state)
+        with open(os.path.join(work, "gc", "0001_" + name + ".cdx.json"), encoding="ascii") as f:
+            check("CBOM: a non-English file name is written correctly", json.load(f)["metadata"]["component"]["name"] == name)
+        rc, out, _ = run(g + ["--policy", pol, "--sarif", sarif], state)
+        check("policy: a finding fails it", rc == 4 and "policy: FAILED" in out, f"rc={rc}")
+        with open(sarif, encoding="ascii") as f:
+            sr = json.load(f)["runs"][0]
+        check("sarif: relative encoded path, error level, exit code",
+              [a["location"]["uri"] for a in sr["artifacts"]] == ["clean.exe", "sub/caf%C3%A9.dll"] and sr["results"] and
+              all(r["level"] == "error" for r in sr["results"]) and sr["invocations"][0]["exitCode"] == 4 and
+              work.replace("\\", "/").lower() not in json.dumps(sr).lower())
+        v = subprocess.run([sys.executable, "-I", os.path.join(REPO, "tools", "validate_sarif.py"),
+                            os.path.join(REPO, "schemas", "sarif-2.1.0", "sarif-schema-2.1.0.json"), sarif], capture_output=True)
+        check("sarif: valid against the official schema", v.returncode == 0, v.stdout.decode()[-300:])
+        rc, _, _ = run(g + ["--policy", policy("a.json", allow='[{"file":"SUB/caf\u00e9.dll","algorithm":"*","reason":"r"}]')], state)
+        check("policy: an exception allows it", rc == 0, f"rc={rc}")
+        rc, _, _ = run(g + ["--write-baseline", base], state)
+        check("write-baseline keeps the normal exit code", rc == 1 and os.path.isfile(base), f"rc={rc}")
+        rc, _, _ = run(g + ["--policy", pol, "--baseline", base], state)
+        check("baseline: known findings pass", rc == 0, f"rc={rc}")
+        shutil.copy(found, os.path.join(gate, "new.dll"))
+        rc, out, _ = run(g + ["--policy", pol, "--baseline", base], state)
+        check("baseline: a new file's finding fails", rc == 4 and "POLICY new.dll" in out and out.count("  POLICY ") == len(json.load(open(sarif))["runs"][0]["results"]), f"rc={rc}")
+        rc, _, _ = run(["--db", DB, notpe, "--policy", pol], state)
+        check("policy: an unsupported input fails when on_failed is fail", rc == 4, f"rc={rc}")
+        rc, _, _ = run(["--db", DB, notpe, "--policy", policy("q.json", failed="pass")], state)
+        check("policy: ... and passes when it is pass", rc == 0, f"rc={rc}")
+        for what, extra in (("missing policy", ["--policy", os.path.join(work, "none")]), ("policy is a baseline", ["--policy", base]),
+                            ("damaged baseline", ["--policy", pol, "--baseline", pol]), ("baseline without policy", ["--baseline", base])):
+            rc, _, _ = run(["--db", DB, plain] + extra, state)
+            check(f"gate: {what} is refused", rc == 64, f"rc={rc}")
+        rc, _, _ = run(["--db", DB, plain, "--policy", pol, "--sarif", os.path.join(work, "no_dir", "x")], state)
+        check("policy: unwritten SARIF is exit 3, never a pass", rc == 3, f"rc={rc}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"{checks - failures}/{checks} checks passed")

@@ -94,6 +94,7 @@ add_library(qs_core STATIC
   src/core/depmap.c         # cross-module dependency map (SPEC D26)
   src/core/heatmap.c        # evidence coverage heatmap (SPEC D27)
   src/core/impact.c
+  src/core/gate.c            # policy, baseline, SARIF (SPEC D40)
   src/core/pqc.c         # change impact analysis (SPEC D28)
   src/decode/x86_decode.asm) # MASM x64: x86-64 instruction length decoder (M3)
 target_include_directories(qs_core PUBLIC include PRIVATE src)
@@ -102,7 +103,7 @@ target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 # ---- T10: fuzz build (preset msvc-fuzz) builds the libFuzzer harnesses and nothing else ----
 if(QS_FUZZ)
   target_compile_definitions(qs_flags INTERFACE QS_FUZZING)
-  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der fuzz_cbom fuzz_x86 fuzz_upx fuzz_emu)
+  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der fuzz_cbom fuzz_x86 fuzz_upx fuzz_emu fuzz_gate)
     add_executable(${_h} fuzz/${_h}.c)
     target_link_libraries(${_h} PRIVATE qs_core)
     target_include_directories(${_h} PRIVATE src src/app)
@@ -112,6 +113,7 @@ if(QS_FUZZ)
   target_compile_definitions(fuzz_db PRIVATE QS_SIGDB_FUZZ_NOVERIFY)
   target_include_directories(fuzz_der PRIVATE tests) # guardpage.h
   target_include_directories(fuzz_cbom PRIVATE tests)
+  target_include_directories(fuzz_gate PRIVATE tests)
   target_include_directories(fuzz_x86 PRIVATE tests)
   return()
 endif()
@@ -205,6 +207,14 @@ add_test(NAME test_cbom_schema
   COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/validate_cbom.py"
           "${CMAKE_SOURCE_DIR}/schemas/cyclonedx-1.6.2" "${CMAKE_BINARY_DIR}/test_out_cbom/cbom")
 set_tests_properties(test_cbom_schema PROPERTIES FIXTURES_REQUIRED qs_cboms)
+# CI gate (SPEC D40); its SARIF is validated against the official OASIS 2.1.0 schema.
+qs_add_unit_test(test_gate tests/unit/test_gate.c)
+target_compile_definitions(test_gate PRIVATE "QS_TEST_OUT_DIR=\"${CMAKE_BINARY_DIR}/test_out_sarif\"")
+set_tests_properties(test_gate PROPERTIES FIXTURES_SETUP qs_sarif)
+add_test(NAME test_sarif_schema
+  COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/validate_sarif.py"
+          "${CMAKE_SOURCE_DIR}/schemas/sarif-2.1.0/sarif-schema-2.1.0.json" "${CMAKE_BINARY_DIR}/test_out_sarif")
+set_tests_properties(test_sarif_schema PROPERTIES FIXTURES_REQUIRED qs_sarif)
 # The DB's Curve25519 constants must equal what RFC 8032 + the libsodium layouts give (SPEC D18).
 add_test(NAME test_c25519_db
   COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/c25519_constants.py" --check "${CMAKE_SOURCE_DIR}/db/m1_db.tsv")

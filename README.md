@@ -47,6 +47,9 @@ quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.dll
 | `--cbom-dir DIR` | a CycloneDX 1.6 CBOM per file |
 | `--call-graph` | the interprocedural call graph and **exposure paths** (entry point to crypto code) |
 | `--dep-map FILE` | the **cross-module** map: which imports lead to crypto in the other scanned DLLs, and the **dependency chains** through further DLLs (printed in the terminal too) |
+| `--policy FILE` `--baseline FILE` | build check: exit 4 when a finding is neither allowed nor known ([docs/CI.md](docs/CI.md)) |
+| `--write-baseline FILE` | records the findings accepted today |
+| `--sarif FILE` | all findings as SARIF 2.1.0 |
 | `--heatmap` | prints the **coverage heatmap** of each file in the terminal |
 | `--impl masm\|c` | the MASM routines (default) or their C twins: same results |
 

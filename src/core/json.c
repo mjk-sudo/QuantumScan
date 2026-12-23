@@ -94,6 +94,50 @@ static void str_raw(qs_json *j, const char *s, size_t n) {
     put(j, "\"", 1);
 }
 
+uint32_t qs_utf8_next(const uint8_t *s, size_t n, uint32_t *cp) {
+    static const uint32_t low[5] = {0, 0, 0x80, 0x800, 0x10000}; /* shorter forms exist below these */
+    if (n == 0) return 0;
+    uint32_t c = s[0], k = c < 0x80 ? 1 : c < 0xC0 ? 0 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF8 ? 4 : 0;
+    if (k == 0 || k > n) return 0;
+    if (k > 1) c &= 0x7Fu >> k;
+    for (uint32_t i = 1; i < k; i++) {
+        if ((s[i] & 0xC0) != 0x80) return 0;
+        c = c << 6 | (s[i] & 0x3Fu);
+    }
+    if (c < low[k] || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000)) return 0;
+    *cp = c;
+    return k;
+}
+
+size_t qs_utf16_escape(uint32_t cp, char out[12]) {
+    static const char hx[] = "0123456789abcdef";
+    uint32_t u[2] = {cp, 0}, n = 1;
+    if (cp >= 0x10000) u[0] = 0xD800 + ((cp - 0x10000) >> 10), u[1] = 0xDC00 + ((cp - 0x10000) & 0x3FF), n = 2;
+    for (uint32_t i = 0; i < n; i++) {
+        char *o = out + 6 * i;
+        o[0] = '\\', o[1] = 'u', o[2] = hx[u[i] >> 12], o[3] = hx[u[i] >> 8 & 15], o[4] = hx[u[i] >> 4 & 15], o[5] = hx[u[i] & 15];
+    }
+    return 6 * (size_t)n;
+}
+
+void qs_json_utf8(qs_json *j, const char *s) {
+    size_t n = s ? strlen(s) : 0;
+    uint32_t c, k;
+    for (size_t i = 0; i < n; i += k)
+        if ((k = qs_utf8_next((const uint8_t *)s + i, n - i, &c)) == 0) { qs_json_str(j, s); return; }
+    if (s == NULL) { qs_json_str(j, s); return; }
+    pre_value(j);
+    put(j, "\"", 1);
+    for (size_t i = 0; i < n; i += k) {
+        char e[12];
+        k = qs_utf8_next((const uint8_t *)s + i, n - i, &c);
+        if (c == '"' || c == '\\') e[0] = '\\', e[1] = (char)c, put(j, e, 2);
+        else if (c >= 0x20 && c < 0x7F) put(j, s + i, 1);
+        else put(j, e, qs_utf16_escape(c, e));
+    }
+    put(j, "\"", 1);
+}
+
 void qs_json_key(qs_json *j, const char *k) {
     pre_value(j);
     str_raw(j, k, strlen(k));
