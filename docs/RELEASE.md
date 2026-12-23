@@ -38,4 +38,5 @@ that zip is named DEV-PREVIEW and must not be published.
 - The two `.exe` files are signed with a code-signing certificate (`signtool`), then the zip is
   rebuilt so that SHA256SUMS matches. Unsigned programs can trigger a SmartScreen warning.
 - The zip was tried on a Windows PC that never had Visual Studio.
-- A licence file was chosen by the owner and added to the zip.
+- The owner chose a licence and saved it as `LICENSE.txt` in the repository root (without it, `package.ps1` refuses a release).
+- `SECURITY.md` names a contact, and `CHANGELOG.md` has the release date.

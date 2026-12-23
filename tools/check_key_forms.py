@@ -10,7 +10,7 @@ def o(*a, data=None):
     r = subprocess.run(["openssl", *a], input=data, capture_output=True)
     if r.returncode: raise SystemExit(" ".join(a) + r.stderr.decode(errors="replace"))
     return r.stdout
-EC = [("P-256", 256), ("P-384", 384), ("P-521", 521), ("secp256k1", 256)] + [(f"brainpoolP{b}{k}", b) for b in (256, 320, 384, 512) for k in ("r1", "t1")]
+EC = [("P-224", 224), ("P-256", 256), ("P-384", 384), ("P-521", 521), ("secp256k1", 256)] + [(f"brainpoolP{b}{k}", b) for b in (256, 320, 384, 512) for k in ("r1", "t1")]
 CURVE = {}                                      # case name -> curve every key of it must carry
 with tempfile.TemporaryDirectory() as d:
     cases = {}                                  # name -> (bytes, expected set of (algorithm, bits, form, encoding))
@@ -61,9 +61,19 @@ with tempfile.TemporaryDirectory() as d:
     x = cases["oldpem-aes256"][0]
     cases["oldpem_no_iv"] = (x.replace(x[x.index(b"CBC,") + 4:x.index(b"\n", x.index(b"CBC,"))], b""), set())
     cases["oldpem_no_dek"] = (b"\n".join(l for l in x.split(b"\n") if not l.startswith(b"DEK")), set())
-    c = "secp224r1"                                                                              # a curve the scanner does not know
+    c = "secp192k1"                                                                              # a curve the scanner does not know
     forms(c, "-", 0, o("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:" + c))
     for n in ("pub_pem", "pub_der", "priv_pem", "priv_der"): cases[f"{c}_{n}"] = (cases[f"{c}_{n}"][0], set())
+    ssh = shutil.which("ssh-keygen")  # SPEC D51
+    if ssh:
+        for t, b, alg, bits, cv in (("rsa", 2048, "RSA", 2048, 0), ("rsa", 3072, "RSA", 3072, 0), ("ecdsa", 256, "ECDSA", 256, "P-256"), ("ecdsa", 384, "ECDSA", 384, "P-384"), ("ecdsa", 521, "ECDSA", 521, "P-521"), ("ed25519", 0, "ED25519", 255, 0)):
+            for pw, ci, form in (("", None, "OPENSSH_PRIVATE"), ("test1", "aes256-ctr", "OPENSSH_ENCRYPTED"), ("test1", "aes256-gcm@openssh.com", "OPENSSH_ENCRYPTED"), ("test1", "chacha20-poly1305@openssh.com", "OPENSSH_ENCRYPTED")):
+                n = f"ssh_{t}{b}_{(ci or 'plain').split('@')[0]}"; p = os.path.join(d, n)
+                subprocess.run([ssh, "-q", "-t", t, *(["-b", str(b)] if b else []), "-N", pw, "-C", "a comment", "-f", p, *(["-Z", ci] if ci else [])], check=True, capture_output=True)
+                cases[n] = (open(p, "rb").read(), {(alg, bits, form, "PEM")})
+                if cv: CURVE[n] = cv
+        x = cases["ssh_ed255190_plain"][0].split(b"\n"); x[2] = x[2][:9] + bytes([x[2][9] ^ 1 if chr(x[2][9] ^ 1).isalnum() else x[2][9] ^ 3]) + x[2][10:]
+        cases["ssh_damaged"] = (b"\n".join(x), set())                                           # the public key appears twice and must agree
     files, bad = [], 0
     for n, (b, _) in cases.items():
         f = os.path.join(d, n + ".exe"); shutil.copy(base, f); open(f, "ab").write(b"\0" * 16 + b + b"\0" * 80); files.append(f)

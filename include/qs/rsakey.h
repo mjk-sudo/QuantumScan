@@ -17,6 +17,8 @@
  * secp256k1: SEC 2 v2; Brainpool P256 to P512, r1 and t1: RFC 5639 (SPEC D48, S38-S42). Encrypted private keys
  *   (RFC 5958 Sec. 3, OpenSSL's "Proc-Type: 4,ENCRYPTED" PEM) and PKCS#12 stores (RFC 7292) are reported as such:
  *   bits = 0, and alg = 0 unless the PEM label names the algorithm.
+ * P-224: SP 800-186 Sec. 3.2.1.2. OpenSSH private keys (PEM label OPENSSH PRIVATE KEY): OpenSSH PROTOCOL.key,
+ *   RFC 4253, 5656, 8709 (SPEC D51, docs/sources.md S45-S47). A passphrase hides only the private half there.
  * The caller gets offsets, sizes and a SHA-256 of the decoded object; never key bytes. */
 #ifndef QS_RSAKEY_H
 #define QS_RSAKEY_H
@@ -45,6 +47,7 @@ typedef enum qs_key_form {
     QS_KEY_CNG_PRIVATE,
     QS_KEY_SEC1_PRIVATE, /* RFC 5915 */
     QS_KEY_PKCS8_ENCRYPTED, QS_KEY_PEM_ENCRYPTED, QS_KEY_PKCS12, /* SPEC D48: bits = 0 */
+    QS_KEY_OPENSSH_PRIVATE, QS_KEY_OPENSSH_ENCRYPTED,          /* SPEC D51: the public half is readable in both */
     QS_KEY_FORM_COUNT_
 } qs_key_form;
 

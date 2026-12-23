@@ -1,5 +1,5 @@
 """SPEC D48: curve constants of src/core/rsakey.c, taken from the text of SEC 2 v2 (secp256k1) and RFC 5639 (Brainpool).
-usage: ec_curves.py SEC2_TEXT RFC5639_TEXT [rsakey.c]
+usage: ec_curves.py SEC2_TEXT RFC5639_TEXT [rsakey.c [SP800_186_TEXT]]
 Prints the C rows. Each curve is checked: the published base point lies on it and a wrong constant would not pass.
 With rsakey.c: every row must be in that file, else exit 1."""
 import re, sys
@@ -27,6 +27,12 @@ for size in (256, 320, 384, 512):
         s, n = sect[k], f"brainpoolP{size}{k}"
         arc = int(re.search(n + r" OBJECT IDENTIFIER ::= \{versionOne (\d+)\}", rfc)[1])      # 1.3.36.3.3.2.8.1.1.arc
         add(n, size, bytes([0x2B, 0x24, 3, 3, 2, 8, 1, 1, arc]), p, field(s, "A"), field(s, "B"), field(s, "x"), field(s, "y"))
+if len(sys.argv) > 4:                                                                          # SPEC D51: P-224 from the text of SP 800-186
+    t = open(sys.argv[4], encoding="utf-8", errors="replace").read(); i = t.rindex("3.2.1.2.         P-224"); t = t[i:t.index("3.2.1.3", i)]
+    p, b, x, y = (hexes(re.search("^" + n + r":.*?\(=0x([0-9a-f \n]+)\)", t, re.S | re.M)[1]) for n in ("p", "b", "Gx", "Gy"))
+    assert p == 2**224 - 2**96 + 1 and (y * y - x**3 + 3 * x - b) % p == 0
+    w = lambda v: ", ".join(f"0x{v >> 32 * i & 0xFFFFFFFF:08X}u" for i in range(7))
+    rows.append(f'    {{224, 28, 5, {{0x2B, 0x81, 0x04, 0x00, 0x21}}, "P-224",\n     {{{w(p)}}}, {{0}},\n     {{{w(b)}}}, 1}},')
 if len(sys.argv) > 3:
     src = open(sys.argv[3], encoding="utf-8").read().replace("\r\n", "\n")
     miss = [r.split('"')[1] for r in rows if r not in src]

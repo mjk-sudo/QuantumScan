@@ -1049,7 +1049,7 @@ static int scan_all(const opts *o, const wchar_t *worker, const db_ctx *dc, cons
     return worst;
 }
 
-static int usage(void) {
+static int print_usage(FILE *to) {
     fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--call-graph] [--heatmap] [--dep-map FILE]\n"
           "                   [--report-dir DIR] [--html FILE] [--recurse] [--impl masm|c]\n"
           "                   [--sarif FILE] [--policy FILE [--baseline FILE]] [--write-baseline FILE]\n"
@@ -1060,10 +1060,12 @@ static int usage(void) {
           "       quantumscan --compare OLD_REPORT.json NEW_REPORT.json [--out FILE]\n"
           "exit: 0 no finding changed; 1 a finding was added, removed or changed; 3 a report is invalid\n"
           "       quantumscan --inventory FOLDER_WITH_REPORTS... [--out FILE.json] [--csv FILE] [--html FILE]\n"
-          "exit: 0 every report was used; 2 some files or folders could not be used; 3 nothing usable, or output not written\n",
-          stderr);
+          "exit: 0 every report was used; 2 some files or folders could not be used; 3 nothing usable, or output not written\n"
+          "       quantumscan --help | --version\n",
+          to);
     return EXIT_USAGE;
 }
+static int usage(void) { return print_usage(stderr); }
 
 #define MAX_REPORT_BYTES (256u << 20)
 /* reads a saved report; NULL if unreadable or too large */
@@ -1275,6 +1277,14 @@ int wmain(int argc, wchar_t **argv) {
     o.impl = L"masm", o.timeout_ms = 120000, o.mem_mb = 4096, o.cpu_s = 300;
     const wchar_t *report_dir = NULL;
     g_human = stdout;
+    if (argc == 2 && (wcscmp(argv[1], L"--help") == 0 || wcscmp(argv[1], L"-h") == 0 || wcscmp(argv[1], L"/?") == 0)) {
+        print_usage(stdout);
+        return 0;
+    }
+    if (argc == 2 && wcscmp(argv[1], L"--version") == 0) {
+        printf("QuantumScan %s\n", qs_version_string());
+        return 0;
+    }
     for (int i = 1; i < argc && wcscmp(argv[i], L"--") != 0; i++) /* compare mode, wherever --compare is */
         if (wcscmp(argv[i], L"--compare") == 0) return compare_main(argc, argv);
         else if (wcscmp(argv[i], L"--inventory") == 0) return inventory_main(argc, argv);

@@ -19,6 +19,8 @@ As a build check (exit 4 = a finding that is neither allowed nor in the baseline
   C:\out then holds report.html (open it), json\ (one report per file), cbom\ (CycloneDX 1.6)
   and dependency-map.json.
 
+All options: quantumscan.exe --help. How to read a report: docs\USER_GUIDE.md.
+
 Exit codes
   0   complete, no SUPPORTED finding. This does NOT mean "no cryptography".
   1   at least one SUPPORTED finding

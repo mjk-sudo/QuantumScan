@@ -3,7 +3,7 @@ IR 8547 listing and dates from each report's canonical part with its own tables,
 Usage: python -I tools/check_pqc.py REPORT_DIR..."""
 import json, sys, glob, os
 BP = {f'brainpoolP{b}{k}': s for b, s in ((256, 128), (320, 128), (384, 192), (512, 256)) for k in ('r1', 't1')} # SPEC D48
-P = {'secp256k1': 128, **BP, 'P-256': 128, 'P-384': 192, 'P-521': 256, 'Curve25519': 128, 'edwards25519': 128}
+P = {'P-224': 112, 'secp256k1': 128, **BP, 'P-256': 128, 'P-384': 192, 'P-521': 256, 'Curve25519': 128, 'edwards25519': 128}
 RULE_PARAM = {**{r: 'P-256' for r in (105, 108, 212, 312)}, **{r: 'P-384' for r in (106, 109, 213, 313)},
               **{r: 'P-521' for r in (107, 110, 214, 314)}, **{r: 'Curve25519' for r in (240, 400, 401, 402, 403, 404, 405, 410, 411)},
               241: 'edwards25519', 420: 'edwards25519'}
@@ -11,7 +11,7 @@ SIG = {111, 202, 203, 302, 303, 105, 106, 107, 220, 221, 222, 320, 321, 322, 241
 KE = {201, 301, 108, 109, 110, 211, 311, 230, 330, 240, 410, 411}
 ALG = {'RSA': ('SK', 1), 'FFDH': ('K', 1), 'DSA': ('S', 0), 'ECDSA': ('S', 1), 'ECDH': ('K', 1),
        'EC_UNSPECIFIED': ('SK', 1), 'X25519': ('K', 0), 'ED25519': ('S', 1), 'CURVE25519_UNSPECIFIED': ('SK', 0)}
-ORDER = ['P-256', 'P-384', 'P-521', 'Curve25519', 'edwards25519', 'secp256k1', *BP]
+ORDER = ['P-256', 'P-384', 'P-521', 'Curve25519', 'edwards25519', 'secp256k1', *BP, 'P-224']
 def roles(s): return [x for c, x in (('S', 'digital signature'), ('K', 'key establishment')) if c in s]
 bad = n = 0
 for d in sys.argv[1:]:

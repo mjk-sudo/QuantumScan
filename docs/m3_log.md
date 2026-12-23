@@ -627,3 +627,15 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Found by trying it: a copy of `BioIso.exe` with 250,000 appended RSA OIDs gave FAILED ("crypto_calls without evidence", exit 3) instead of its 11 findings. The flood used up the budget, the calls got no evidence, and the controller refused the report. Now: all 11 findings, PARTIAL, exit 2 (`tools/check_flood.py`, a ctest).
 - The first repair took 96 s for that file: the post-quantum section searched the evidence list from the start for each of 100,000 items. The search now goes on from the last item: 1.7 s. The same search in `--compare` was changed too.
 - 380 ordinary files: 0 differences to the D48 build.
+
+## P-224 and OpenSSH keys (SPEC D51, 2026-12-24)
+
+- `tools/check_key_forms.py`: 302 objects made by OpenSSL and ssh-keygen (24 OpenSSH files: 6 key kinds, without passphrase and with 3 ciphers), 238 to report, 0 wrong, MASM and C scanner.
+- 32 planted bugs, one of them an unchanged control. First run 28 caught; the 3 real survivors (even RSA exponent, ssh-dss with a field missing, curve name unlike the key type) got tests.
+- Git for Windows: 42 distinct keys re-read by OpenSSL, 0 wrong, 0 not reported. `msys-gnutls-30.dll` holds a P-224 private key that was not reported before. No OpenSSH key was found there.
+
+## Release preparation (2026-12-24)
+
+- 30-minute fuzz runs on ad567b0: fuzz_emu 305,554 inputs, fuzz_pe 43,264 inputs (24 per second, so the weaker test), 0 crashes.
+- `--help` and `--version`; changelog, security policy, third-party notices and user guide, all in the zip. `package.ps1` refuses a release without `LICENSE.txt`.
+- Debug 46/46, Release 42/42, ASan 46/46, corpus 48/48, UPX 65/65; 380 ordinary files: 1 differs from the D48 build, the P-224 key above. The preview zip was tried from a new folder on this PC only.

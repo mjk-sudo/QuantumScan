@@ -193,6 +193,9 @@ def main():
             rc, _, err = run(args, state)
             check(f"usage: {name} -> 64", rc == 64, f"rc={rc}")
         rc, _, err = run(["--db", DB, plain, "--json-dir"], state)
+        for a, want in (("--help", "usage: quantumscan"), ("-h", "usage: quantumscan"), ("--version", "QuantumScan 0.")):
+            h = subprocess.run([QS, a], capture_output=True, text=True)
+            check(f"{a}: on stdout, exit 0", h.returncode == 0 and h.stdout.startswith(want) and not h.stderr, h.stdout[:80])
         check("usage: names the option missing a value", "--json-dir needs a value" in err, err[-200:])
         # options after the file names behave as before them
         ja, jb = os.path.join(work, "opt_a"), os.path.join(work, "opt_b")

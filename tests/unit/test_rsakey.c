@@ -530,7 +530,7 @@ static void point_limit(void) {
 /* SPEC D48: every added curve, in every form; one wrong bit in the point and it is no key */
 static void more_curves(void) {
     static buf t, u, v, alg;
-    QS_CHECK_EQ_U64(sizeof EC_BASE_POINTS / sizeof EC_BASE_POINTS[0], 9);
+    QS_CHECK_EQ_U64(sizeof EC_BASE_POINTS / sizeof EC_BASE_POINTS[0], 10);
     for (size_t i = 0; i < sizeof EC_BASE_POINTS / sizeof EC_BASE_POINTS[0]; i++) {
         const ec_pt *c = &EC_BASE_POINTS[i];
         uint32_t w = c->bits / 8;
@@ -571,7 +571,7 @@ static void more_curves(void) {
     mk_pub(&o, 2048); /* the curve of one key does not stay for the next */
     QS_REQUIRE(scan(o.b, o.n, k, 4) == 2);
     QS_CHECK(strcmp(qs_key_curve_name(k[0].curve), "P-384") == 0 && k[1].curve == 0 && k[1].alg == QS_ALG_RSA);
-    QS_CHECK(strcmp(qs_key_curve_name(0), "?") == 0 && strcmp(qs_key_curve_name(12), "brainpoolP512t1") == 0 && strcmp(qs_key_curve_name(13), "?") == 0);
+    QS_CHECK(strcmp(qs_key_curve_name(0), "?") == 0 && strcmp(qs_key_curve_name(12), "brainpoolP512t1") == 0 && strcmp(qs_key_curve_name(13), "P-224") == 0 && strcmp(qs_key_curve_name(14), "?") == 0);
 }
 
 /* arc: after 1.2.840.113549.1; kind 0 = salt + iterations, 1 = PBES2 parameters. The "ciphertext" is filler. */
@@ -687,11 +687,87 @@ static void encrypted(void) {
     }
 }
 
+/* SPEC D51: OpenSSH private keys; every bad >= 1 breaks one rule of the format */
+static void s4(buf *to, const void *p, size_t n) {
+    uint8_t h[4] = {0, 0, (uint8_t)(n >> 8), (uint8_t)n};
+    put(to, h, 4), put(to, p, n);
+}
+#define S4(o, s) s4(o, s, sizeof(s) - 1)
+enum { S_RSA, S_DSS, S_ED, S_EC };
+static void mk_ssh(buf *out, int type, int enc, int bad) {
+    static buf pub, prv;
+    static uint8_t n[129], q[21], pv[64], pt[65], z = 5;
+    const char *T[] = {"ssh-rsa", "ssh-dss", "ssh-ed25519", bad == 26 ? "ecdsa-sha2-nistp384" : "ecdsa-sha2-nistp256"}; /* 26: the curve is another */
+    static const char G[] = "6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296" "4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5"; /* SP 800-186 Sec. 3.2.1.3 */
+    memset(n, 0xC1, sizeof n), n[0] = 0;
+    memset(q, 0xB1, sizeof q), q[0] = 0;
+    memset(pv, 0x33, sizeof pv);
+    pt[0] = 4;
+    for (int i = 0; i < 64; i++) { char h[3] = {G[2 * i], G[2 * i + 1], 0}; pt[1 + i] = (uint8_t)strtoul(h, NULL, 16); }
+    pub.n = prv.n = out->n = 0;
+    if (bad == 1) n[128] ^= 1;                               /* even modulus */
+    if (bad == 2) pt[64] ^= 1;                               /* off the curve */
+    s4(&pub, T[type], strlen(T[type]));
+    put(&prv, "abcdabcd", 8);
+    if (bad == 3) prv.b[7] ^= 1;                             /* check numbers differ */
+    s4(&prv, bad == 4 ? "ssh-xxx" : T[type], strlen(bad == 4 ? "ssh-xxx" : T[type]));
+    if (type == S_RSA) {
+        s4(&pub, bad == 24 ? "\1\0\2" : "\1\0\1", 3), s4(&pub, n + (bad == 5), 129 - (bad == 5)); /* 5: negative */
+        s4(&prv, n, 129), s4(&prv, bad == 24 ? "\1\0\2" : "\1\0\1", 3); /* 24: even exponent */
+        for (int i = 0; i < 4; i++) s4(&prv, pv, bad == 6 && i == 3 ? 0 : 64);
+    } else if (type == S_DSS) {
+        s4(&pub, n, 129), s4(&pub, bad == 7 ? n : q, bad == 7 ? 129 : 21), s4(&pub, &z, 1);
+        if (bad != 25) s4(&pub, &z, 1); /* 7: q = p; 25: no y */
+        s4(&prv, n, 129), s4(&prv, bad == 7 ? n : q, bad == 7 ? 129 : 21), s4(&prv, &z, 1), s4(&prv, &z, 1), s4(&prv, pv, 20);
+    } else if (type == S_ED) {
+        s4(&pub, pv, bad == 8 ? 31 : 32), s4(&prv, pv, bad == 8 ? 31 : 32), s4(&prv, pv, bad == 9 ? 63 : 64);
+    } else {
+        s4(&pub, bad == 10 ? "nistp384" : "nistp256", 8), s4(&pub, pt, 65);
+        s4(&prv, bad == 10 ? "nistp384" : "nistp256", 8), s4(&prv, pt, 65), s4(&prv, pv, 32);
+    }
+    if (bad == 11) S4(&pub, "more");
+    if (bad == 12) prv.b[8 + 4 + strlen(T[type]) + 4 + 3] ^= 2; /* the two public halves differ */
+    S4(&prv, "me@pc");
+    for (uint8_t i = 1; i == 1 || prv.n % 8; i++) put(&prv, &i, 1); /* at least one byte, for 13 */
+    if (bad == 13) prv.b[prv.n - 1] ^= 1;                    /* padding */
+    if (bad == 14) prv.n--;                                  /* no whole block */
+    put(out, "openssh-key-v1", 15);
+    if (bad == 15) out->b[13] = '2';
+    if (enc) s4(out, "aes256-ctr", bad == 16 ? 0 : 10), s4(out, bad == 17 ? "scrypt" : "bcrypt", 6), s4(out, pv, bad == 18 ? 7 : 24);
+    else S4(out, "none"), s4(out, bad == 19 ? "bcrypt" : "none", bad == 19 ? 6 : 4), s4(out, pv, bad == 20 ? 8 : 0);
+    put(out, bad == 21 ? "\0\0\0\2" : "\0\0\0\1", 4);
+    s4(out, pub.b, pub.n), s4(out, prv.b, prv.n);
+    if (enc) put(out, pv, bad == 22 ? 17 : 16);
+    else if (bad == 23) put(out, pv, 1);
+}
+static void openssh(void) {
+    static const struct { uint32_t bits; uint8_t alg, curve; } W[] = {{1024, QS_ALG_RSA, 0}, {1024, QS_ALG_DSA, 0}, {255, QS_ALG_ED25519, 0}, {256, QS_ALG_ECDSA, 1}};
+    static const uint32_t bads[4] = {1u << 1 | 1u << 5 | 1u << 6 | 1u << 24, 1u << 1 | 1u << 7 | 1u << 25, 1u << 8 | 1u << 9, 1u << 2 | 1u << 10 | 1u << 26}; /* rules of one type */
+    const uint32_t all = 1u << 11 | 1u << 14 | 1u << 15 | 1u << 21, plain = 1u << 3 | 1u << 4 | 1u << 12 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23,
+                   locked = 1u << 16 | 1u << 17 | 1u << 18 | 1u << 22, inner = 1u << 6 | 1u << 9; /* inside the encrypted part */
+    for (int t = 0; t < 4; t++)
+        for (int enc = 0; enc < 2; enc++)
+            for (int bad = 0; bad < 27; bad++) {
+                uint32_t rules = all | (enc ? locked | (bads[t] & ~inner) : plain | bads[t]);
+                if (bad && !(rules >> bad & 1)) continue;
+                mk_ssh(&d, t, enc, bad);
+                o.n = 0, pem(&o, "OPENSSH PRIVATE KEY", &d, "\n");
+                int n = scan(o.b, o.n, k, 4);
+                if (n != !bad) printf("openssh: type %d enc %d bad %d: %d keys\n", t, enc, bad, n);
+                QS_CHECK(n == !bad);
+                if (n && !bad) QS_CHECK(k[0].bits == W[t].bits && k[0].alg == W[t].alg && k[0].curve == W[t].curve && k[0].pem && k[0].form == (enc ? QS_KEY_OPENSSH_ENCRYPTED : QS_KEY_OPENSSH_PRIVATE));
+            }
+    mk_ssh(&d, S_ED, 0, 0); /* cut anywhere, or under another label */
+    size_t full = d.n;
+    for (d.n = 0; d.n < full; d.n++) o.n = 0, pem(&o, "OPENSSH PRIVATE KEY", &d, "\n"), NONE();
+    o.n = 0, pem(&o, "PRIVATE KEY", &d, "\n"), NONE();
+}
+
 static void names(void) {
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_CNG_PRIVATE), "CNG_PRIVATE") == 0 && strcmp(qs_key_form_name(99), "?") == 0);
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_X509_CERTIFICATE), "X509_CERTIFICATE") == 0);
-    static const uint8_t priv[] = {0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0};
-    for (uint32_t i = 0; i < 14; i++) QS_CHECK(qs_key_is_private(i) == priv[i]);
+    static const uint8_t priv[] = {0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0, 1, 0};
+    for (uint32_t i = 0; i < 16; i++) QS_CHECK(qs_key_is_private(i) == priv[i]);
 }
 
-QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(blobs), QS_T(dh_blob), QS_T(ec_der), QS_T(point_limit), QS_T(more_curves), QS_T(encrypted), QS_T(names))
+QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(blobs), QS_T(dh_blob), QS_T(ec_der), QS_T(point_limit), QS_T(more_curves), QS_T(encrypted), QS_T(openssh), QS_T(names))

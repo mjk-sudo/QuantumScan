@@ -375,3 +375,18 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 | Exception codes, addresses, stack and context layout, loader lists, registers at entry, TLS callbacks before the entry point | MEASURED, one Windows version | S43 |
 | EXEC_GROWS: packed files of ASPack, MPRESS, NSPack, PECompact, PEtite, Packman, WinUpack, Yoda-Crypter and others have it; 0 of 7,612 System32, SysWOW64 and Git files and 0 of 33 originals | MEASURED | S44, this PC |
 | EXEC_GROWS limit 4096 bytes; 4096 written bytes for an image without a known entry point | POLICY | |
+
+## 23. P-224 and OpenSSH keys (SPEC D51), sources S45-S47
+
+- **S45** OpenSSH `PROTOCOL.key` (github.com/openssh/openssh-portable, last changed in commit 2d2c068de8d696fe3246f390b146197f51ea1e83), SHA-256 8479c767aeb256e4b2465d23f96dd98998d4210f12c0c9b41bd0a6f1f2e6f17c
+- **S46** RFC 4253 (SHA-256 b471173305154f6c66facffcf7a4a25fc5c32765cb30542120be6c20a88f1ed3), RFC 5656 (0cc84636afaf4860f97271b5b411be0393f71544d3c219f25df2d78201a4949a)
+- **S47** RFC 8709 (SHA-256 ea4aa3a8feec6bd5b1cc7847a6d08cd0afae49d12220cac1e2c39bc72c29fd3d)
+
+| Fact | Status | Source |
+|---|---|---|
+| P-224 p, b | VERIFIED: the base point lies on the curve; OpenSSL makes the same keys | SP 800-186 Sec. 3.2.1.2, `tools/ec_curves.py` |
+| P-224 OID 1.3.132.0.33 | VERIFIED | RFC 5480 Sec. 2.1.1.1, RFC 5656 |
+| Container, check numbers, padding 1, 2, 3, ... | VERIFIED with ssh-keygen output | S45 |
+| Public key blobs | VERIFIED with ssh-keygen output, except ssh-dss (this ssh-keygen was not asked to make one) | S46 Sec. 6.6 / 3.1, S47 Sec. 4 |
+| Order of the private fields (RSA: n, e, then four more; ed25519: 64 bytes) | OBSERVED in ssh-keygen output; ssh-dss assumed p, q, g, y, x | |
+| Up to 16 bytes after the private part (authentication tag) | OBSERVED for aes256-gcm and chacha20-poly1305 | |

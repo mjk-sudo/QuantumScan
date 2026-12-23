@@ -192,6 +192,10 @@ static const curve CURVES[] = {
      {0x583A48F3u, 0x28AA6056u, 0x2D82C685u, 0x2881FF2Fu, 0xE6A380E6u, 0xAECDA12Au, 0x9BC66842u, 0x7D4D9B00u, 0x70330871u, 0xD6639CCAu, 0xB3C9D20Eu, 0xCB308DB3u, 0x33C9FC07u, 0x3FD4E6AEu, 0xDBE9C48Bu, 0xAADD9DB8u},
      {0x583A48F0u, 0x28AA6056u, 0x2D82C685u, 0x2881FF2Fu, 0xE6A380E6u, 0xAECDA12Au, 0x9BC66842u, 0x7D4D9B00u, 0x70330871u, 0xD6639CCAu, 0xB3C9D20Eu, 0xCB308DB3u, 0x33C9FC07u, 0x3FD4E6AEu, 0xDBE9C48Bu, 0xAADD9DB8u},
      {0x1867423Eu, 0x180EA257u, 0x65763689u, 0xC22553B4u, 0xF2DAE145u, 0xF6450085u, 0x04976540u, 0x2BCDFA23u, 0xEC3E36A6u, 0x7897504Bu, 0xCB498152u, 0x21F70C0Bu, 0x6884EAE3u, 0x6E1890E4u, 0x441CFAB7u, 0x7CBBBCF9u}},
+    /* SP 800-186 Sec. 3.2.1.2; OID: RFC 5480 secp224r1 */
+    {224, 28, 5, {0x2B, 0x81, 0x04, 0x00, 0x21}, "P-224",
+     {0x00000001u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}, {0},
+     {0x2355FFB4u, 0x270B3943u, 0xD7BFD8BAu, 0x5044B0B7u, 0xF5413256u, 0x0C04B3ABu, 0xB4050A85u}, 1},
 };
 #define N_CURVES (sizeof CURVES / sizeof CURVES[0])
 
@@ -533,6 +537,96 @@ static uint32_t capi_blob(qs_buf f, uint64_t pos, uint8_t *form, uint64_t *obj_e
     return bits;
 }
 
+/* ---- OpenSSH private keys (SPEC D51) ---- */
+typedef struct sshs { const uint8_t *p; uint32_t n; } sshs;
+/* RFC 4251 Sec. 5 string: a big-endian length and that many bytes */
+static int ssh_str(const uint8_t *b, uint64_t *pos, uint64_t end, sshs *s) {
+    if (end - *pos < 4) return 0;
+    s->n = (uint32_t)b[*pos] << 24 | (uint32_t)b[*pos + 1] << 16 | (uint32_t)b[*pos + 2] << 8 | b[*pos + 3];
+    if (end - *pos - 4 < s->n) return 0;
+    s->p = b + *pos + 4, *pos += 4 + (uint64_t)s->n;
+    return 1;
+}
+static int ssh_eq(const sshs *s, const char *t) { return s->n == strlen(t) && memcmp(s->p, t, s->n) == 0; }
+static int ssh_same(const sshs *a, const sshs *b) { return a->n == b->n && memcmp(a->p, b->p, a->n) == 0; }
+/* a positive mpint in its shortest form; without the sign byte */
+static int ssh_uint(sshs v, sshs *u) {
+    *u = v;
+    if (v.n == 0 || (v.p[0] & 0x80)) return 0;
+    if (v.p[0] == 0) {
+        if (v.n < 2 || !(v.p[1] & 0x80)) return 0;
+        u->p++, u->n--;
+    }
+    return 1;
+}
+
+/* the public key blob: its type, its fields after the type (*n of them), the size */
+static uint32_t ssh_public(rd *r, const sshs *blob, sshs *type, sshs *f, uint32_t *n) {
+    uint64_t at = 0;
+    if (!ssh_str(blob->p, &at, blob->n, type)) return 0;
+    for (*n = 0; at < blob->n; ++*n)
+        if (*n == 4 || !ssh_str(blob->p, &at, blob->n, &f[*n])) return 0;
+    sshs a, b;
+    r->curve = 0;
+    if (ssh_eq(type, "ssh-rsa")) {
+        r->alg = QS_ALG_RSA;
+        return *n == 2 && ssh_uint(f[0], &a) && ssh_uint(f[1], &b) && exponent_ok(a.p, a.n) ? modulus_bits(b.p, b.n) : 0;
+    }
+    if (ssh_eq(type, "ssh-dss")) { /* p, q, g, y */
+        r->alg = QS_ALG_DSA;
+        if (*n != 4 || !ssh_uint(f[0], &a)) return 0;
+        for (int i = 1; i < 4; i++)
+            if (!ssh_uint(f[i], &b) || !below(b.p, b.n, a.p, a.n)) return 0;
+        return modulus_bits(a.p, a.n);
+    }
+    if (ssh_eq(type, "ssh-ed25519")) {
+        r->alg = QS_ALG_ED25519;
+        return *n == 1 && f[0].n == 32 ? 255 : 0;
+    }
+    static const char *const EC[3] = {"nistp256", "nistp384", "nistp521"}; /* the order of CURVES */
+    for (uint32_t i = 0; i < 3; i++) {
+        if (*n != 2 || type->n != 19 || memcmp(type->p, "ecdsa-sha2-", 11) != 0 || memcmp(type->p + 11, EC[i], 8) != 0 || !ssh_eq(&f[0], EC[i])) continue;
+        r->alg = QS_ALG_ECDSA, r->curve = (uint8_t)(i + 1);
+        return f[1].n == 1 + 2 * CURVES[i].bytes && f[1].p[0] == 4 && on_curve(r, f[1].p + 1, &CURVES[i]) ? CURVES[i].bits : 0;
+    }
+    return 0; /* hardware-backed (sk-) and other types */
+}
+
+/* PROTOCOL.key; one key, which is all that ssh-keygen writes */
+static uint32_t openssh_key(rd *r, uint64_t len, uint8_t *form) {
+    static const char MAGIC[] = "openssh-key-v1"; /* with its zero byte */
+    const uint8_t *b = r->p;
+    uint64_t at = sizeof MAGIC;
+    sshs cipher, kdf, opt, pub, priv, type, f[4], t2, x = {0}, no;
+    uint32_t n = 0;
+    if (len < sizeof MAGIC || memcmp(b, MAGIC, sizeof MAGIC) != 0) return 0;
+    if (!ssh_str(b, &at, len, &cipher) || !ssh_str(b, &at, len, &kdf) || !ssh_str(b, &at, len, &opt)) return 0;
+    if (len - at < 4 || memcmp(b + at, "\0\0\0\1", 4) != 0) return 0;
+    at += 4;
+    if (!ssh_str(b, &at, len, &pub) || !ssh_str(b, &at, len, &priv) || priv.n < 8 || priv.n % 8) return 0;
+    uint32_t bits = ssh_public(r, &pub, &type, f, &n);
+    if (!bits) return 0;
+    if (!ssh_eq(&cipher, "none")) { /* some ciphers put a tag after the private part */
+        *form = QS_KEY_OPENSSH_ENCRYPTED;
+        return cipher.n && ssh_eq(&kdf, "bcrypt") && opt.n >= 8 && len - at <= 16 ? bits : 0;
+    }
+    *form = QS_KEY_OPENSSH_PRIVATE;
+    if (!ssh_eq(&kdf, "none") || opt.n || at != len || memcmp(priv.p, priv.p + 4, 4) != 0) return 0;
+    at = 8;
+    if (!ssh_str(priv.p, &at, priv.n, &t2) || !ssh_same(&type, &t2)) return 0;
+    /* the public fields again (RSA: n before e), then the private ones, then the comment */
+    int rsa = r->alg == QS_ALG_RSA;
+    for (uint32_t i = 0; i < n; i++)
+        if (!ssh_str(priv.p, &at, priv.n, &x) || !ssh_same(&x, &f[rsa ? 1 - i : i])) return 0;
+    for (uint32_t i = 0; i < (rsa ? 4u : 1u); i++)
+        if (!ssh_str(priv.p, &at, priv.n, &x) || x.n == 0) return 0;
+    if (r->alg == QS_ALG_ED25519 && x.n != 64) return 0;
+    if (!ssh_str(priv.p, &at, priv.n, &no)) return 0;
+    for (uint32_t i = 1; at < priv.n; at++, i++)
+        if (priv.p[at] != (i & 0xFF)) return 0;
+    return bits;
+}
+
 static int b64(uint8_t c) {
     return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52
            : c == '+' ? 62 : c == '/' ? 63 : -1;
@@ -581,7 +675,8 @@ static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *f
         {"CERTIFICATE-----", QS_KEY_X509_CERTIFICATE}, {"PUBLIC KEY-----", QS_KEY_SPKI},
         {"RSA PUBLIC KEY-----", QS_KEY_PKCS1_PUBLIC},  {"RSA PRIVATE KEY-----", QS_KEY_PKCS1_PRIVATE, QS_ALG_RSA},
         {"PRIVATE KEY-----", QS_KEY_PKCS8_PRIVATE},    {"EC PRIVATE KEY-----", QS_KEY_SEC1_PRIVATE, QS_ALG_EC_UNSPECIFIED},
-        {"DSA PRIVATE KEY-----", 0, QS_ALG_DSA},       {"ENCRYPTED PRIVATE KEY-----", QS_KEY_PKCS8_ENCRYPTED}};
+        {"DSA PRIVATE KEY-----", 0, QS_ALG_DSA},       {"ENCRYPTED PRIVATE KEY-----", QS_KEY_PKCS8_ENCRYPTED},
+        {"OPENSSH PRIVATE KEY-----", QS_KEY_OPENSSH_PRIVATE}};
     if (!lit(f, &pos, "-----BEGIN ")) return 0;
     size_t l = 0;
     while (l < sizeof L / sizeof L[0] && !lit(f, &pos, L[l].label)) l++;
@@ -612,9 +707,10 @@ static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *f
     }
     rd r = *in;
     r.p = der, r.whole = 1;
-    uint64_t e = 0;
-    uint32_t bits = der_key(&r, 0, n, form, &e);
-    if (!bits || e != n || *form != L[l].form) return 0;
+    uint64_t e = n;
+    int ssh = L[l].form == QS_KEY_OPENSSH_PRIVATE;
+    uint32_t bits = ssh ? openssh_key(&r, n, form) : der_key(&r, 0, n, form, &e);
+    if (!bits || e != n || (!ssh && *form != L[l].form)) return 0;
     in->alg = r.alg, in->curve = r.curve;
     *der_len = n, *obj_end = pos;
     return bits;
@@ -668,7 +764,7 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
 
 int qs_key_is_private(uint32_t form) {
     return form == QS_KEY_PKCS1_PRIVATE || form == QS_KEY_PKCS8_PRIVATE || form == QS_KEY_CAPI_PRIVATE || form == QS_KEY_CNG_PRIVATE ||
-           form == QS_KEY_SEC1_PRIVATE;
+           form == QS_KEY_SEC1_PRIVATE || form == QS_KEY_OPENSSH_PRIVATE;
 }
 
 const char *qs_key_curve_name(uint32_t curve) { return curve && curve <= N_CURVES ? CURVES[curve - 1].name : "?"; }
@@ -676,6 +772,6 @@ const char *qs_key_curve_name(uint32_t curve) { return curve && curve <= N_CURVE
 const char *qs_key_form_name(uint32_t form) {
     static const char *const N[] = {"?",           "X509_CERTIFICATE", "SPKI",         "PKCS1_PUBLIC", "PKCS1_PRIVATE",
                                     "PKCS8_PRIVATE", "CAPI_PUBLIC",      "CAPI_PRIVATE", "CNG_PUBLIC",   "CNG_PRIVATE", "SEC1_PRIVATE",
-                                    "PKCS8_ENCRYPTED", "PEM_ENCRYPTED", "PKCS12"};
+                                    "PKCS8_ENCRYPTED", "PEM_ENCRYPTED", "PKCS12", "OPENSSH_PRIVATE", "OPENSSH_ENCRYPTED"};
     return form < QS_KEY_FORM_COUNT_ ? N[form] : N[0];
 }

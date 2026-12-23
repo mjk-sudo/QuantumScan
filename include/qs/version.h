@@ -3,8 +3,8 @@
 
 /* Tool version. Every finding's provenance carries this string (SPEC §4). */
 #define QS_VERSION_MAJOR 0
-#define QS_VERSION_MINOR 0
-#define QS_VERSION_PATCH 1
+#define QS_VERSION_MINOR 9
+#define QS_VERSION_PATCH 0
 #define QS_VERSION_STRING "0.9.0"
 
 #ifdef __cplusplus

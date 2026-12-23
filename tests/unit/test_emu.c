@@ -371,6 +371,10 @@ static void windows(void) {
         QS_CHECK(unpack(&o, 100000, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_TRAP);
         o.first = (const uint8_t *)away, o.n_first = sizeof away - 1;
         QS_CHECK(unpack(&o, 100000, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_MEMORY);
+        /* a record at an odd address: Windows does not use it, although the handler in it (a RET) could run */
+        static const char odd[] = "\x83\xEC\x10\xC7\x44\x24\5\xF0\x33\x40\0\x8D\x44\x24\1\x64\xA3\0\0\0\0\x31\xC0\x8B\0";
+        o.first = (const uint8_t *)odd, o.n_first = sizeof odd - 1;
+        QS_CHECK(unpack(&o, 100000, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_MEMORY);
         static const char regs[] = "\x64\xA1\x30\0\0\0\x39\xD8\x75\x0A\x81\xF9\0\x30\x40\0\x75\2\xEB\2\x0F\x0B"; /* EBX = PEB, ECX = entry point */
         o.stripped = 1, o.first = (const uint8_t *)regs, o.n_first = sizeof regs - 1;
         QS_CHECK(unpack(&o, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_API);

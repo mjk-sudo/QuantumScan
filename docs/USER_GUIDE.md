@@ -1,0 +1,61 @@
+# QuantumScan user guide
+
+## Start
+
+Unzip the folder and drag a file or folder onto `QuantumScan-Report.cmd`. The report opens in your browser.
+From a command prompt:
+
+    quantumscan.exe C:\path\to\file.dll
+    quantumscan.exe --recurse --report-dir C:\out "C:\Program Files\SomeApp"
+
+`C:\out\report.html` is the report; `json\` and `cbom\` hold the same results for other tools.
+
+## Read a finding
+
+    SUPPORTED  API_DEPENDENCY  ECDH   MODERATE evidence=4  reach=REFERENCED
+
+| Word | Meaning |
+|---|---|
+| SUPPORTED | the evidence names this algorithm clearly |
+| UNRESOLVED | something points to it, but not enough to be sure. A library linked into a program usually looks like this |
+| API_DEPENDENCY | the program names the algorithm for a Windows or library function |
+| IMPLEMENTATION | code or constants of the algorithm are inside the file |
+| KEY_MATERIAL, CERTIFICATE | a key or certificate is stored in the file |
+| REFERENCED | code that was read refers to the evidence |
+| NO_REFERENCE_FOUND | no such code was found. This is not proof that it is unused |
+
+No finding says that the algorithm really runs: QuantumScan never runs a file.
+
+## What to do first
+
+1. **Private keys stored in a file.** Anyone who has the file has the key. Replace such keys now; this has nothing to do with quantum computers.
+2. **"already disallowed"** (for example RSA-1024): too weak today.
+3. **Key exchange** (RSA, DH, ECDH, X25519) that protects data which must stay secret for years: recorded traffic can be decrypted later.
+4. **Signatures.** Plan the change along the NIST dates shown with each finding.
+
+If the code belongs to a supplier, send them the finding and the CycloneDX file.
+
+## Exit codes
+
+0 complete, no SUPPORTED finding (this is **not** "no cryptography"); 1 at least one SUPPORTED finding; 2 partly analysed;
+3 failed or unsupported; 4 policy not met; 64 wrong usage; 65 signature database refused.
+
+## More
+
+Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: `quantumscan.exe --help`.
+
+## Limits
+
+- Not opened: Themida, VMProtect, TELock, Yoda-Protector, Molebox, Alienyze and other strong protectors. They are usually marked PARTIAL, not always.
+- Encrypted names and constants hide an algorithm. ARM64 programs are not supported.
+- Values that come from variables or other functions are often not determined; the report says so.
+- Not read: Java key stores, one-line OpenSSH public keys, keys on other curves than those listed in `docs/SPEC.md` (D43, D48, D51).
+
+## Problems
+
+| Message | What to do |
+|---|---|
+| signature DB refused (65) | the database is expired or damaged: get a new `m1.qsdb`, check the clock |
+| NOT_PE, ARCH | the file is not a supported Windows program |
+| ACCESS_DENIED | run from an account that may read the file |
+| Windows SmartScreen warns | compare the hashes with `SHA256SUMS.txt` |

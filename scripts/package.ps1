@@ -34,7 +34,10 @@ $dist = Join-Path $root 'build\dist'
 $stage = Join-Path $dist $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage } # our own staging folder, rebuilt every time
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item "$b\quantumscan.exe", "$b\qs-worker.exe", "$root\packaging\QuantumScan-Report.cmd", "$root\packaging\policy-example.json" $stage
+Copy-Item "$b\quantumscan.exe", "$b\qs-worker.exe", "$root\packaging\QuantumScan-Report.cmd", "$root\packaging\policy-example.json", "$root\CHANGELOG.md", "$root\SECURITY.md", "$root\THIRD_PARTY_NOTICES.txt" $stage
+New-Item -ItemType Directory -Force "$stage\docs" | Out-Null
+Copy-Item "$root\docs\USER_GUIDE.md", "$root\docs\CI.md", "$root\docs\INVENTORY.md" "$stage\docs"
+if (Test-Path "$root\LICENSE.txt") { Copy-Item "$root\LICENSE.txt" $stage } elseif (-not $DevPreview) { throw 'LICENSE.txt is missing: the owner chooses a licence before a release' }
 Copy-Item $Db "$stage\m1.qsdb"
 
 # the packaged program itself must accept the packaged DB, from outside the build tree and without
@@ -54,7 +57,7 @@ try {
 
 $readme = [IO.File]::ReadAllText("$root\packaging\README.txt").Replace('@VERSION@', $ver).Replace('@FLAVOUR@', $flavour).Replace('@EXPIRES@', $exp)
 [IO.File]::WriteAllText("$stage\README.txt", $readme)
-$sums = Get-ChildItem $stage -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
+$sums = Get-ChildItem $stage -File -Recurse | Sort-Object FullName | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.FullName.Substring($stage.Length + 1))" }
 [IO.File]::WriteAllText("$stage\SHA256SUMS.txt", ($sums -join "`r`n") + "`r`n")
 $zip = "$dist\$name.zip"
 if (Test-Path $zip) { Remove-Item $zip }

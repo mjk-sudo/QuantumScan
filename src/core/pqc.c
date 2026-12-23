@@ -30,6 +30,7 @@ static const qs_pqc_param KEY_CURVES[] = {
     {"brainpoolP384t1", "brainpoolP384t1", 192, 0, "SP 800-57 Pt1 r5 Table 2 (f=384-511); RFC 5639 brainpoolP384t1", NULL},
     {"brainpoolP512r1", "brainpoolP512r1", 256, 0, "SP 800-57 Pt1 r5 Table 2 (f=512+); RFC 5639 brainpoolP512r1", NULL},
     {"brainpoolP512t1", "brainpoolP512t1", 256, 0, "SP 800-57 Pt1 r5 Table 2 (f=512+); RFC 5639 brainpoolP512t1", NULL},
+    {"P-224", "secp224r1", 112, 0, "SP 800-57 Pt1 r5 Table 2 (f=224-255); RFC 5480 secp224r1", NULL},
 };
 #define N_KEY_CURVES (sizeof KEY_CURVES / sizeof KEY_CURVES[0])
 

@@ -99,8 +99,9 @@ command-line and schema tests in each, and runs every fuzzer for 30 seconds.
 
 ## Documents
 
+- `docs/USER_GUIDE.md`: how to use the scanner and read a report; `CHANGELOG.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.txt`
 - `docs/VIVA_NOTES.md`: the assembly routines explained, and likely questions
-- `docs/SPEC.md`: the specification and decision log (D1 to D30)
+- `docs/SPEC.md`: the specification and decision log (D1 to D51)
 - `docs/M1_REPORT.md`: milestone 1 report; `docs/m2_log.md`, `docs/m3_log.md`: later work, with measured results
 
 ## Accuracy
