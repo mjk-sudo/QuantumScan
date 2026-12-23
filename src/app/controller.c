@@ -732,6 +732,13 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, uint32_t i
         char rr[64] = "";
         uint32_t rn = qs_jv_get(&v.doc, v.canonical, "result_reason");
         if (rn && v.doc.v[rn].type == QS_JV_STR) qs_jv_str_copy(&v.doc, rn, rr, sizeof rr);
+        if (v.unpacked) {
+            char um[8];
+            uint32_t us = qs_jv_get(&v.doc, v.unpacked, "size");
+            qs_jv_str_copy(&v.doc, qs_jv_get(&v.doc, v.unpacked, "method"), um, sizeof um);
+            fprintf(g_human, "  note: UPX file (%s), unpacked in memory to %llu bytes without running it. File offsets and RVAs below are\n"
+                    "        in the unpacked image, not in the file on disk.\n", um, (unsigned long long)v.doc.v[us].u);
+        }
         print_human(&v, rr[0] ? rr : NULL);
         if (v.bn_regions)
             fprintf(g_human, "  note: big-number multiplication code in %u place(s) (%u reachable). RSA, DH and elliptic-curve code has this\n"

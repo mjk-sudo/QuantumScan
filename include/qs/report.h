@@ -46,6 +46,15 @@ typedef struct qs_report_run {   /* run_metadata: never part of canonical */
     int has_worker_exit_code;
 } qs_report_run;
 
+typedef struct qs_report_unpacked { /* SPEC D38: written as canonical "unpacked" when present */
+    int present;
+    uint32_t format_version;
+    char method[8];          /* "NRV2B", "NRV2D", "NRV2E", "LZMA" */
+    uint8_t sha256[32];      /* of the rebuilt image: every location in the report is in this image */
+    uint64_t size;
+    int signature_dropped;   /* the packed file's certificate table is not part of the image */
+} qs_report_unpacked;
+
 typedef struct qs_report_info {
     qs_file_result result;
     const char *result_reason;   /* e.g. "IO_ERROR", "ARCH", NULL */
@@ -60,6 +69,7 @@ typedef struct qs_report_info {
     size_t call_graph_len;
     const char *bignum_json;     /* SPEC D37: written as canonical "bignum_code" when not NULL */
     size_t bignum_len;
+    qs_report_unpacked unpacked;
     const char *heatmap_json;    /* SPEC D27: written as top-level "heatmap" when not NULL */
     size_t heatmap_len;
 } qs_report_info;

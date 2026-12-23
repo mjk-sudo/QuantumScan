@@ -4,6 +4,7 @@
 #include "qs/bignum.h"
 #include "qs/callgraph.h"
 #include "qs/heatmap.h"
+#include "qs/upx.h"
 #include "qs/pqc.h"
 
 #include <stdlib.h>
@@ -53,13 +54,29 @@ static const char *check_bignum(const qs_jv *d, uint32_t b, qs_report_view *v) {
     return NULL;
 }
 
+/* SPEC D38 */
+static const char *check_unpacked(const qs_jv *d, uint32_t u, uint32_t canon) {
+    static const char *const methods[] = {"NRV2B", "NRV2D", "NRV2E", "LZMA"};
+    if (d->v[u].type != QS_JV_OBJ || d->v[u].count != 6 || !qs_jv_str_is(d, qs_jv_get(d, u, "packer"), "UPX")) return "unpacked members";
+    uint32_t fv = qs_jv_get(d, u, "format_version"), sz = qs_jv_get(d, u, "size"), h = qs_jv_get(d, u, "sha256");
+    if (!is_u(d, fv, 14) || d->v[fv].u < 12 || !one_of(d, qs_jv_get(d, u, "method"), methods, 4)) return "unpacked format";
+    if (!is_u(d, sz, QS_UPX_MAX_IMAGE) || d->v[sz].u == 0 || !is_bool(d, qs_jv_get(d, u, "signature_dropped"))) return "unpacked size";
+    char hex[80];
+    if (!h || d->v[h].type != QS_JV_STR) return "unpacked sha256";
+    qs_jv_str_copy(d, h, hex, sizeof hex);
+    if (strlen(hex) != 64 || strspn(hex, "0123456789abcdef") != 64) return "unpacked sha256";
+    uint32_t in = qs_jv_get(d, canon, "input");
+    return in && d->v[in].type == QS_JV_OBJ ? NULL : "unpacked without input";
+}
+
 /* SPEC D27: geometry from the input size; per bin, classes add up to the bin length, other counts
    fit in it; evidence counts are recomputed from the canonical evidence and findings */
 static const char *check_heatmap(const qs_jv *d, uint32_t hm, uint32_t canon) {
     static const char *const cls[5] = {"certificate", "header", "code", "data", "other"};
     static const char *const cnts[5] = {"decoded", "unanalyzed", "evidence", "finding_evidence", "supported_evidence"};
     if (d->v[hm].type != QS_JV_OBJ || d->v[hm].count != 10) return "heatmap members";
-    uint32_t sz = qs_jv_get(d, qs_jv_get(d, canon, "input"), "size");
+    uint32_t un = qs_jv_get(d, canon, "unpacked"); /* SPEC D38: then the map is of the unpacked image */
+    uint32_t sz = qs_jv_get(d, un ? un : qs_jv_get(d, canon, "input"), "size");
     if (!sz || d->v[sz].type != QS_JV_INT || d->v[sz].neg) return "heatmap needs input.size";
     uint64_t size = d->v[sz].u, bs = qs_heat_bin_size(size);
     uint32_t nb = qs_heat_bin_count(size);
@@ -313,6 +330,12 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
     uint32_t ec = qs_jv_get(d, sum, "exit_class");
     if (ec == 0 || d->v[ec].type != QS_JV_INT || d->v[ec].neg || d->v[ec].u != (uint64_t)v->exit_class)
         FAIL("exit_class disagrees with the report content");
+    uint32_t unn = qs_jv_get(d, c, "unpacked");
+    if (unn) {
+        const char *w = check_unpacked(d, unn, c);
+        if (w) FAIL(w);
+        v->unpacked = unn;
+    }
     uint32_t bnn = qs_jv_get(d, c, "bignum_code");
     if (bnn) {
         const char *w = check_bignum(d, bnn, v);

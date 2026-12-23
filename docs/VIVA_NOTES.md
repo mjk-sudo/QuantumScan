@@ -233,9 +233,11 @@ thing that can differ between them is the walking logic, which is what the tests
   implement Curve25519 match.
 - *What if names and constants are encrypted?* The scanner also looks for the shape of big-number
   multiplication in the decoded code. It reports this as a note, not a finding, because Poly1305,
-  Argon2 and big-integer libraries have the same shape. Packed code is still not seen.
-- *What is not done?* Resolving other indirect calls (virtual calls, function pointers), packed
-  samples, a production signing key for Release builds.
+  Argon2 and big-integer libraries have the same shape.
+- *What if the file is packed?* UPX files are unpacked in memory: our own decoder reads the compressed
+  data and rebuilds the original program; the packed file is never run. Other packers are only flagged.
+- *What is not done?* Resolving other indirect calls (virtual calls, function pointers), packers
+  other than UPX, a production signing key for Release builds.
 
 ## 8. Running the demo
 

@@ -346,6 +346,12 @@ int qs_cbom_from_report(const char *report, size_t len, const char *serial, qs_j
     uint32_t sum = qs_jv_get(d, can, "summary");
     if (sum) prop_node(&c, "quantumscan:exit_class", qs_jv_get(d, sum, "exit_class"));
     prop_node(&c, "quantumscan:input_size", in ? qs_jv_get(d, in, "size") : 0);
+    uint32_t un = qs_jv_get(d, can, "unpacked"); /* SPEC D38: occurrences are offsets in this image */
+    if (un) {
+        prop_node(&c, "quantumscan:unpacked_from", qs_jv_get(d, un, "packer"));
+        prop_node(&c, "quantumscan:unpacked_sha256", qs_jv_get(d, un, "sha256"));
+        prop_node(&c, "quantumscan:unpacked_size", qs_jv_get(d, un, "size"));
+    }
     uint32_t db = qs_jv_get(d, can, "db");
     if (db) {
         prop_node(&c, "quantumscan:db_sha256", qs_jv_get(d, db, "sha256"));

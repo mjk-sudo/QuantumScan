@@ -73,7 +73,7 @@ stats, missed = collections.Counter(), collections.Counter()
 for rp in glob.glob(os.path.join(out, "*", "*.json")):
     r = json.load(open(rp, encoding="utf-8"))
     c = r.get("canonical")
-    if not c or not c.get("input"): continue
+    if not c or not c.get("input") or c.get("unpacked"): continue  # offsets are in the unpacked image
     path = r["run_metadata"]["input_path"]
     b = open(path, "rb").read()
     if hashlib.sha256(b).hexdigest() != c["input"]["sha256"]: continue

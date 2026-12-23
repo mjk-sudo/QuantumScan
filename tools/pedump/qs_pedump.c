@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
+#include "qs/upx.h"
 #include "qs/input.h"
 #include "qs/pe.h"
 #include "qs/pe_tables.h"
@@ -216,6 +217,25 @@ static int dump_code(const qs_input *in, const qs_pe *pe, int bignum) {
     return rc == QS_RC_OK ? 0 : 2;
 }
 
+/* SPEC D38: writes the rebuilt image, for comparison with other unpackers. */
+static int unpack_upx(const wchar_t *path, const wchar_t *out_path) {
+    static qs_pe pe;
+    qs_input in;
+    qs_upx u;
+    if (qs_input_load_file(path, 0, &in) != QS_RC_OK || qs_pe_parse(qs_input_buf(&in), &pe) != QS_RC_OK) return 2;
+    qs_rc rc = qs_upx_unpack(qs_input_buf(&in), &pe, 0, &u);
+    printf("rc=%s status=%s version=%u format=%u method=%s filter=%02X packed=%llu unpacked=%llu dropped_signature=%d\n",
+           qs_rc_name(rc), qs_upx_status_name(u.status), u.version, u.format, qs_upx_method_name(u.method), u.filter,
+           (unsigned long long)in.len, (unsigned long long)u.image_len, u.dropped_signature);
+    int r = rc == QS_RC_OK && u.status == QS_UPX_OK ? 0 : 3;
+    FILE *f = r == 0 ? _wfopen(out_path, L"wb") : NULL;
+    if (r == 0 && (!f || fwrite(u.image, 1, (size_t)u.image_len, f) != u.image_len)) r = 2;
+    if (f) fclose(f);
+    qs_upx_free(&u);
+    qs_input_free(&in);
+    return r;
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc == 4 && wcscmp(argv[1], L"--der") == 0) {
         wchar_t *e = NULL;
@@ -234,6 +254,7 @@ int wmain(int argc, wchar_t **argv) {
         qs_input_free(&in);
         return r;
     }
+    if (argc == 4 && wcscmp(argv[1], L"--unpack-upx") == 0) return unpack_upx(argv[2], argv[3]);
     int mode = 0; /* 0 headers, 1 tables, 2 pdata, 3 security, 4 strings, 5 packing, 6 code, 7 clr */
     if (argc == 3) {
         if (wcscmp(argv[1], L"--tables") == 0) mode = 1;
@@ -248,7 +269,8 @@ int wmain(int argc, wchar_t **argv) {
     }
     if (argc != 2 && mode == 0) {
         fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing|--code|--bignum|--bignum-all|--clr] FILE\n"
-              "       qs-pedump --der HEXOFFSET FILE\n", stderr);
+              "       qs-pedump --der HEXOFFSET FILE\n"
+              "       qs-pedump --unpack-upx FILE OUT   (rebuilds the original; FILE is never run)\n", stderr);
         return 64;
     }
     int tables = mode == 1;

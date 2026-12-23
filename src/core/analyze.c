@@ -5,6 +5,7 @@
 #include "qs/heatmap.h"
 #include "qs/pe_clr.h"
 #include "qs/pe_packing.h"
+#include "qs/upx.h"
 #include "qs/pe_pdata.h"
 #include "qs/pe_security.h"
 #include "qs/rsakey.h"
@@ -559,8 +560,15 @@ qs_rc qs_analyze(const qs_input *in, const char *load_failure_reason, const qs_s
     return qs_analyze_ex(in, load_failure_reason, db, impl, NULL, a);
 }
 
+/* SPEC D38: what the UPX step has to say about the packing coverage of the bytes analysed. */
+typedef struct pack_note {
+    int partial;
+    char text[400];
+} pack_note;
+
 static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db,
-                           const qs_scan_impl *impl, const qs_analyze_opts *opts, qs_analysis *a) {
+                           const qs_scan_impl *impl, const qs_analyze_opts *opts, const pack_note *note,
+                           qs_analysis *a) {
     if (a == NULL || db == NULL || impl == NULL) return QS_RC_BAD_ARG;
     int want_cg = opts && opts->call_graph;
     memset(a, 0, sizeof *a);
@@ -613,8 +621,10 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         static const qs_cov_reason pr[] = {QS_CR_NONE, QS_CR_NONE, QS_CR_PACKED_SUSPECTED, QS_CR_PACKED_CONFIRMED,
                                            QS_CR_OPAQUE};
         int clean = pk->outcome == QS_PACK_NOT_INDICATED;
-        rc = qs_model_add_coverage(m, QS_STAGE_PACKING, clean ? QS_COV_ANALYZED : QS_COV_PARTIAL,
-                                   pk->outcome < 5 ? pr[pk->outcome] : QS_CR_OPAQUE, 0, 0, NULL);
+        int known = note && note->partial;
+        rc = qs_model_add_coverage(m, QS_STAGE_PACKING, clean && !known ? QS_COV_ANALYZED : QS_COV_PARTIAL,
+                                   known ? QS_CR_PACKED_CONFIRMED : pk->outcome < 5 ? pr[pk->outcome] : QS_CR_OPAQUE, 0, 0,
+                                   note ? note->text : NULL);
         for (uint32_t h = 0; h < pk->n_hits && rc == QS_RC_OK; h++) {
             qs_evidence ev;
             memset(&ev, 0, sizeof ev);
@@ -727,13 +737,82 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     return QS_RC_OK;
 }
 
+/* SPEC D38: unpacks a UPX file in memory. The packed file's own bytes (loader stub, anything added
+ * later) are analysed too: if they hold a finding or could not be read fully, the note says so and
+ * the result becomes PARTIAL, so nothing is lost by reporting the unpacked image. */
+static qs_rc unpack_layer(const qs_input *in, const qs_sigdb *db, const qs_scan_impl *impl, qs_upx *u, pack_note *note) {
+    qs_pe *pe = (qs_pe *)malloc(sizeof *pe);
+    if (pe == NULL) return QS_RC_NO_MEMORY;
+    qs_buf f = qs_input_buf(in);
+    qs_rc rc = f.ptr ? qs_pe_parse(f, pe) : QS_RC_OK;
+    if (rc == QS_RC_OK && f.ptr) rc = qs_upx_unpack(f, pe, 0, u);
+    if (rc == QS_RC_OK && u->status == QS_UPX_OK) {
+        qs_buf ib = {u->image, u->image_len};
+        rc = qs_pe_parse(ib, pe);
+        if (rc == QS_RC_OK && pe->outcome != QS_PE_VALID) u->status = QS_UPX_BAD_LAYOUT;
+    }
+    free(pe);
+    if (rc != QS_RC_OK || u->status == QS_UPX_NOT_UPX) return rc;
+    if (u->status != QS_UPX_OK) {
+        note->partial = 1;
+        snprintf(note->text, sizeof note->text, "UPX pack header found, not unpacked (%s): only the packed bytes were analysed",
+                 qs_upx_status_name(u->status));
+        return QS_RC_OK;
+    }
+    qs_analysis *o = (qs_analysis *)calloc(1, sizeof *o);
+    if (o == NULL) return QS_RC_NO_MEMORY;
+    rc = analyze_inner(in, NULL, db, impl, NULL, NULL, o);
+    if (rc == QS_RC_OK) {
+        uint32_t stages = 0;
+        for (uint32_t i = 0; i < o->m.n_cov; i++)
+            stages += o->m.cov[i].status != QS_COV_ANALYZED && o->m.cov[i].stage != QS_STAGE_PACKING;
+        note->partial = o->m.n_hyp || stages;
+        int n = snprintf(note->text, sizeof note->text, "UPX file (%s) unpacked in memory without running it; locations are in the unpacked image",
+                         qs_upx_method_name(u->method));
+        if (note->partial)
+            snprintf(note->text + n, sizeof note->text - (size_t)n,
+                     "; the packed file's own bytes also hold %u finding(s) not listed here, and %u analysis stage(s) on them were incomplete",
+                     o->m.n_hyp, stages);
+    }
+    qs_analysis_free(o);
+    free(o);
+    return rc;
+}
+
 qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
                     const qs_analyze_opts *opts, qs_analysis *a) {
-    qs_rc rc = analyze_inner(in, load_failure_reason, db, impl, opts, a);
-    if (rc != QS_RC_OK || a == NULL || !a->has_input) return rc;
+    if (a == NULL || db == NULL || impl == NULL) return QS_RC_BAD_ARG;
+    pack_note note;
+    memset(&note, 0, sizeof note);
+    qs_upx u;
+    memset(&u, 0, sizeof u);
+    qs_rc rc = QS_RC_OK;
+    if (in) rc = unpack_layer(in, db, impl, &u, &note);
+    if (rc != QS_RC_OK) return rc;
+    if (u.status == QS_UPX_OK) {
+        qs_input img;
+        memset(&img, 0, sizeof img);
+        img.data = u.image, img.len = u.image_len;
+        rc = qs_hash(QS_HASH_SHA256, img.data, img.len, img.sha256, sizeof img.sha256);
+        if (rc == QS_RC_OK) rc = analyze_inner(&img, NULL, db, impl, opts, &note, a);
+        if (rc == QS_RC_OK) {
+            a->unpacked.present = 1;
+            a->unpacked.format_version = u.version;
+            snprintf(a->unpacked.method, sizeof a->unpacked.method, "%s", qs_upx_method_name(u.method));
+            memcpy(a->unpacked.sha256, img.sha256, 32);
+            a->unpacked.size = img.len;
+            a->unpacked.signature_dropped = u.dropped_signature;
+            a->input_size = in->len; /* the input is still the file the user named */
+            memcpy(a->input_sha256, in->sha256, 32);
+        }
+    } else {
+        rc = analyze_inner(in, load_failure_reason, db, impl, opts, note.partial ? &note : NULL, a);
+    }
+    qs_upx_free(&u);
+    if (rc != QS_RC_OK || !a->has_input) return rc;
     qs_json j; /* SPEC D27: the heatmap, for every input that was read */
     qs_json_init(&j, 0, 0);
-    rc = qs_heatmap_write(&j, a->input_size, a->have_pe ? &a->pe : NULL, a->heat_code ? a->heat_dec : NULL, &a->m);
+    rc = qs_heatmap_write(&j, a->unpacked.present ? a->unpacked.size : a->input_size, a->have_pe ? &a->pe : NULL, a->heat_code ? a->heat_dec : NULL, &a->m);
     if (rc == QS_RC_OK) rc = qs_json_finish(&j);
     if (rc == QS_RC_OK) {
         a->heatmap_json = (char *)malloc(j.len + 1);
@@ -750,6 +829,7 @@ void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *
     info->result_reason = a->reason;
     info->call_graph_json = a->call_graph_json;
     info->call_graph_len = a->call_graph_len;
+    info->unpacked = a->unpacked;
     info->bignum_json = a->bignum_json;
     info->bignum_len = a->bignum_len;
     info->heatmap_json = a->heatmap_json;

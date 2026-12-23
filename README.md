@@ -116,4 +116,9 @@ program uses that algorithm at run time.
 
 If names and constants are encrypted, a report can still note "big-number multiplication code": RSA, DH and
 elliptic-curve code has this shape, but so do Poly1305, Argon2 and big-integer libraries, so it is a note and
-never a finding. Packed code is not unpacked.
+never a finding.
+
+Files packed with UPX are unpacked in memory without running them (NRV2B, NRV2D, NRV2E and LZMA; 32- and 64-bit,
+also with renamed sections), and the original program is analysed. The report then has an `unpacked` entry, and all
+offsets are in the unpacked image. A UPX file that was damaged or altered so that its checksums fail is reported as
+PARTIAL with the reason. Other packers (Themida, VMProtect, custom ones) are not unpacked.

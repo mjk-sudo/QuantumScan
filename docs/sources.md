@@ -242,7 +242,7 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 
 | Item | Needed by | Plan |
 |---|---|---|
-| Packer names / signatures (e.g. UPX section names from UPX source) | T9 DB | T7 ships no built-in names; structural indicators are stated policy (§9). Name signatures enter only via the signed DB, each with a citation |
+| Packer names / signatures other than UPX (UPX: closed, SPEC D38, UPX source below) | T9 DB | T7 ships no built-in names; structural indicators are stated policy (§9). Name signatures enter only via the signed DB, each with a citation |
 | ITU-T X.690 DER rules (indefinite length, minimal length, multi-byte tags, class bit values) | Before the walker drives any classification (M2) | Ask before downloading the X.690 PDF |
 | CPUID / XGETBV bit positions (Intel SDM Vol. 2A, Vol. 1 ch. 13) | M2 | Verify at M2 start |
 | CycloneDX target version and schema | M2 | Closed: 1.6 (tag 1.6.2), schema vendored, §11 |
@@ -259,3 +259,17 @@ These are design choices, not facts. Each is tested by hand cases in `tools/make
 | `#~`: HeapSizes at 6 (bits 0-2), Valid at 8, row counts from 24 in table order | VERIFIED | S22 II.24.2.6 |
 | Module row = u16 + String + 3 GUID; TypeRef row = ResolutionScope (2 tag bits over Module, ModuleRef, AssemblyRef, TypeRef) + Name + Namespace | VERIFIED | S22 II.22.30, II.22.38, II.24.2.6 |
 | The reader agrees with Microsoft's on every TypeRef row | VERIFIED | `tools/check_clr.py`: 1,525 assemblies, 185,227 rows, 0 differences |
+
+## 12. UPX file format (SPEC D38)
+
+Source: UPX 5.3.1, official release `upx-5.3.1-src.tar.xz` (github.com/upx/upx, tag v5.3.1), SHA-256 ece4a0cbbe9b6584de2e39d0d887b3ecdfd1648d5ad8e20266485a76de09c28a, matching the digest GitHub lists. UPX is GPL: the format was read from the source and implemented anew; no UPX code is in this repository. The release binary (win64.zip, SHA-256 9ff51d1646153b33e8c595b02a4f042fe76be6e7f0abcb752918373ac1f9af04) only packs test files and serves as the oracle (`upx -d`). Fetched 2026-12-23.
+
+| Fact | Where in the UPX source |
+|---|---|
+| 32-byte pack header, its checksum (bytes 4 to 30, mod 251), search window | src/packhead.cpp, src/pefile.cpp canUnpack0 |
+| Format ids 9 (PE x86) and 36 (PE x64), method ids, versions 12 to 14 | src/conf.h, src/pefile.h |
+| Order of the stored original header, sections, imports, relocations | src/pefile.cpp unpack0 and the rebuild functions |
+| Relocation list coding | src/packer_r.cpp |
+| Branch filters 0x11 to 0x16, 0x24 to 0x26, 0x36, 0x46, 0x49 | src/filter/ |
+| NRV2B/2D/2E bit streams | vendor/ucl/src/n2b_d.c, n2d_d.c, n2e_d.c |
+| LZMA stream and UPX's two property bytes | vendor/lzma-sdk (public domain), src/compress/compress_lzma.cpp |

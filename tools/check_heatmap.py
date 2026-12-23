@@ -57,7 +57,7 @@ def main():
         for p in sorted(glob.glob(os.path.join(d, "*.json"))):
             rep = json.load(open(p))
             h = rep.get("heatmap")
-            if h is None:
+            if h is None or rep["canonical"].get("unpacked"):  # SPEC D38: a map of the unpacked image, not of the file
                 continue
             files += 1
             data = open(rep["run_metadata"]["input_path"], "rb").read()

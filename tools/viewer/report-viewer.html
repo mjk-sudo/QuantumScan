@@ -480,6 +480,9 @@ function heatmap(h) {
 function findings(c, evById, read) {
   const sec = el("section", null, el("h3", null, "Findings"));
   const fs = arr(c.findings), bn = c.bignum_code;
+  if (c.unpacked)
+    sec.append(el("p", { class: "note" }, `UPX file (${c.unpacked.method}), unpacked in memory to ${Number(c.unpacked.size).toLocaleString()} bytes without running it. ` +
+      "All offsets and addresses in this report are in the unpacked image, not in the file on disk."));
   if (bn && bn.regions > 0)
     sec.append(el("p", { class: "note" }, `Big-number multiplication code in ${Number(bn.regions).toLocaleString()} place(s), first at RVA ` +
       arr(bn.listed).slice(0, 3).map(r => hex(r.rva)).join(", ") + ". RSA, DH and elliptic-curve code has this shape; so do Poly1305, Argon2, " +

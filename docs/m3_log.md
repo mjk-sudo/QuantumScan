@@ -474,3 +474,14 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 ## 30-minute fuzz campaign on dd9be93 (Phase 2 with RSA key sizes, before D37; 2026-12-23)
 
 1800 s per harness, two at a time, 0 crashes in all six: fuzz_pe 55,016 inputs (30 per second, the weakest of the six), fuzz_db 179,294,593, fuzz_x86 844,560, fuzz_der 26,546,317, fuzz_worker_proto 23,792,630, fuzz_cbom 7,043,496.
+
+30-minute runs on e322806 (D37): fuzz_pe 30,759 inputs, fuzz_worker_proto 9,362,260, 0 crashes. Other work ran on the PC at the same time.
+
+## Phase 3, step 2: static UPX unpacking (SPEC D38, 2026-12-23)
+
+- `qs-pedump --unpack-upx FILE OUT` writes the rebuilt program. Against `upx -d` of UPX 5.3.1: 65 of 65 files equal outside the resource directory, which we do not rebuild: 20 packings of 5 corpus programs (4 methods), 45 of Windows and Git DLLs and EXEs, 32- and 64-bit, 10 of them `--exact`. This ran before the certificate change below, which makes our security directory entry differ from `upx -d` on purpose.
+- `tools/check_upx.py`: scan of the packed file against scan of the original, 65 of 65 pairs with equal findings and evidence (59 findings, 386 evidence items). Before this step a packed corpus program gave 0 findings and PARTIAL.
+- The first run gave 63 of 65. Two signed DLLs packed with `--force` keep their old certificate as an overlay, and its RSA identifiers became a false RSA finding. Such an overlay is now marked as a certificate table again.
+- Planted bugs: 64 of 86 caught at first; tests added, then the survivors and the report changes repeated: 4 left. Two cannot change a result (relocation flag tested twice, one-descriptor import table), one is an LZMA length class that our two test vectors do not reach (real LZMA files do), one is the size limit for a very large overlay.
+- New harness fuzz_upx (checksums off). 30 s: fuzz_upx 121,059 inputs, fuzz_pe, fuzz_worker_proto, fuzz_cbom: 0 crashes. Debug 36/36, Release 34/34, ASan 36/36.
+- Not covered: other packers, UPX files whose pack header was wiped, UPX versions other than 5.3.1 (the format versions 12 and 13 are the same code path, but no old release was tried).

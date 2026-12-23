@@ -198,6 +198,16 @@
         "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
         "relations": { "type": "array", "items": { "$ref": "#/$defs/relation" } },
         "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "unpacked": {
+          "type": "object", "additionalProperties": false,
+          "required": ["packer", "format_version", "method", "sha256", "size", "signature_dropped"],
+          "description": "Present when the input is a UPX file that was unpacked statically (SPEC D38): pe, coverage, evidence, findings, bignum_code, call_graph and heatmap describe the unpacked image, whose hash and size are given here. input is the file on disk.",
+          "properties": {
+            "packer": { "const": "UPX" }, "format_version": { "type": "integer", "minimum": 12, "maximum": 14 },
+            "method": { "enum": ["NRV2B", "NRV2D", "NRV2E", "LZMA"] }, "sha256": { "$ref": "#/$defs/sha256" },
+            "size": { "$ref": "#/$defs/u64" }, "signature_dropped": { "type": "boolean" }
+          }
+        },
         "bignum_code": {
           "type": "object", "additionalProperties": false, "required": ["regions", "reachable", "truncated", "listed"],
           "description": "Code shaped like big-number multiplication (SPEC D37). An observation, not a finding.",

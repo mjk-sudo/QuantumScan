@@ -8,6 +8,7 @@ Usage: python -I fuzz_seeds.py DEBUG_BUILD_DIR OUT_DIR
              every JSON report in DEBUG/test_out, plus a few broken frames
   OUT/der    hand-made DER elements + bCertificate (PKCS#7) blobs of the System32 copies
   OUT/cbom   full reports (schema, canonical, run_metadata) for the CBOM builder
+  OUT/upx    UPX files written by test_upx (QS_TEST_OUT_DIR) and raw decoder inputs
 Nothing here is downloaded, and no sample is executed (qs-pedump only reads them). Seeds are
 build outputs; they are not committed.
 """
@@ -23,13 +24,24 @@ import sys
 
 def main():
     dbg, out = sys.argv[1], sys.argv[2]
-    for sub in ("pe", "db", "proto", "der", "cbom", "x86"):
+    for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
     n_pe = 0
     for f in sorted(glob.glob(os.path.join(dbg, "testdata", "pe", "*.bin"))):
         shutil.copy(f, os.path.join(out, "pe", os.path.basename(f)))
         n_pe += 1
+
+    for f in glob.glob(os.path.join(dbg, "test_out", "upx_*.bin")):  # selector byte, then the input (fuzz_upx.c)
+        data = open(f, "rb").read()
+        open(os.path.join(out, "upx", os.path.basename(f)), "wb").write(b"\0" + data)
+        at = data.find(b"UPX!")
+        for sel in (2, 5, 8, 12):
+            open(os.path.join(out, "upx", os.path.basename(f) + f".d{sel}"), "wb").write(bytes([128 + sel, 140]) + data[at + 32:])
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "unit", "vectors")
+    for f in glob.glob(os.path.join(here, "upx_lzma_*.h")):
+        v = bytes(int(x, 16) for x in open(f).read().replace("\n", "").split(",") if x.strip())
+        open(os.path.join(out, "upx", os.path.basename(f) + ".bin"), "wb").write(bytes([140, 22]) + v)
 
     n_db = 0
     for name in ("m1.qsdb", "m1.unsigned"):
