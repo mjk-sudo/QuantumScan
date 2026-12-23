@@ -639,3 +639,4 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - 30-minute fuzz runs on ad567b0: fuzz_emu 305,554 inputs, fuzz_pe 43,264 inputs (24 per second, so the weaker test), 0 crashes.
 - `--help` and `--version`; changelog, security policy, third-party notices and user guide, all in the zip. `package.ps1` refuses a release without `LICENSE.txt`.
 - Debug 46/46, Release 42/42, ASan 46/46, corpus 48/48, UPX 65/65; 380 ordinary files: 1 differs from the D48 build, the P-224 key above. The preview zip was tried from a new folder on this PC only.
+- 30-minute fuzz runs on 929a78e: fuzz_pe 46,235 inputs (25 per second), fuzz_worker_proto 25,419,409 inputs, 0 crashes. One 5,357-byte input took 12 s during the fuzz_pe run (limit 20 s); the released build scans it in 0.7 s and Debug in 1.0 s, so nothing was changed.
