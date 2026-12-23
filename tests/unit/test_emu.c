@@ -268,6 +268,17 @@ static void rebuilt(void) {
     }
 }
 
+static void zero_bytes(void) { /* a jump into empty memory, with EAX on the stack so that nothing faults */
+    static const char *const b[2] = {"\x89\xE0\xE9\xF9\xE3\xFF\xFF", "\x48\x89\xE0\xE9\xF8\xE3\xFF\xFF"}; /* to RVA 1400 */
+    for (int is64 = 0; is64 < 2; is64++) {
+        qs_emu e;
+        opt o = {0};
+        o.is64 = is64, o.first = (const uint8_t *)b[is64], o.n_first = 7u + (uint32_t)is64;
+        QS_CHECK(unpack(&o, 100000, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_MEMORY && e.insns == 258 && e.stop_rva == 0x1400 + 510);
+        qs_emu_free(&e);
+    }
+}
+
 static void stops(void) {
     static const struct { const char *b; uint32_t n; qs_emu_stop stop; } S[] = {
         {"\x0F\x0B", 2, QS_EMU_STOP_TRAP}, {"\xCC", 1, QS_EMU_STOP_TRAP}, {"\x8B\x04\x25\0\0\0\0", 7, QS_EMU_STOP_MEMORY},
@@ -620,4 +631,4 @@ static void report(void) {
     qs_sigdb_free(&db);
 }
 
-QS_TEST_MAIN(QS_T(rebuilt), QS_T(stops), QS_T(windows), QS_T(control_flow), QS_T(report))
+QS_TEST_MAIN(QS_T(rebuilt), QS_T(stops), QS_T(zero_bytes), QS_T(windows), QS_T(control_flow), QS_T(report))

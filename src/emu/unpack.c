@@ -574,6 +574,7 @@ static void run(emu *e, uint64_t limit) {
      * can run the program's TLS callbacks before it jumps to the entry point). */
     uint64_t best = 0, best_at = 0, back = 0;
     int inside = 0;
+    uint32_t zeros = 0;
     c->limit = limit;
     o->stop = QS_EMU_STOP_LIMIT;
     while (c->insns < limit) {
@@ -633,6 +634,16 @@ static void run(emu *e, uint64_t limit) {
             }
             o->stop = (qs_emu_stop)why[rc];
             return;
+        }
+        if (c->ip == from + 2) { /* 00 00 is an instruction too: 512 zero bytes in a row are not a program */
+            const uint8_t *z = qs_cpu_ptr(c, from, 2);
+            zeros = z && z[0] == 0 && z[1] == 0 ? zeros + 1 : 0;
+            if (zeros == 256) {
+                o->stop = QS_EMU_STOP_MEMORY;
+                return;
+            }
+        } else {
+            zeros = 0;
         }
         const uint8_t *self = c->ip == from ? qs_cpu_ptr(c, from, 2) : NULL;
         if (self && self[0] == 0xEB && self[1] == 0xFE) return; /* a jump to itself never ends (stop: LIMIT) */
