@@ -248,6 +248,21 @@
                 "key_bits": { "type": "integer", "minimum": 128, "maximum": 65535 }, "reachable": { "type": "boolean" } } } }
           }
         },
+        "managed_code": {
+          "type": "object", "additionalProperties": false,
+          "required": ["bodies", "native", "undecodable", "il_bytes", "calls", "truncated", "listed"],
+          "description": "The .NET method bodies of this file and their calls to public-key types of other assemblies (SPEC D46). key_bits: a constant key size passed by the call, or the size its name states. That the method runs is not shown.",
+          "properties": {
+            "bodies": { "$ref": "#/$defs/u64" }, "native": { "$ref": "#/$defs/u64" }, "undecodable": { "$ref": "#/$defs/u64" },
+            "il_bytes": { "$ref": "#/$defs/u64" }, "calls": { "$ref": "#/$defs/u64" }, "truncated": { "type": "boolean" },
+            "listed": { "type": "array", "maxItems": 256, "items": {
+              "type": "object", "additionalProperties": false, "required": ["rva", "calls", "algorithm"],
+              "properties": { "rva": { "$ref": "#/$defs/u64" }, "calls": { "type": "string", "pattern": "^[ -~]{1,255}$" },
+                "method": { "type": "string", "pattern": "^[ -~]{1,255}$" },
+                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED"] },
+                "key_bits": { "type": "integer", "minimum": 128, "maximum": 65535 } } } }
+          }
+        },
         "bignum_code": {
           "type": "object", "additionalProperties": false, "required": ["regions", "reachable", "truncated", "listed"],
           "description": "Code shaped like big-number multiplication (SPEC D37). An observation, not a finding.",
@@ -301,7 +316,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/u64" },
         "stage": { "enum": ["HEADERS", "IMPORTS", "DELAY_IMPORTS", "BOUND_IMPORTS", "EXPORTS", "PDATA", "SECURITY",
-                            "OVERLAY", "STRINGS", "BYTE_SCAN", "PACKING", "SECTION", "INSTRUCTIONS", "CLR_METADATA"] },
+                            "OVERLAY", "STRINGS", "BYTE_SCAN", "PACKING", "SECTION", "INSTRUCTIONS", "CLR_METADATA", "CLR_CODE"] },
         "status": { "enum": ["ANALYZED", "PARTIAL", "UNANALYZED", "UNSUPPORTED"] },
         "reason": { "enum": ["NONE", "PACKED_CONFIRMED", "PACKED_SUSPECTED", "OPAQUE", "UNKNOWN_INSTR",
                              "UNRESOLVED_INDIRECT", "ARCH_UNSUPPORTED", "MALFORMED", "BUDGET_EXHAUSTED", "TOO_LARGE",
@@ -316,7 +331,7 @@
         "id": { "$ref": "#/$defs/u64" },
         "kind": { "enum": ["IMPORT", "DELAY_IMPORT", "BOUND_IMPORT", "EXPORT", "FORWARDER", "STRING_ANSI", "STRING_UTF16",
                            "BYTE_PATTERN", "DER_OBJECT", "AUTHENTICODE", "PDATA_FUNCTION", "KEY_MATERIAL",
-                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF", "CALL_ARGUMENT"] },
+                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF", "CALL_ARGUMENT", "CLR_CALL"] },
         "subtype": { "$ref": "#/$defs/u64" },
         "strength": { "$ref": "#/$defs/strength" },
         "flags": { "type": "array", "items": { "enum": ["CODE_SIGNING_CONTEXT", "WHOLE_STRING", "IN_PACKED_REGION", "TOOL_DERIVED", "DECODED_FROM_ENTRY_ROOT"] } },

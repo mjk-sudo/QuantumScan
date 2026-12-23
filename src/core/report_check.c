@@ -9,6 +9,7 @@
 #include "qs/upx.h"
 #include "qs/pqc.h"
 #include "qs/pqscan.h"
+#include "qs/pe_il.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +75,40 @@ static const char *check_pq(const qs_jv *d, uint32_t b, uint32_t findings, qs_re
     uint32_t st = qs_jv_get(d, b, "status");
     if (!st || !qs_jv_str_is(d, st, qs_pq_status(d->v[findings].count != 0, d->v[l].count != 0))) return "post_quantum status";
     v->pq = b;
+    return NULL;
+}
+
+/* SPEC D46: the counts, and for each listed call evidence with exactly the text that belongs to it */
+static const char *check_il(const qs_jv *d, uint32_t b, uint32_t ev, qs_report_view *v) {
+    static const char *const names[] = {"bodies", "native", "undecodable", "il_bytes", "calls"};
+    uint64_t n[5];
+    if (d->v[b].type != QS_JV_OBJ || d->v[b].count != 7 || !is_bool(d, qs_jv_get(d, b, "truncated"))) return "managed_code members";
+    for (int i = 0; i < 5; i++) {
+        uint32_t x = qs_jv_get(d, b, names[i]);
+        if (!is_u(d, x, i == 4 ? QS_IL_MAX_CALLS : 0xFFFFFFFFFFull)) return "managed_code counts";
+        n[i] = d->v[x].u;
+    }
+    uint32_t l = qs_jv_get(d, b, "listed");
+    if (!l || d->v[l].type != QS_JV_ARR || d->v[l].count != (n[4] < QS_IL_MAX_LISTED ? n[4] : QS_IL_MAX_LISTED) || n[2] > n[0] || (n[4] && !n[0]))
+        return "managed_code counts and list";
+    for (uint32_t s = d->v[l].first; s; s = d->v[s].next) {
+        uint32_t a = qs_jv_get(d, s, "rva"), p = qs_jv_get(d, s, "calls"), g = qs_jv_get(d, s, "algorithm"), k = qs_jv_get(d, s, "key_bits"), w = qs_jv_get(d, s, "method");
+        char name[QS_IL_NAME], text[180];
+        uint32_t alg = 0;
+        if (d->v[s].type != QS_JV_OBJ || d->v[s].count != 3u + (k != 0) + (w != 0) || !is_u(d, a, 0xFFFFFFFFu) || !p || d->v[p].type != QS_JV_STR ||
+            (w && d->v[w].type != QS_JV_STR) || (k && (!is_u(d, k, 65535) || d->v[k].u < 128)))
+            return "managed_code item";
+        for (uint32_t i = 1; i < QS_ALG_COUNT_; i++)
+            if (g && qs_jv_str_is(d, g, qs_algorithm_name(i))) alg = i;
+        if (!alg) return "managed_code algorithm";
+        qs_jv_str_copy(d, p, name, sizeof name);
+        qs_il_text(name, alg, k ? (uint32_t)d->v[k].u : 0, text, sizeof text);
+        int found = 0;
+        for (uint32_t x = d->v[ev].first; x && !found; x = d->v[x].next)
+            found = qs_jv_str_is(d, qs_jv_get(d, x, "kind"), "CLR_CALL") && qs_jv_str_is(d, qs_jv_get(d, x, "text"), text);
+        if (!found) return "managed_code without evidence";
+    }
+    v->il = b;
     return NULL;
 }
 
@@ -428,6 +463,11 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
     uint32_t dcn = qs_jv_get(d, c, "crypto_calls");
     if (dcn) {
         const char *w = check_calls(d, dcn, ev, v);
+        if (w) FAIL(w);
+    }
+    uint32_t iln = qs_jv_get(d, c, "managed_code");
+    if (iln) {
+        const char *w = check_il(d, iln, ev, v);
         if (w) FAIL(w);
     }
     uint32_t bnn = qs_jv_get(d, c, "bignum_code");

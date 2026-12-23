@@ -561,3 +561,12 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - `corpus/calls` has wrapper functions now: 48 of 48 as in the source in all six builds. The first run missed one: a 32-bit register copy (`mov r8d, edx`); now followed.
 - Planted bugs: 25 of 45 caught at first, after more tests 37 of 45. A count of 45 of 45 in between was wrong: the test needs 15 s for the interpreter comparison, so the runs had only timed out. Left: the two work limits, a 32-bit tail jump, and checks that others repeat.
 - Worst case built by hand (5.3 MB of branches, 300 calls, the 4-million-instruction limit reached): 1.7 s in Debug.
+
+## .NET method bodies (SPEC D46, 2026-12-23)
+
+- Compared with Microsoft's readers (`tools/il_oracle.ps1`, `tools/check_il.py`): 1,525 .NET Framework files and 795 files of Visual Studio, the .NET SDK and others; 3.2 million bodies, 2,103 calls to public-key members: address, member, algorithm, calling method and size all agree, 0 files differ. 34 calls pass a constant size. In 2 the reference text shows a number (0xA400) that the scanner does not claim: the call is reached from two sides.
+- Known answers (`corpus/dotnet/t.cs`, built by the .NET 9 compiler with and without optimisation and by the .NET Framework compiler): 27 of 27 in all three.
+- Two errors found by these: `new CspParameters()` as second argument lost the size; and `b ? 1024 : 2048` was reported as 1024 when a `nop` stood at the join (only the Framework compiler writes one).
+- Of the 1,525 Framework files 1,519 are COMPLETE now (all were PARTIAL before D46), 6 are PARTIAL for packing indicators.
+- Planted bugs: 48 of 69 caught at first, 60 after more tests. Left: reads past the end that only a sanitizer sees, and checks that others repeat.
+- 30 minutes of fuzzing on 69e1f7a: fuzz_pe 68,412 inputs, fuzz_worker_proto 62,123,864, 0 crashes.

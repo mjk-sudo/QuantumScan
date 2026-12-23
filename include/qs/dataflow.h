@@ -83,6 +83,8 @@ void qs_df_args(const qs_df *d, int tail, qs_df_call *c);
 
 /* Arguments that qs_df_meaning reads: bits; *primary: those that name the algorithm, in the order to try. */
 uint32_t qs_df_wanted(uint32_t api, uint8_t primary[2]);
+/* A CNG algorithm name (bcrypt.h): 0 when it names no public-key algorithm. */
+int qs_df_named(const char *s, uint16_t *alg, uint16_t *bits);
 /* The arguments of an alternative value: a size may belong to another path. */
 void qs_df_drop_size(qs_df_call *c);
 

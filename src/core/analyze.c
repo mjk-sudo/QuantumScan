@@ -5,6 +5,7 @@
 #include "qs/code.h"
 #include "qs/heatmap.h"
 #include "qs/pe_clr.h"
+#include "qs/pe_il.h"
 #include "qs/pe_packing.h"
 #include "qs/upx.h"
 #include "qs/pe_pdata.h"
@@ -24,6 +25,7 @@ void qs_analysis_free(qs_analysis *a) {
     free(a->heatmap_json);
     free(a->bignum_json);
     free(a->calls_json);
+    free(a->il_json);
     memset(a, 0, sizeof *a);
 }
 
@@ -110,7 +112,7 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
     qs_model *m = &a->m;
     for (uint32_t k = 0; k < n; k++) {
         qs_evidence target = m->ev[ev[k]]; /* copy: adding evidence may move m->ev */
-        if (target.kind == QS_EV_CLR_TYPEREF) { /* the row exists because this module's metadata names the type */
+        if (target.kind == QS_EV_CLR_TYPEREF || target.kind == QS_EV_CLR_CALL) { /* this module's metadata names the type, or a method body calls it */
             if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
             continue;
         }
@@ -300,6 +302,51 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
     return rc;
 }
 
+/* SPEC D46: evidence for the calls of .NET method bodies, one item per different text (the first place), then the
+ * report section. A call without evidence (budget) is marked, so that the section lists none that the findings lack. */
+#define MAX_IL_EVIDENCE 256u
+static qs_rc managed_calls(qs_analysis *a, qs_buf f, const qs_pe_clr *clr, qs_il_result *il, group *api) {
+    qs_rc rc = QS_RC_OK;
+    char (*seen)[180] = NULL;
+    uint32_t n_seen = 0;
+    if (il->n_calls && !(seen = malloc(MAX_IL_EVIDENCE * sizeof *seen))) return QS_RC_NO_MEMORY;
+    for (uint32_t i = 0; rc == QS_RC_OK && i < il->n_calls; i++) {
+        qs_il_call *k = &il->calls[i];
+        char name[QS_IL_NAME], text[180];
+        uint32_t s = 0, idx;
+        k->skip = 1;
+        if (!qs_il_member_name(f, clr, k->member, name)) continue;
+        qs_il_text(name, k->algorithm, k->bits, text, sizeof text);
+        while (s < n_seen && strcmp(seen[s], text) != 0) s++;
+        if (s < n_seen) { k->skip = 0; continue; }
+        qs_evidence ev;
+        memset(&ev, 0, sizeof ev);
+        if (n_seen == MAX_IL_EVIDENCE || a->n_matches >= QS_ANALYZE_MAX_MATCHES || qs_pe_rva_to_loc(&a->pe, k->rva, &ev.loc) != QS_RC_OK) continue;
+        ev.kind = QS_EV_CLR_CALL;
+        ev.strength = QS_STR_STRONG;
+        ev.rule_id = QS_RULE_CLR_CALL;
+        ev.rule_version = 1;
+        ev.length = k->ilen;
+        rc = qs_model_add_evidence(&a->m, &ev, text, &idx);
+        if (rc == QS_RC_TOO_LARGE) { rc = QS_RC_OK; continue; }
+        if (rc != QS_RC_OK) break;
+        a->n_matches++;
+        k->skip = 0;
+        memcpy(seen[n_seen++], text, sizeof text);
+        if (group_add(&api[k->algorithm], idx, ev.strength) != 0) rc = QS_RC_NO_MEMORY;
+    }
+    free(seen);
+    if (rc != QS_RC_OK) return rc;
+    qs_json j;
+    qs_json_init(&j, 0, 0);
+    rc = qs_il_write(&j, f, clr, il);
+    if (rc == QS_RC_OK) rc = qs_json_finish(&j);
+    if (rc == QS_RC_OK && !(a->il_json = (char *)malloc(j.len + 1))) rc = QS_RC_NO_MEMORY;
+    if (rc == QS_RC_OK) memcpy(a->il_json, j.buf, j.len + 1), a->il_len = j.len;
+    qs_json_free(&j);
+    return rc;
+}
+
 static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
                                const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code,
                                const qs_pe_clr *clr, const qs_pe_tables *t) {
@@ -460,6 +507,9 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     }
 
     /* SPEC D33: .NET types of other assemblies that the metadata names */
+    int dotnet = clr->info.status == QS_TBL_ANALYZED;
+    uint8_t *type_alg = NULL;
+    if (rc == QS_RC_OK && dotnet && !(type_alg = (uint8_t *)calloc((size_t)clr->rows + 1, 1))) rc = QS_RC_NO_MEMORY;
     for (uint32_t i = 0; rc == QS_RC_OK && !budget_hit && i < clr->rows; i++) {
         qs_clr_typeref r;
         qs_pe_clr_row(f, clr, i, &r);
@@ -470,6 +520,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
                 e->pattern[r.ns_len] != '.' || memcmp(e->pattern, f.ptr + r.ns, r.ns_len) != 0 ||
                 memcmp(e->pattern + r.ns_len + 1, f.ptr + r.name, r.name_len) != 0)
                 continue;
+            if (type_alg) type_alg[i] = (uint8_t)e->algorithm;
             if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }
             qs_evidence ev;
             memset(&ev, 0, sizeof ev);
@@ -489,6 +540,20 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             break; /* ids are unique per pattern */
         }
     }
+    if (rc == QS_RC_OK && dotnet) {
+        qs_il_result il;
+        rc = qs_il_scan(f, &a->pe, clr, type_alg, &il);
+        if (rc == QS_RC_OK) rc = managed_calls(a, f, clr, &il, api);
+        if (rc == QS_RC_OK) {
+            char text[160];
+            if (il.layout_ok) snprintf(text, sizeof text, "%u method bodies (%llu bytes of IL), %u not fully decoded, %u methods are machine code", il.bodies, (unsigned long long)il.il_bytes, il.undecodable, il.native);
+            else snprintf(text, sizeof text, "the metadata tables of the method bodies do not fit the file");
+            rc = qs_model_add_coverage(m, QS_STAGE_CLR_CODE, il.undecodable || il.budget_hit || !il.layout_ok ? QS_COV_PARTIAL : QS_COV_ANALYZED,
+                                       il.budget_hit ? QS_CR_BUDGET_EXHAUSTED : il.undecodable || !il.layout_ok ? QS_CR_MALFORMED : QS_CR_NONE, 0, 0, text);
+        }
+        qs_il_free(&il);
+    }
+    free(type_alg);
     if (code && code->imm_budget_hit) budget_hit = 1;
     if (rc == QS_RC_OK) { /* SPEC D44; a code signature's algorithms are the signer's, not the program's */
         uint64_t lo = UINT64_MAX, hi = 0;
@@ -774,10 +839,9 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     if (rc == QS_RC_OK) rc = qs_pe_clr_parse(f, &a->pe, &clr);
     if (rc == QS_RC_OK) {
         char text[200];
-        snprintf(text, sizeof text, "%u type references read; method bodies (IL) and strings in the #US heap are not analysed", clr.rows);
-        /* ANALYZED would claim too much for a .NET file: its code is IL, which nothing here decodes */
+        snprintf(text, sizeof text, "%u type references read", clr.rows);
         if (clr.info.status == QS_TBL_ANALYZED)
-            rc = qs_model_add_coverage(m, QS_STAGE_CLR_METADATA, QS_COV_PARTIAL, QS_CR_NOT_IMPLEMENTED, 0, 0, text);
+            rc = qs_model_add_coverage(m, QS_STAGE_CLR_METADATA, QS_COV_ANALYZED, QS_CR_NONE, 0, 0, text);
         else
             rc = cov_table(m, QS_STAGE_CLR_METADATA, &clr.info);
     }
@@ -933,6 +997,8 @@ void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *
     info->pq = a->have_pq ? &a->pq : NULL;
     info->calls_json = a->calls_json;
     info->calls_len = a->calls_len;
+    info->il_json = a->il_json;
+    info->il_len = a->il_len;
     info->bignum_json = a->bignum_json;
     info->bignum_len = a->bignum_len;
     info->heatmap_json = a->heatmap_json;

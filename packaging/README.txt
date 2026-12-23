@@ -14,8 +14,7 @@ Command line
 As a build check (exit 4 = a finding that is neither allowed nor in the baseline)
   quantumscan.exe --recurse out\bin --write-baseline baseline.json
   quantumscan.exe --recurse out\bin --policy policy.json --baseline baseline.json --sarif out.sarif
-  Start from policy-example.json. "on_partial": "pass" accepts files that were only partly analysed
-  (every .NET file is); "outcome": "ANY" also counts UNRESOLVED findings.
+  Start from policy-example.json. "on_partial": "pass" accepts files that were only partly analysed; "outcome": "ANY" also counts UNRESOLVED findings.
 
   C:\out then holds report.html (open it), json\ (one report per file), cbom\ (CycloneDX 1.6)
   and dependency-map.json.
@@ -30,7 +29,7 @@ Exit codes
 
 Limits
   Static evidence only. Packed or encrypted code and encrypted strings can hide cryptography.
-  .NET files: the types they name are read, their code (IL) is not, so they count as partial (2). Key sizes are reported
+  .NET files: calls to public-key types are read; values from variables and crypto written in .NET itself are not followed. Key sizes are reported
   only for RSA keys and certificates stored in the file; such a finding does not show that the key is used.
 
 Check the download: compare the files with SHA256SUMS.txt

@@ -26,7 +26,7 @@ member is an error.
 |---|---|
 | `fail_on` | algorithm names as in the report (`RSA`, `FFDH`, `ECDH`, `ECDSA`, `EC_UNSPECIFIED`, `X25519`, `ED25519`, `DSA`, `CURVE25519_UNSPECIFIED`), or `["*"]` |
 | `outcome` | `SUPPORTED`: only findings the evidence supports. `ANY`: UNRESOLVED ones too (crypto libraries compiled into a program are usually UNRESOLVED) |
-| `on_partial` | `fail` or `pass` for files that were only partly analysed. .NET files are always partial |
+| `on_partial` | `fail` or `pass` for files that were only partly analysed. |
 | `on_failed` | `fail` or `pass` for files that failed or are unsupported (ARM64, not a program) |
 | `allow` | exceptions: `file` (path below the scanned folder with `/`, or `*`), `algorithm` (or `*`), `reason` |
 

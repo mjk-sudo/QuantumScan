@@ -27,6 +27,7 @@ typedef struct qs_report_view {
     uint32_t bn_regions, bn_reachable; /* SPEC D37 */
     uint32_t pq;                       /* SPEC D44: node of post_quantum, 0 = none */
     uint32_t calls;                    /* SPEC D42: node of crypto_calls, 0 = none */
+    uint32_t il;                       /* SPEC D46: node of managed_code, 0 = none */
     uint32_t heatmap;       /* node of the "heatmap" object (SPEC D27), 0 if absent */
     int exit_class;         /* recomputed, 0..3 */
     char result[16];        /* COMPLETE / PARTIAL / UNSUPPORTED / FAILED */

@@ -992,7 +992,7 @@ static void clr_types(void) {
                      a.m.hyp[i].asset_class == QS_AC_API_DEPENDENCY && a.m.hyp[i].reach == QS_REACH_REFERENCED);
         }
     QS_CHECK_EQ_U64(ecdh, 1);
-    QS_CHECK(strstr(js, "\"CLR_METADATA\",\"status\":\"PARTIAL\"") != NULL && strstr(js, "4 type references read") != NULL);
+    QS_CHECK(strstr(js, "\"CLR_METADATA\",\"status\":\"ANALYZED\"") != NULL && strstr(js, "\"CLR_CODE\",\"status\":\"ANALYZED\"") != NULL && strstr(js, "4 type references read") != NULL);
     free(js);
     qs_analysis_free(&a);
     free(p);

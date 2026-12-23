@@ -327,3 +327,13 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 | Security categories of ML-KEM | VERIFIED | FIPS 203 Sec. 8 |
 | Security categories of ML-DSA (44: 2, 65: 3, 87: 5) and SLH-DSA (128: 1, 192: 3, 256: 5) | VERIFIED | FIPS 204 Table 1, FIPS 205 Table 2 |
 | Names of hybrid groups | OBSERVED | libssl-3-x64.dll (OpenSSL 3.5.4), ncryptsslp.dll, ssh.exe |
+
+## 19. .NET method bodies (SPEC D46), source S36
+
+- **S36** Microsoft .NET 9.0.11 reference pack documentation, `System.Security.Cryptography.xml` (installed with the SDK): member names, which `Int32` parameters are key sizes in bits, and the names accepted by `AsymmetricAlgorithm.Create(String)`.
+
+| Fact | Status | Source |
+|---|---|---|
+| Table layouts TypeDef, Field, MethodDef, Param, InterfaceImpl, MemberRef; coded indexes; #US and #Blob lengths; tiny and fat method headers | VERIFIED | S22 II.22, II.24.2.4, II.24.2.6, II.25.4 |
+| Opcodes | VERIFIED: names and values of Table III.1 equal `System.Reflection.Emit.OpCodes`; operand sizes from the latter; `no.` (FE 19, one byte) only in the standard | S22 III.1.2.1, III.2.2 |
+| FieldPtr, MethodPtr, ParamPtr tables (03, 05, 07) | not in the standard: such a file's bodies are not read | S22 |

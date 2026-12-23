@@ -489,6 +489,12 @@ static const struct { uint32_t v; uint16_t alg; } k_capi[] = { /* wincrypt.h:302
     {0x2400, QS_ALG_RSA}, {0xA400, QS_ALG_RSA}, {0x2200, QS_ALG_DSA}, {0xAA01, QS_ALG_FFDH}, {0xAA02, QS_ALG_FFDH}, {0xAA05, QS_ALG_ECDH},
     {0xAE06, QS_ALG_ECDH}, {0x2203, QS_ALG_ECDSA}};
 
+int qs_df_named(const char *s, uint16_t *alg, uint16_t *bits) {
+    for (uint32_t i = 0; i < sizeof k_alg / sizeof k_alg[0]; i++)
+        if (strcmp(s, k_alg[i].s) == 0) return *alg = k_alg[i].alg, *bits = k_alg[i].bits, 1;
+    return 0;
+}
+
 const char *qs_df_api_name(uint32_t api) { return api < N_API ? k_api[api].name : NULL; }
 
 static int import_cmp(const void *a, const void *b) {

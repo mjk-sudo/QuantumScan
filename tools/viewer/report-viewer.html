@@ -594,6 +594,22 @@ function findings(c, evById, read) {
         el("td", null, (r.algorithm || "not determined") + (r.followed ? " (on one path)" : "")), el("td", null, r.key_bits ? r.key_bits + " bits" : ""), el("td", null, r.reachable ? "yes" : "not shown")))))));
     if (rows.length > MAXC) sec.append(el("p", { class: "note" }, `${rows.length - MAXC} more are in the JSON report.`));
   }
+  const mc = c.managed_code;
+  if (mc) { /* one row per different call */
+    const MAXM = 40, by = new Map();
+    for (const r of arr(mc.listed)) {
+      const k = r.calls + "|" + r.key_bits + "|" + r.algorithm, x = by.get(k);
+      if (x) x.n++; else by.set(k, { r, n: 1 });
+    }
+    const rows = [...by.values()];
+    sec.append(el("p", { class: "note" }, `.NET code: ${Number(mc.bodies).toLocaleString()} method bodies read, ${Number(mc.undecodable).toLocaleString()} not fully decoded; ` +
+      `${Number(mc.calls).toLocaleString()} call(s) to public-key types. That a method runs is not shown.`));
+    if (rows.length) sec.append(el("div", { style: "overflow-x:auto" }, el("table", null,
+      el("thead", null, el("tr", null, ...["Call", "Algorithm", "Key size", "Calls", "First method"].map(h => el("th", null, h)))),
+      el("tbody", null, ...rows.slice(0, MAXM).map(x => el("tr", null, el("td", null, x.r.calls), el("td", null, x.r.algorithm),
+        el("td", null, x.r.key_bits ? x.r.key_bits + " bits" : "not stated"), el("td", null, String(x.n)), el("td", { class: "mono" }, x.r.method || hex(x.r.rva))))))));
+    if (rows.length > MAXM || mc.calls > arr(mc.listed).length) sec.append(el("p", { class: "note" }, "The table does not show all calls."));
+  }
   if (!fs.length) {
     sec.append(el("p", { class: "none" }, read
       ? "No findings. Read this together with the analyses that were not performed, below."

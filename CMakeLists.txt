@@ -79,6 +79,7 @@ add_library(qs_core STATIC
   src/pe/pe_tables.c
   src/pe/pe_pdata.c
   src/pe/pe_clr.c
+  src/pe/pe_il.c
   src/pe/pe_security.c
   src/pe/pe_packing.c
   src/pe/upx.c
@@ -158,6 +159,7 @@ qs_add_unit_test(test_pe_pdata tests/unit/test_pe_pdata.c)
 add_dependencies(test_pe_pdata qs_testdata_pe)
 target_compile_definitions(test_pe_pdata PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
 qs_add_unit_test(test_pe_clr tests/unit/test_pe_clr.c)
+qs_add_unit_test(test_pe_il tests/unit/test_pe_il.c)
 add_dependencies(test_pe_clr qs_testdata_pe)
 target_compile_definitions(test_pe_clr PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE_TESTDATA_DIR}\"")
 qs_add_unit_test(test_strings tests/unit/test_strings.c)

@@ -75,6 +75,8 @@ typedef struct qs_report_info {
     const qs_pq_result *pq;      /* SPEC D44: canonical "post_quantum" when not NULL */
     const char *calls_json;      /* SPEC D42: canonical "crypto_calls" when not NULL */
     size_t calls_len;
+    const char *il_json;         /* SPEC D46: canonical "managed_code" when not NULL */
+    size_t il_len;
     const char *bignum_json;     /* SPEC D37: written as canonical "bignum_code" when not NULL */
     size_t bignum_len;
     qs_report_unpacked unpacked;

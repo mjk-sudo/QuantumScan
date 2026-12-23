@@ -19,6 +19,31 @@ static qs_rc done(qs_pe_clr *o, qs_tbl_status st, qs_tbl_reason why) {
     return QS_RC_OK;
 }
 
+/* SPEC D46: where the TypeDef, MethodDef and MemberRef rows are; base: file offset of #~, p: the end of the
+ * TypeRef rows in it. II.24.2.6: an index takes 2 bytes when every table it can point into has fewer rows
+ * than 2^(16 - tag bits). 0: an undefined table (03, 05, 07 exist only in "#-" streams) or rows past the end. */
+static uint32_t idx(uint32_t rows, uint32_t tag_bits) { return rows < (1u << (16 - tag_bits)) ? 2 : 4; }
+static uint32_t most(uint32_t a, uint32_t b) { return a > b ? a : b; }
+static int code_tables(qs_pe_clr *o, const uint32_t rows[64], uint32_t heaps, uint64_t base, uint64_t p, uint32_t t_len) {
+    uint32_t str = o->str_size, blob = heaps & 4 ? 4 : 2;
+    uint32_t tdor = idx(most(most(rows[0x02], rows[0x01]), rows[0x1B]), 2); /* TypeDefOrRef: TypeDef, TypeRef, TypeSpec */
+    uint32_t parent = idx(most(most(most(rows[0x02], rows[0x01]), most(rows[0x1A], rows[0x06])), rows[0x1B]), 3); /* + ModuleRef, MethodDef */
+    if (rows[0x03] || rows[0x05] || rows[0x07]) return 0;
+    const uint32_t size[11] = {0, 0, 4 + 2 * str + tdor + idx(rows[0x04], 0) + idx(rows[0x06], 0), 0, 2 + str + blob, 0,
+                               8 + str + blob + idx(rows[0x08], 0), 0, 4 + str, idx(rows[0x02], 0) + tdor, parent + str + blob};
+    uint64_t at[11];
+    for (uint32_t i = 2; i <= 0x0A; i++) {
+        at[i] = base + p;
+        p += (uint64_t)rows[i] * size[i];
+    }
+    if (p > t_len) return 0;
+    o->blob_size = (uint8_t)blob, o->method_idx = (uint8_t)idx(rows[0x06], 0), o->parent_size = (uint8_t)parent;
+    o->typedefs = rows[0x02], o->typedef_size = size[0x02], o->typedef_off = at[0x02];
+    o->methods = rows[0x06], o->method_size = size[0x06], o->method_off = at[0x06];
+    o->members = rows[0x0A], o->member_size = size[0x0A], o->member_off = at[0x0A];
+    return 1;
+}
+
 qs_rc qs_pe_clr_parse(qs_buf f, const qs_pe *pe, qs_pe_clr *o) {
     if (!o) return QS_RC_BAD_ARG;
     memset(o, 0, sizeof *o);
@@ -42,7 +67,7 @@ qs_rc qs_pe_clr_parse(qs_buf f, const qs_pe *pe, qs_pe_clr *o) {
     uint32_t n = rd16(m + at + 2);
     if (n > MAX_STREAMS) return done(o, QS_TBL_MALFORMED, QS_TR_CLR_BAD_ROOT);
     at += 4;
-    uint32_t t_off = 0, t_len = 0, s_off = 0, s_len = 0, have_t = 0, have_s = 0;
+    uint32_t t_off = 0, t_len = 0, s_off = 0, s_len = 0, have_t = 0, have_s = 0, heap2 = 1;
     for (uint32_t i = 0; i < n; i++) {
         if (at + 8 > md_len) return done(o, QS_TBL_MALFORMED, QS_TR_CLR_BAD_ROOT);
         uint32_t off = rd32(m + at), len = rd32(m + at + 4), k = 0;
@@ -52,7 +77,16 @@ qs_rc qs_pe_clr_parse(qs_buf f, const qs_pe *pe, qs_pe_clr *o) {
         at += 8 + ((uint64_t)k / 4 + 1) * 4; /* NUL-terminated, padded to 4 bytes */
         if (strcmp(name, "#-") == 0) return done(o, QS_TBL_UNSUPPORTED, QS_TR_CLR_UNKNOWN_LAYOUT);
         int is_t = strcmp(name, "#~") == 0, is_s = strcmp(name, "#Strings") == 0;
-        if (!is_t && !is_s) continue;
+        if (!is_t && !is_s) { /* SPEC D46: a bad or second #Blob or #US only stops the reading of method bodies */
+            int is_b = strcmp(name, "#Blob") == 0, is_u = strcmp(name, "#US") == 0;
+            if (!is_b && !is_u) continue;
+            uint32_t *l = is_b ? &o->blob_len : &o->us_len;
+            if (off > md_len || len > md_len - off || *l) { heap2 = 0; continue; }
+            *l = len;
+            if (is_b) o->blob_off = md + off;
+            else o->us_off = md + off;
+            continue;
+        }
         if (off > md_len || len > md_len - off || (is_t ? have_t : have_s)) /* each kind at most once */
             return done(o, QS_TBL_MALFORMED, QS_TR_CLR_BAD_ROOT);
         if (is_t) t_off = off, t_len = len, have_t = 1;
@@ -86,6 +120,7 @@ qs_rc qs_pe_clr_parse(qs_buf f, const qs_pe *pe, qs_pe_clr *o) {
     o->rows_off = md + t_off + first;
     o->str_off = md + s_off;
     o->str_len = s_len;
+    o->code_ok = (uint8_t)(heap2 && code_tables(o, rows, heaps, md + t_off, first + (uint64_t)rows[1] * o->row_size, t_len));
     if (o->rows > QS_CLR_MAX_TYPEREFS) {
         o->rows = QS_CLR_MAX_TYPEREFS;
         o->info.status = QS_TBL_PARTIAL;

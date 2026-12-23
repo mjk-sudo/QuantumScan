@@ -58,6 +58,7 @@
 #include "qs/sigdb.h"
 #include "qs/version.h"
 #include "trusted_key.h"
+#include "qs/pe_il.h"
 
 #define EXIT_POLICY 4
 #define EXIT_USAGE 64
@@ -624,6 +625,38 @@ static void print_pq(const qs_report_view *v) {
     }
 }
 
+/* SPEC D46: one line per different call, with one method that makes it */
+static void print_managed(const qs_report_view *v) {
+    const qs_jv *d = &v->doc;
+    struct { char what[QS_IL_NAME], where[QS_IL_NAME]; uint64_t bits, n; } *row = calloc(12, sizeof *row);
+    uint32_t n = 0, more = 0;
+    uint64_t all = d->v[qs_jv_get(d, v->il, "calls")].u;
+    if (!row) return;
+    fprintf(g_human, "  .NET code: %llu method bodies read, %llu call(s) to public-key types\n", (unsigned long long)d->v[qs_jv_get(d, v->il, "bodies")].u,
+            (unsigned long long)all);
+    for (uint32_t s = d->v[qs_jv_get(d, v->il, "listed")].first; s; s = d->v[s].next) {
+        uint32_t k = qs_jv_get(d, s, "key_bits"), w = qs_jv_get(d, s, "method"), i = 0;
+        char what[QS_IL_NAME];
+        uint64_t bits = k ? d->v[k].u : 0;
+        qs_jv_str_copy(d, qs_jv_get(d, s, "calls"), what, sizeof what);
+        while (i < n && (row[i].bits != bits || strcmp(row[i].what, what) != 0)) i++;
+        if (i == n) {
+            if (n == 12) { more++; continue; }
+            memcpy(row[n].what, what, sizeof what);
+            if (w) qs_jv_str_copy(d, w, row[n].where, sizeof row[n].where);
+            row[n++].bits = bits;
+        }
+        row[i].n++;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        char size[32] = "";
+        if (row[i].bits) snprintf(size, sizeof size, ", %llu bits", (unsigned long long)row[i].bits);
+        fprintf(g_human, "    %.80s%s: %llu call(s)%s%.120s\n", row[i].what, size, (unsigned long long)row[i].n, row[i].where[0] ? ", first in " : "", row[i].where);
+    }
+    if (more || all > QS_IL_MAX_LISTED) fprintf(g_human, "    ... more in the JSON report\n");
+    free(row);
+}
+
 static void print_calls(const qs_report_view *v) {
     const qs_jv *d = &v->doc;
     struct { char alg[32]; uint64_t bits, n, rva, path; } row[16];
@@ -822,6 +855,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
         print_human(&v, rr[0] ? rr : NULL);
         if (v.pq) print_pq(&v);
         if (v.calls) print_calls(&v);
+        if (v.il) print_managed(&v);
         if (v.bn_regions)
             fprintf(g_human, "  note: big-number multiplication code in %u place(s) (%u reachable). RSA, DH and elliptic-curve code has this\n"
                     "        shape; so do Poly1305, Argon2, big-integer libraries and some other code. Not a finding: no algorithm is shown by it.\n",
@@ -1443,7 +1477,7 @@ int wmain(int argc, wchar_t **argv) {
         "analysis failed or input unsupported for at least one input"};
     fprintf(g_human, "%s %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
                      "data flow beyond the constants passed to Windows crypto functions, "
-                     "keys on other curves and encrypted keys, .NET IL (only type references are read), runtime observation, non-ASCII strings, signature validity\n"
+                     "keys on other curves and encrypted keys, .NET data flow and crypto code written in .NET itself, runtime observation, non-ASCII strings, signature validity\n"
                      "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n"
                      "runtime: not tested by design: QuantumScan never runs a scanned file (it may be hostile); "
                      "every finding is static evidence\n",

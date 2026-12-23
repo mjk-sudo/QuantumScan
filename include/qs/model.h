@@ -35,6 +35,7 @@ typedef enum qs_ev_kind {
     QS_EV_CODE_IMMEDIATE, /* SPEC D23: a decoded instruction whose immediate operand is a DB value */
     QS_EV_CLR_TYPEREF,    /* SPEC D33: a .NET TypeRef row naming a DB type (metadata, not code) */
     QS_EV_CALL_ARGUMENT,  /* SPEC D42: a decoded call that passes an algorithm to a Windows crypto function */
+    QS_EV_CLR_CALL,       /* SPEC D46: a call in a .NET method body to a public-key type of another assembly */
     QS_EV_KIND_COUNT_
 } qs_ev_kind;
 
@@ -127,6 +128,7 @@ typedef enum qs_stage {
     QS_STAGE_SECTION,
     QS_STAGE_INSTRUCTIONS, /* code analysis: M3; always NOT_IMPLEMENTED in M1 */
     QS_STAGE_CLR_METADATA, /* SPEC D33: the .NET TypeRef table */
+    QS_STAGE_CLR_CODE,     /* SPEC D46: .NET method bodies */
     QS_STAGE_COUNT_
 } qs_stage;
 
