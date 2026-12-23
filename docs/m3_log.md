@@ -590,3 +590,4 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Real files read again by OpenSSL (`tools/check_keys.py`): Git 453 files, 350 System32 DLLs and node.exe: 0 wrong, 0 not reported. None of them holds a key on one of the new curves or an encrypted key, so those are shown only on made files.
 - One difference was looked into: msys-gnutls-30.dll holds an EC P-384 private key as PEM on one line. OpenSSL refuses PEM without line breaks and reads the same key once they are added; the checker now adds them.
 - Planted bugs: 46 of 62 caught at first, 61 of 64 after more tests. Two rules came out of these tests: an inner OID may not be empty, and the AuthenticatedSafe must fill its OCTET STRING. Left: two checks that nothing follows an inner element, and a damaged DEK-Info header.
+- 30 minutes of fuzzing on a52715a: fuzz_pe 71,390 inputs, fuzz_worker_proto 18,899,070, 0 crashes.
