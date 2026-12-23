@@ -27,7 +27,7 @@ qs_pe_tbl_limits qs_pe_tbl_limits_default(void) {
     l.max_modules = 4096;
     l.max_thunks_per_module = 65536;
     l.max_imports = 1u << 20;
-    l.max_exports = 1u << 20;
+    l.max_exports = 1u << 16; /* ordinals and the ordinal table are 16-bit: no import or name reaches a later entry */
     l.max_bound = 4096;
     l.max_name_len = 4096;
     l.max_pool_bytes = 64u << 20;
