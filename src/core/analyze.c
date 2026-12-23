@@ -192,6 +192,15 @@ static int only_two_letter_names(const qs_model *m, const qs_sigdb *db, const gr
     return 1;
 }
 
+/* SPEC D55: names in ASCII (SSH, TLS) say less than code or function names of the same algorithm in the file */
+static int only_ascii_names(const qs_model *m, const qs_sigdb *db, const group *g) {
+    for (uint32_t i = 0; i < g->n; i++) {
+        const qs_db_entry *d = entry_by_id(db, (uint32_t)m->ev[g->ev[i]].rule_id);
+        if (!d || d->kind != QS_PK_ANSI) return 0;
+    }
+    return 1;
+}
+
 static int imports_cng(const qs_pe_tables *t) {
     for (uint32_t i = 0; i < t->num_modules; i++) {
         const char *n = qs_pe_str(t, t->modules[i].name);
@@ -711,6 +720,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             group *g = fam ? &impl_g[alg] : &api[alg];
             if (g->n == 0) continue;
             if (!fam && !cng && only_two_letter_names(m, db, g)) continue; /* the evidence stays, without a finding */
+            if (!fam && impl_g[alg].n && only_ascii_names(m, db, g)) continue;
             qs_hypothesis h;
             memset(&h, 0, sizeof h);
             h.algorithm = (uint16_t)alg;

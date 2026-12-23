@@ -71,7 +71,7 @@ static void decoded_name(void) {
 static void whole_and_written(void) {
     static const struct { const char *s; uint8_t n; int hit; } T[] = {
         {"ECDH_P256", 10, 1}, {"ECDH_P256X", 11, 0}, {"XECDH_P256", 11, 0}, {"\1ECDH_P256", 11, 1}, {"ECDH_P25", 9, 0}, {"RSA", 4, 0},
-        {"D\0H\0X\0Y\0", 10, 1}, {"D\0H\0X\0Y\0\0\1", 11, 0}, {"M\0D\0H\0X\0Y\0", 12, 0}, {"D\0H\0X\0Y\0Z\0", 12, 0}};
+        {"D\0H\0X\0Y\0\0", 10, 1}, {"D\0H\0X\0Y\0\0\1", 11, 0}, {"M\0D\0H\0X\0Y\0\0", 12, 0}, {"D\0H\0X\0Y\0Z\0\0", 12, 0}};
     for (uint32_t i = 0; i < sizeof T / sizeof T[0]; i++) {
         setup(0);
         at(0x1100), data(0x1800, T[i].s, T[i].n, 0x5A), loop(0, 0x1800, 0x1900, T[i].n, 0x5A), b("\xC3", 1);

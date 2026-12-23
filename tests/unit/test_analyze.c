@@ -183,10 +183,12 @@ static void synthetic(void) {
     const qs_hypothesis *ecdh = find_hyp(&a.m, QS_ALG_ECDH, QS_AC_API_DEPENDENCY);
     const qs_hypothesis *rsa_api = find_hyp(&a.m, QS_ALG_RSA, QS_AC_API_DEPENDENCY);
     const qs_hypothesis *rsa_impl = find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION);
-    QS_REQUIRE(ecdh && rsa_api && rsa_impl);
-    QS_CHECK_EQ_U64(a.m.n_hyp, 3);
+    QS_REQUIRE(ecdh && !rsa_api && rsa_impl); /* SPEC D55: the ASCII name is evidence, the OID already makes the finding */
+    uint32_t names = 0;
+    for (uint32_t i = 0; i < a.m.n_ev; i++) names += a.m.ev[i].kind == QS_EV_STRING_ANSI;
+    QS_CHECK_EQ_U64(names, 1);
+    QS_CHECK_EQ_U64(a.m.n_hyp, 2);
     QS_CHECK_EQ_U64(ecdh->outcome, QS_OUT_SUPPORTED);   /* MODERATE */
-    QS_CHECK_EQ_U64(rsa_api->outcome, QS_OUT_UNRESOLVED); /* WEAK only */
     QS_CHECK_EQ_U64(rsa_impl->outcome, QS_OUT_UNRESOLVED); /* OIDs: always UNRESOLVED in M1 */
     for (uint32_t i = 0; i < a.m.n_hyp; i++) {
         QS_CHECK_EQ_U64(a.m.hyp[i].reach, QS_REACH_NO_REFERENCE_FOUND);

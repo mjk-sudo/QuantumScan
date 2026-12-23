@@ -130,7 +130,11 @@ def main():
             with open(os.path.join(part, f), encoding="utf-8") as h:
                 c = json.load(h).get("canonical")
             if c and c.get("input"):
-                seen[c["input"]["sha256"]]["found"] = {h["algorithm"]: h["outcome"] for h in c["findings"]}
+                best = {}  # an algorithm can have several findings (names, code, keys): the strongest counts
+                for h in c["findings"]:
+                    if best.get(h["algorithm"]) != "SUPPORTED":
+                        best[h["algorithm"]] = h["outcome"]
+                seen[c["input"]["sha256"]]["found"] = best
     hit, total, wrong, clean = collections.Counter(), collections.Counter(), [], 0
     for r in known:
         if "found" not in r:
