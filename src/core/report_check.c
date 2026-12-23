@@ -1,6 +1,7 @@
 /* See report_check.h. */
 #include "qs/report_check.h"
 #include "qs/report.h"
+#include "qs/bignum.h"
 #include "qs/callgraph.h"
 #include "qs/heatmap.h"
 #include "qs/pqc.h"
@@ -29,6 +30,28 @@ static int is_bool(const qs_jv *d, uint32_t n) { return n && (d->v[n].type == QS
    listed function (caller, and callee for internal edges) or a listed import. NULL if valid. */
 static const char *check_functions_edges(const qs_jv *d, uint32_t fn, uint32_t im, uint32_t ed, uint32_t xp,
                                          qs_report_view *v, uint32_t *rvas);
+
+/* SPEC D37: counts agree with the list; regions sorted and not overlapping */
+static const char *check_bignum(const qs_jv *d, uint32_t b, qs_report_view *v) {
+    uint32_t n = qs_jv_get(d, b, "regions"), r = qs_jv_get(d, b, "reachable"), l = qs_jv_get(d, b, "listed");
+    if (d->v[b].type != QS_JV_OBJ || d->v[b].count != 4 || !is_bool(d, qs_jv_get(d, b, "truncated"))) return "bignum_code members";
+    if (!is_u(d, n, QS_BN_MAX_REGIONS) || !is_u(d, r, d->v[n].u)) return "bignum_code counts";
+    if (!l || d->v[l].type != QS_JV_ARR || d->v[l].count != (d->v[n].u < QS_BN_MAX_LISTED ? d->v[n].u : QS_BN_MAX_LISTED))
+        return "bignum_code list length";
+    uint64_t end = 0, reach = 0;
+    for (uint32_t s = d->v[l].first; s; s = d->v[s].next) {
+        uint32_t a = qs_jv_get(d, s, "rva"), len = qs_jv_get(d, s, "length"), k = qs_jv_get(d, s, "kind"), q = qs_jv_get(d, s, "reachable");
+        int known = 0;
+        for (uint32_t i = 1; i < QS_BN_K_COUNT_; i++) known |= k && qs_jv_str_is(d, k, qs_bn_kind_name(i));
+        if (d->v[s].type != QS_JV_OBJ || d->v[s].count != 4 || !known || !is_bool(d, q)) return "bignum_code item";
+        if (!is_u(d, a, 0xFFFFFFFFu) || !is_u(d, len, 0xFFFFFFFFu) || d->v[len].u == 0 || d->v[a].u < end) return "bignum_code range";
+        end = d->v[a].u + d->v[len].u;
+        reach += d->v[q].type == QS_JV_TRUE;
+    }
+    if (reach > d->v[r].u || (d->v[l].count == d->v[n].u && reach != d->v[r].u)) return "bignum_code reachable count";
+    v->bn_regions = (uint32_t)d->v[n].u, v->bn_reachable = (uint32_t)d->v[r].u;
+    return NULL;
+}
 
 /* SPEC D27: geometry from the input size; per bin, classes add up to the bin length, other counts
    fit in it; evidence counts are recomputed from the canonical evidence and findings */
@@ -290,6 +313,11 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
     uint32_t ec = qs_jv_get(d, sum, "exit_class");
     if (ec == 0 || d->v[ec].type != QS_JV_INT || d->v[ec].neg || d->v[ec].u != (uint64_t)v->exit_class)
         FAIL("exit_class disagrees with the report content");
+    uint32_t bnn = qs_jv_get(d, c, "bignum_code");
+    if (bnn) {
+        const char *w = check_bignum(d, bnn, v);
+        if (w) FAIL(w);
+    }
     if (hmn) { /* SPEC D27 */
         const char *w = check_heatmap(d, hmn, c);
         if (w) FAIL(w);

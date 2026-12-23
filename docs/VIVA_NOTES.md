@@ -231,6 +231,9 @@ thing that can differ between them is the walking logic, which is what the tests
   named by its RFC 8032 "dom2" prefix string. Checked against the linker: all 44 corpus hits are
   inside the X25519 ladder function, and across 4,252 System32 files only the two DLLs that really
   implement Curve25519 match.
+- *What if names and constants are encrypted?* The scanner also looks for the shape of big-number
+  multiplication in the decoded code. It reports this as a note, not a finding, because Poly1305,
+  Argon2 and big-integer libraries have the same shape. Packed code is still not seen.
 - *What is not done?* Resolving other indirect calls (virtual calls, function pointers), packed
   samples, a production signing key for Release builds.
 

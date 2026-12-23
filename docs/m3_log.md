@@ -459,3 +459,14 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Planted bugs: 59 in the new code. First run 42 of 57 caught (one did not apply); strictness tests added; now 58 of 59. The one left (`cm != (bits + 7) / 8`) cannot change a result: the modulus size is compared with BitLength again two lines later.
 - Accuracy survey repeated on 7,002 files (part of the earlier hold-out): 15 of 15 known pairs SUPPORTED, 174 clean files, 0 false alarms.
 - Full CI: Debug 34/34, Release 32/32, ASan 34/34, six fuzzers 30 s each, 0 crashes. Only the HTML viewer's text and docs changed after it. No 30-minute fuzz run on this code.
+
+## Phase 3, step 1: big-number code (SPEC D37, 2026-12-23)
+
+- Purpose: a file whose names and constants are encrypted still has to multiply big numbers. `qs-pedump --bignum FILE` lists the places; reports carry `bignum_code`.
+- Against the linker MAP files of the 48 corpus programs every region lies in big-number arithmetic: mbedtls_mpi_core_mla, wolfSSL _sp_mont_red (x86), libsodium fe25519_mul/sq/sq2 and sc25519_muladd, and also Poly1305 (4 functions) and Argon2 fill_block (x86). The last two are not public-key crypto: the reason this is an observation and not a finding.
+- The same check caught a mistake: IMUL with a constant is array indexing in /Od code, so SHA-512, AES and ChaCha20 were reported. Constant multiplies no longer count.
+- Programs found, x64: libsodium 6 of 6, mbedTLS 4 of 6 (not /Od), wolfSSL 0 of 6. x86: mbedTLS 6 of 6, libsodium 4 of 6 (not /Od), wolfSSL 4 of 6 (not /Od). Controls without crypto: 0 of 12.
+- Real files, measured before constant multiplies were dropped (which can only remove hits): 70 random System32 files 0 hits, 90 random SysWOW64 files 2 (HardwareId.dll, webauthn.dll), 250 random files under Program Files and Git 8 (7 with crypto or big-number library text, and d3dcompiler_47.dll, a false alarm that the later change removes). The first density-only version on 629 files (Git, VirtualBox, Node.js, GitHub CLI, osquery): 25 hits, 21 with library text; the others are libgcc (2), apr and libSkiaSharp. Files with no crypto keyword: 0 hits of 237 in these four runs.
+- Instruction classes compared with dumpbin on 457,775 distinct encodings from 6 DLLs: no real difference. 155 text mismatches are instructions dumpbin prints behind a `rep`, `lock`, `xacquire` or `vex` prefix word.
+- Planted bugs: first run 33 of 36; three tests added, now 36 of 36.
+- Tests: Debug 35/35, Release 33/33, ASan 35/35. fuzz_pe and fuzz_worker_proto, the two harnesses that reach this code, 30 s each: 0 crashes. The other four were not repeated.

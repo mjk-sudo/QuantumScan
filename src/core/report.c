@@ -246,6 +246,10 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     }
     qs_json_arr_end(j);
 
+    if (in->bignum_json) {
+        qs_json_key(j, "bignum_code");
+        qs_json_raw(j, in->bignum_json, in->bignum_len);
+    }
     qs_json_key(j, "summary");
     qs_json_obj_begin(j);
     qs_json_ku64(j, "supported", n_out[QS_OUT_SUPPORTED]);

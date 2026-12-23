@@ -733,6 +733,10 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, uint32_t i
         uint32_t rn = qs_jv_get(&v.doc, v.canonical, "result_reason");
         if (rn && v.doc.v[rn].type == QS_JV_STR) qs_jv_str_copy(&v.doc, rn, rr, sizeof rr);
         print_human(&v, rr[0] ? rr : NULL);
+        if (v.bn_regions)
+            fprintf(g_human, "  note: big-number multiplication code in %u place(s) (%u reachable). RSA, DH and elliptic-curve code has this\n"
+                    "        shape; so do Poly1305, Argon2, big-integer libraries and some other code. Not a finding: no algorithm is shown by it.\n",
+                    v.bn_regions, v.bn_reachable);
         if (v.call_graph)
             fprintf(g_human, "  call graph: %u functions (%u reachable from entry/exports), %u edges\n", v.cg_functions,
                     v.cg_reachable, v.cg_edges);

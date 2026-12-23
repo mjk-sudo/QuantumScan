@@ -172,7 +172,8 @@ static int dump_der(const qs_input *in, uint64_t off) {
 }
 
 /* --code: M3 code analysis summary, then one line per switch table and per reference. */
-static int dump_code(const qs_input *in, const qs_pe *pe) {
+/* bignum = 1/2 (--bignum, --bignum-all): big-number code regions / every loop with a multiply instead. */
+static int dump_code(const qs_input *in, const qs_pe *pe, int bignum) {
     if (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) {
         printf("code=not-analyzed (outcome %s)\n", qs_pe_outcome_name(pe->outcome));
         return 0;
@@ -185,8 +186,17 @@ static int dump_code(const qs_input *in, const qs_pe *pe) {
         return 2;
     }
     qs_code_result r;
-    qs_rc rc = qs_code_analyze(qs_input_buf(in), pe, &t, &pd, 1, NULL, &r);
-    if (rc == QS_RC_OK) {
+    qs_code_limits lim = qs_code_limits_default();
+    lim.find_bignum = bignum;
+    qs_rc rc = qs_code_analyze(qs_input_buf(in), pe, &t, &pd, 1, &lim, &r);
+    if (rc == QS_RC_OK && bignum) {
+        for (uint32_t i = 0; i < r.bn.n; i++) {
+            const qs_bn_region *b = &r.bn.v[i];
+            printf("%s rva=%X len=%u mul=%u carry=%u imul=%u shr32=%u ifma=%u%s\n", qs_bn_kind_name(b->kind), b->rva, b->len,
+                   b->n[0], b->n[1], b->n[2], b->n[3], b->n[4], b->reachable ? " reachable" : "");
+        }
+        qs_code_free(&r);
+    } else if (rc == QS_RC_OK) {
         printf("insns=%llu reachable=%llu decoded_bytes=%llu code_bytes=%llu roots_entry=%u roots_pdata=%u "
                "jump_tables=%u jump_targets=%u stop_invalid=%u indirect=%u relocs_dir64=%u reloc_status=%d "
                "budget_hit=%d refs=%u\n",
@@ -233,9 +243,11 @@ int wmain(int argc, wchar_t **argv) {
         else if (wcscmp(argv[1], L"--strings") == 0) mode = 4;
         else if (wcscmp(argv[1], L"--packing") == 0) mode = 5;
         else if (wcscmp(argv[1], L"--code") == 0) mode = 6;
+        else if (wcscmp(argv[1], L"--bignum") == 0) mode = 8;
+        else if (wcscmp(argv[1], L"--bignum-all") == 0) mode = 9;
     }
     if (argc != 2 && mode == 0) {
-        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing|--code|--clr] FILE\n"
+        fputs("usage: qs-pedump [--tables|--pdata|--security|--strings|--packing|--code|--bignum|--bignum-all|--clr] FILE\n"
               "       qs-pedump --der HEXOFFSET FILE\n", stderr);
         return 64;
     }
@@ -260,7 +272,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     if (mode >= 1) {
         int r = tables ? dump_tables(&in, &pe) : mode == 2 ? dump_pdata(&in, &pe) : mode == 7 ? dump_clr(&in, &pe) : mode == 3 ? dump_security(&in, &pe)
-              : mode == 6 ? dump_code(&in, &pe) : dump_packing(&in, &pe);
+              : mode == 6 || mode >= 8 ? dump_code(&in, &pe, mode >= 8 ? mode - 7 : 0) : dump_packing(&in, &pe);
         qs_input_free(&in);
         return r;
     }

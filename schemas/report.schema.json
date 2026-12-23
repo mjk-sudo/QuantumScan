@@ -198,6 +198,17 @@
         "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
         "relations": { "type": "array", "items": { "$ref": "#/$defs/relation" } },
         "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+        "bignum_code": {
+          "type": "object", "additionalProperties": false, "required": ["regions", "reachable", "truncated", "listed"],
+          "description": "Code shaped like big-number multiplication (SPEC D37). An observation, not a finding.",
+          "properties": {
+            "regions": { "$ref": "#/$defs/u64" }, "reachable": { "$ref": "#/$defs/u64" }, "truncated": { "type": "boolean" },
+            "listed": { "type": "array", "maxItems": 64, "items": {
+              "type": "object", "additionalProperties": false, "required": ["rva", "length", "kind", "reachable"],
+              "properties": { "rva": { "$ref": "#/$defs/u64" }, "length": { "$ref": "#/$defs/u64" },
+                "kind": { "enum": ["CARRY_LOOP", "HALF_WORD_LOOP", "UNROLLED", "IFMA52", "PRODUCT_SUMS"] }, "reachable": { "type": "boolean" } } } }
+          }
+        },
         "summary": {
           "type": "object", "additionalProperties": false,
           "required": ["supported", "unresolved", "conflicted", "coverage_not_analyzed", "model_truncated", "exit_class"],

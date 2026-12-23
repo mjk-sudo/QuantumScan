@@ -113,3 +113,7 @@ always count as partial. Key sizes are reported only for RSA keys and
 certificates stored in the file (DER, PEM, CryptoAPI and CNG blobs), not for elliptic-curve or DH keys, nor for keys
 made or loaded at run time. Imports by ordinal and functions looked up at run time are not named. A finding means the evidence is present in the file, not that the
 program uses that algorithm at run time.
+
+If names and constants are encrypted, a report can still note "big-number multiplication code": RSA, DH and
+elliptic-curve code has this shape, but so do Poly1305, Argon2 and big-integer libraries, so it is a note and
+never a finding. Packed code is not unpacked.

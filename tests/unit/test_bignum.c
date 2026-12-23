@@ -1,0 +1,256 @@
+/* Big-number code detector (SPEC D37). Encodings are the ones dumpbin shows for the corpus programs. */
+#include "qs_test.h"
+#include "qs/bignum.h"
+#include "qs/jsonv.h"
+#include "qs/report.h"
+#include "qs/report_check.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CLS(is32, ...) \
+    qs_bn_class((const uint8_t[]){__VA_ARGS__}, (uint32_t)sizeof((const uint8_t[]){__VA_ARGS__}), is32)
+
+static void classes64(void) {
+    QS_CHECK(CLS(0, 0x48, 0xF7, 0xE3) == QS_BN_MUL);                         /* mul rbx */
+    QS_CHECK(CLS(0, 0x48, 0xF7, 0x21) == QS_BN_MUL);                         /* mul [rcx] */
+    QS_CHECK(CLS(0, 0xF7, 0xE3) == QS_BN_NONE);                              /* mul ebx */
+    QS_CHECK(CLS(0, 0x48, 0xF7, 0xEB) == QS_BN_NONE);                        /* imul rbx */
+    QS_CHECK(CLS(0, 0x48, 0xF7, 0xF3) == QS_BN_NONE);                        /* div rbx */
+    QS_CHECK(CLS(0, 0xC4, 0xE2, 0xFB, 0xF6, 0xC1) == QS_BN_MUL);             /* mulx rax,rax,rcx */
+    QS_CHECK(CLS(0, 0xC4, 0xE2, 0x7B, 0xF6, 0xC1) == QS_BN_NONE);            /* mulx eax,eax,ecx */
+    QS_CHECK(CLS(0, 0x48, 0x83, 0xD3, 0x00) == QS_BN_CARRY);                 /* adc rbx,0 */
+    QS_CHECK(CLS(0, 0x48, 0x83, 0xC3, 0x00) == QS_BN_NONE);                  /* add rbx,0 */
+    QS_CHECK(CLS(0, 0x48, 0x11, 0xD8) == QS_BN_CARRY);                       /* adc rax,rbx */
+    QS_CHECK(CLS(0, 0x48, 0x1B, 0xC0) == QS_BN_CARRY);                       /* sbb rax,rax */
+    QS_CHECK(CLS(0, 0x48, 0x01, 0xD8) == QS_BN_NONE);                        /* add rax,rbx */
+    QS_CHECK(CLS(0, 0x66, 0x48, 0x0F, 0x38, 0xF6, 0xC1) == QS_BN_CARRY);     /* adcx rax,rcx */
+    QS_CHECK(CLS(0, 0xF3, 0x48, 0x0F, 0x38, 0xF6, 0xC1) == QS_BN_CARRY);     /* adox rax,rcx */
+    QS_CHECK(CLS(0, 0x4C, 0x0F, 0xAF, 0xF2) == QS_BN_IMUL);                  /* imul r14,rdx */
+    QS_CHECK(CLS(0, 0x0F, 0xAF, 0xC1) == QS_BN_NONE);                        /* imul eax,ecx */
+    QS_CHECK(CLS(0, 0x48, 0x6B, 0xC0, 0x13) == QS_BN_NONE);                  /* imul rax,rax,13h: indexing */
+    QS_CHECK(CLS(0, 0x48, 0xC1, 0xED, 0x20) == QS_BN_SPLIT);                 /* shr rbp,32 */
+    QS_CHECK(CLS(0, 0x48, 0xC1, 0xED, 0x1F) == QS_BN_NONE);                  /* shr rbp,31 */
+    QS_CHECK(CLS(0, 0x48, 0xC1, 0xE5, 0x20) == QS_BN_NONE);                  /* shl rbp,32 */
+    QS_CHECK(CLS(0, 0x62, 0xF2, 0xED, 0x28, 0xB4, 0xC1) == QS_BN_IFMA);      /* vpmadd52luq ymm0,ymm2,ymm1 */
+    QS_CHECK(CLS(0, 0x48) == QS_BN_NONE);
+    QS_CHECK(CLS(0, 0x66, 0x66) == QS_BN_NONE);
+    QS_CHECK(CLS(0, 0x90) == QS_BN_NONE);
+}
+
+static void classes32(void) {
+    QS_CHECK(CLS(1, 0xF7, 0x26) == QS_BN_MUL);             /* mul dword ptr [esi] */
+    QS_CHECK(CLS(1, 0x66, 0xF7, 0x26) == QS_BN_NONE);      /* mul word ptr [esi] */
+    QS_CHECK(CLS(1, 0x83, 0xD1, 0x00) == QS_BN_CARRY);     /* adc ecx,0 */
+    QS_CHECK(CLS(1, 0x13, 0xD1) == QS_BN_CARRY);           /* adc edx,ecx */
+    QS_CHECK(CLS(1, 0x48) == QS_BN_NONE);                  /* dec eax, not a REX prefix */
+    QS_CHECK(CLS(1, 0x0F, 0xAF, 0xC1) == QS_BN_NONE);      /* imul eax,ecx: no 64-bit product */
+    QS_CHECK(CLS(1, 0xC4, 0x02) == QS_BN_NONE);            /* les eax,[edx], not VEX */
+}
+
+/* feed count instructions of len bytes from *rva on */
+static void feed(qs_bn *b, uint32_t *rva, const char *hex, uint32_t count, int is32, int reach) {
+    uint8_t p[16];
+    uint32_t n = 0;
+    for (; hex[2 * n]; n++) { const char h[3] = {hex[2 * n], hex[2 * n + 1], 0}; p[n] = (uint8_t)strtoul(h, NULL, 16); }
+    for (uint32_t i = 0; i < count; i++) {
+        qs_x86_job j;
+        memset(&j, 0, sizeof j);
+        j.ilen = (uint8_t)n;
+        if (qs_bn_add(b, &j, p, *rva, -1, is32, reach) != QS_RC_OK) QS_CHECK(!"no memory");
+        *rva += n;
+    }
+}
+static void jump(qs_bn *b, uint32_t *rva, uint32_t target, uint8_t kind, int is32) {
+    qs_x86_job j;
+    memset(&j, 0, sizeof j);
+    j.ilen = 2, j.kind = kind;
+    const uint8_t p[2] = {0x75, 0x00};
+    if (qs_bn_add(b, &j, p, *rva, target, is32, 1) != QS_RC_OK) QS_CHECK(!"no memory");
+    *rva += 2;
+}
+#define MUL "48F7E3"
+#define ADC "4883D300"
+#define IMUL "4C0FAFF2"
+#define SHR "48C1ED20"
+#define NOP1 "90"
+
+static uint32_t loop_kind(uint32_t mul, uint32_t adc, uint32_t imul, uint32_t shr, uint32_t pad, int is32) {
+    qs_bn b;
+    memset(&b, 0, sizeof b);
+    uint32_t r = 0x1000;
+    feed(&b, &r, is32 ? "F7E3" : MUL, mul, is32, 1);
+    feed(&b, &r, is32 ? "83D300" : ADC, adc, is32, 1);
+    if (!is32) feed(&b, &r, IMUL, imul, 0, 1), feed(&b, &r, SHR, shr, 0, 1);
+    feed(&b, &r, NOP1, pad, is32, 1);
+    jump(&b, &r, 0x1000, QS_X86_K_JCC, is32);
+    uint32_t k = 0;
+    if (qs_bn_finish(&b, is32, 0) != QS_RC_OK) return 99;
+    if (b.n) { k = b.v[0].kind; QS_CHECK(b.n == 1 && b.v[0].rva == 0x1000 && b.v[0].len == r - 0x1000); }
+    qs_bn_free(&b);
+    return k;
+}
+
+static void loops(void) {
+    QS_CHECK(loop_kind(1, 2, 0, 0, 0, 0) == QS_BN_K_LOOP);
+    QS_CHECK(loop_kind(1, 1, 0, 0, 0, 0) == 0);
+    QS_CHECK(loop_kind(0, 2, 0, 0, 0, 0) == 0);
+    QS_CHECK(loop_kind(1, 2, 0, 0, 96 - 13, 0) == QS_BN_K_LOOP); /* 3 + 8 + 2 bytes and padding = 96 */
+    QS_CHECK(loop_kind(1, 2, 0, 0, 97 - 13, 0) == 0);
+    QS_CHECK(loop_kind(0, 3, 4, 3, 0, 0) == QS_BN_K_HALVES);
+    QS_CHECK(loop_kind(0, 2, 4, 3, 0, 0) == 0);
+    QS_CHECK(loop_kind(0, 3, 3, 3, 0, 0) == 0);
+    QS_CHECK(loop_kind(0, 3, 4, 2, 0, 0) == 0);
+    QS_CHECK(loop_kind(0, 3, 4, 3, 256 - 42, 0) == QS_BN_K_HALVES);
+    QS_CHECK(loop_kind(0, 3, 4, 3, 257 - 42, 0) == 0);
+    QS_CHECK(loop_kind(3, 6, 0, 0, 0, 1) == QS_BN_K_LOOP);
+    QS_CHECK(loop_kind(2, 6, 0, 0, 0, 1) == 0);
+    QS_CHECK(loop_kind(3, 5, 0, 0, 0, 1) == 0);
+}
+
+static void straight_line(void) {
+    /* 24 products in one window, no loop; then the same with 23 */
+    for (uint32_t n = 23; n <= 24; n++) {
+        qs_bn b;
+        memset(&b, 0, sizeof b);
+        uint32_t r = 0x1000;
+        feed(&b, &r, IMUL, n, 0, 0);
+        QS_CHECK(qs_bn_finish(&b, 0, 0) == QS_RC_OK);
+        QS_CHECK(b.n == (n == 24 ? 1u : 0u));
+        if (b.n) { QS_CHECK(b.v[0].kind == QS_BN_K_PRODUCTS && b.v[0].len == 96 && !b.v[0].reachable && b.v[0].n[QS_BN_IMUL] == 24); }
+        qs_bn_free(&b);
+    }
+    /* 8 mul + 8 adc is enough in 64-bit code, 12 mul + 18 adc in 32-bit code */
+    static const struct { uint32_t mul, adc; int is32, hit; } T[] = {
+        {8, 8, 0, 1}, {7, 8, 0, 0}, {8, 7, 0, 0}, {12, 18, 1, 1}, {11, 18, 1, 0}, {12, 17, 1, 0}};
+    for (uint32_t t = 0; t < sizeof T / sizeof T[0]; t++) {
+        qs_bn b;
+        memset(&b, 0, sizeof b);
+        uint32_t r = 0x1000;
+        feed(&b, &r, T[t].is32 ? "F7E3" : MUL, T[t].mul, T[t].is32, 1);
+        feed(&b, &r, T[t].is32 ? "83D300" : ADC, T[t].adc, T[t].is32, 1);
+        QS_CHECK(qs_bn_finish(&b, T[t].is32, 0) == QS_RC_OK);
+        QS_CHECK(b.n == (uint32_t)T[t].hit);
+        if (b.n) { QS_CHECK(b.v[0].kind == QS_BN_K_STRAIGHT && b.v[0].reachable); }
+        qs_bn_free(&b);
+    }
+    /* the same 16 instructions spread over more than a window */
+    qs_bn b;
+    memset(&b, 0, sizeof b);
+    uint32_t r = 0x1000;
+    feed(&b, &r, MUL, 8, 0, 1);
+    r += QS_BN_WINDOW;
+    feed(&b, &r, ADC, 8, 0, 1);
+    QS_CHECK(qs_bn_finish(&b, 0, 0) == QS_RC_OK && b.n == 0);
+    qs_bn_free(&b);
+    /* a long run is one region, two far runs are two, in address order whatever the decoding order */
+    memset(&b, 0, sizeof b);
+    r = 0x9000;
+    feed(&b, &r, IMUL, 30, 0, 1);
+    r = 0x1000;
+    feed(&b, &r, IMUL, 400, 0, 0);
+    QS_CHECK(qs_bn_finish(&b, 0, 0) == QS_RC_OK && b.n == 2);
+    if (b.n == 2) {
+        QS_CHECK(b.v[0].rva == 0x1000 && b.v[0].len == 1600 && b.v[0].n[QS_BN_IMUL] == 400 && !b.v[0].reachable);
+        QS_CHECK(b.v[1].rva == 0x9000 && b.v[1].len == 120 && b.v[1].reachable);
+    }
+    qs_bn_free(&b);
+    memset(&b, 0, sizeof b);
+    r = 0x1000;
+    feed(&b, &r, "62F2ED28B4C1", 8, 0, 1);
+    QS_CHECK(qs_bn_finish(&b, 0, 0) == QS_RC_OK && b.n == 1 && b.v[0].kind == QS_BN_K_IFMA);
+    qs_bn_free(&b);
+}
+
+static void loop_edges(void) {
+    /* nested loops join; forward jumps, calls and bodies over the limit are no loops */
+    qs_bn b;
+    memset(&b, 0, sizeof b);
+    uint32_t r = 0x1000;
+    feed(&b, &r, NOP1, 8, 0, 1);
+    feed(&b, &r, MUL, 1, 0, 1);
+    feed(&b, &r, ADC, 2, 0, 1);
+    jump(&b, &r, 0x1008, QS_X86_K_JCC, 0);
+    jump(&b, &r, 0x1000, QS_X86_K_JMP, 0);
+    uint32_t end = r;
+    QS_CHECK(qs_bn_finish(&b, 0, 0) == QS_RC_OK && b.n == 1);
+    if (b.n) { QS_CHECK(b.v[0].rva == 0x1000 && b.v[0].len == end - 0x1000 && b.v[0].n[QS_BN_MUL] == 1); }
+    qs_bn_free(&b);
+    /* two loops that overlap without nesting: [1000, 100D) and [1003, 1016) */
+    memset(&b, 0, sizeof b);
+    r = 0x1000;
+    feed(&b, &r, MUL, 1, 0, 1);
+    feed(&b, &r, ADC, 2, 0, 1);
+    jump(&b, &r, 0x1000, QS_X86_K_JCC, 0);
+    feed(&b, &r, MUL, 1, 0, 1);
+    feed(&b, &r, ADC, 1, 0, 1);
+    jump(&b, &r, 0x1003, QS_X86_K_JCC, 0);
+    end = r;
+    QS_CHECK(qs_bn_finish(&b, 0, 0) == QS_RC_OK && b.n == 1);
+    if (b.n) { QS_CHECK(b.v[0].len == end - 0x1000 && b.v[0].n[QS_BN_MUL] == 2 && b.v[0].n[QS_BN_CARRY] == 3); }
+    qs_bn_free(&b);
+    memset(&b, 0, sizeof b);
+    r = 0x1000;
+    jump(&b, &r, 0x1002, QS_X86_K_JCC, 0); /* to the next instruction: not backward */
+    QS_CHECK(b.n_loops == 0);
+    qs_bn_free(&b);
+    for (int t = 0; t < 3; t++) {
+        memset(&b, 0, sizeof b);
+        r = 0x1000;
+        feed(&b, &r, MUL, 60, 0, 1);
+        if (t == 0) r += QS_BN_MAX_LOOP;
+        jump(&b, &r, t == 1 ? 0x2000 : 0x1000, t == 2 ? QS_X86_K_CALL : QS_X86_K_JCC, 0);
+        QS_CHECK(b.n_loops == 0);
+        qs_bn_free(&b);
+    }
+}
+
+/* the controller checks what the worker wrote */
+static const char *check(const char *bn, qs_report_view *v) {
+    static char s[9000];
+    snprintf(s, sizeof s,
+             "{\"schema\":\"%s\",\"canonical\":{\"result\":\"COMPLETE\",\"coverage\":[],\"evidence\":[],\"findings\":[],"
+             "\"bignum_code\":%s,\"summary\":{\"exit_class\":0}}}", QS_REPORT_SCHEMA, bn);
+    const char *why = NULL;
+    int rc = qs_report_check(s, strlen(s), v, &why);
+    if (rc == 0) { qs_report_view_free(v); return NULL; }
+    return why ? why : "?";
+}
+#define R1 "{\"rva\":4096,\"length\":10,\"kind\":\"CARRY_LOOP\",\"reachable\":true}"
+#define R2 "{\"rva\":4106,\"length\":5,\"kind\":\"IFMA52\",\"reachable\":false}"
+static void report_check(void) {
+    qs_report_view v;
+    const char *w = check("{\"regions\":2,\"reachable\":1,\"truncated\":false,\"listed\":[" R1 "," R2 "]}", &v);
+    if (w) printf("  %s\n", w);
+    QS_CHECK(w == NULL);
+    static const char *const bad[] = {
+        "[]",
+        "{\"regions\":1,\"reachable\":1,\"truncated\":false,\"listed\":[" R1 "," R2 "]}",
+        "{\"regions\":2,\"reachable\":2,\"truncated\":false,\"listed\":[" R1 "," R2 "]}",
+        "{\"regions\":2,\"reachable\":0,\"truncated\":false,\"listed\":[" R1 "," R2 "]}",
+        "{\"regions\":1,\"reachable\":2,\"truncated\":false,\"listed\":[" R1 "]}",
+        "{\"regions\":2,\"reachable\":1,\"truncated\":false,\"listed\":[" R2 "," R1 "]}",
+        "{\"regions\":1,\"reachable\":1,\"truncated\":0,\"listed\":[" R1 "]}",
+        "{\"regions\":1,\"reachable\":1,\"truncated\":false,\"listed\":[{\"rva\":1,\"length\":0,\"kind\":\"IFMA52\",\"reachable\":true}]}",
+        "{\"regions\":1,\"reachable\":1,\"truncated\":false,\"listed\":[{\"rva\":1,\"length\":1,\"kind\":\"RSA\",\"reachable\":true}]}",
+        "{\"regions\":1,\"reachable\":1,\"truncated\":false,\"listed\":[{\"rva\":4294967296,\"length\":1,\"kind\":\"IFMA52\",\"reachable\":true}]}"};
+    /* more regions than are listed: the counts can only be compared as limits */
+    for (uint32_t reach = 5; reach <= 71; reach += 33) { /* 5, 38, 71 */
+        static char big[8000];
+        int n = snprintf(big, sizeof big, "{\"regions\":70,\"reachable\":%u,\"truncated\":false,\"listed\":[", reach);
+        for (uint32_t i = 0; i < 64; i++)
+            n += snprintf(big + n, sizeof big - (size_t)n, "%s{\"rva\":%u,\"length\":4,\"kind\":\"UNROLLED\",\"reachable\":%s}",
+                          i ? "," : "", 4096 + 4 * i, i < 6 ? "true" : "false");
+        snprintf(big + n, sizeof big - (size_t)n, "]}");
+        w = check(big, &v);
+        QS_CHECK((w == NULL) == (reach == 38));
+    }
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        w = check(bad[i], &v);
+        if (w == NULL || strncmp(w, "bignum_code", 11) != 0) printf("  case %zu: %s\n", i, w ? w : "accepted");
+        QS_CHECK(w != NULL && strncmp(w, "bignum_code", 11) == 0);
+    }
+}
+
+QS_TEST_MAIN(QS_T(classes64), QS_T(classes32), QS_T(loops), QS_T(straight_line), QS_T(loop_edges), QS_T(report_check))

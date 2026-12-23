@@ -1,0 +1,57 @@
+/* Big-number multiplication code (SPEC D37): RSA, DH and elliptic-curve code multiplies numbers longer
+ * than a register, so it holds widening multiplies whose carries are chained. This finds that shape in
+ * decoded instructions; it needs no name, OID or constant, so it still works when those are encrypted.
+ *
+ * What it does NOT say: which algorithm, or that the code is cryptographic. Arbitrary-precision
+ * arithmetic (Python integers, GMP), Poly1305 and Argon2 have the same shape. Thresholds: SPEC D37, measured, not a standard.
+ */
+#ifndef QS_BIGNUM_H
+#define QS_BIGNUM_H
+
+#include <stdint.h>
+
+#include "qs/json.h"
+#include "qs/status.h"
+#include "qs/x86.h"
+
+#define QS_BN_MAX_OPS 1000000u    /* instructions of interest / backward branches kept per file */
+#define QS_BN_MAX_LOOP 4096u      /* longest loop body looked at (bytes) */
+#define QS_BN_WINDOW 512u         /* straight-line code: bytes looked at together */
+#define QS_BN_MAX_REGIONS 4096u
+#define QS_BN_MAX_LISTED 64u     /* regions listed in a report; all are counted */
+
+enum { QS_BN_MUL = 0, QS_BN_CARRY, QS_BN_IMUL, QS_BN_SPLIT, QS_BN_IFMA, QS_BN_NCLASS, QS_BN_NONE = 0xFF };
+/* region kinds */
+enum { QS_BN_K_LOOP = 1, QS_BN_K_HALVES, QS_BN_K_STRAIGHT, QS_BN_K_IFMA, QS_BN_K_PRODUCTS, QS_BN_K_COUNT_ };
+
+typedef struct qs_bn_op { uint32_t rva; uint8_t cls, ilen, reachable, pad; } qs_bn_op;
+typedef struct qs_bn_loop { uint32_t start, end; } qs_bn_loop; /* [start, end): body with its backward branch */
+typedef struct qs_bn_region {
+    uint32_t rva, len;
+    uint8_t kind, reachable;
+    uint32_t n[QS_BN_NCLASS];
+} qs_bn_region;
+
+typedef struct qs_bn {
+    qs_bn_op *ops;
+    qs_bn_loop *loops;
+    uint32_t n_ops, cap_ops, n_loops, cap_loops;
+    int budget_hit;
+    qs_bn_region *v; /* result: sorted by rva, not overlapping */
+    uint32_t n;
+} qs_bn;
+
+/* Class of one decoded instruction (ins points at its first byte; ilen from the decoder). */
+uint32_t qs_bn_class(const uint8_t *ins, uint32_t ilen, int is32);
+/* Feed a decoded instruction; target_rva: branch target of a direct JMP/JCC, else ignored. */
+qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int64_t target_rva, int is32, int reachable);
+/* Kind of a region with these counts, 0 = none. */
+uint32_t qs_bn_kind(const uint32_t n[QS_BN_NCLASS], uint32_t len, int loop, int is32);
+/* Build v. all != 0 keeps every loop with a multiply as a region of kind 0 too (qs-pedump). */
+qs_rc qs_bn_finish(qs_bn *b, int is32, int all);
+const char *qs_bn_kind_name(uint32_t kind);
+/* The report's canonical "bignum_code" value (an observation, never a finding). */
+qs_rc qs_bn_write(qs_json *j, const qs_bn *b);
+void qs_bn_free(qs_bn *b);
+
+#endif

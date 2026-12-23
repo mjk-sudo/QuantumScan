@@ -20,6 +20,7 @@ void qs_analysis_free(qs_analysis *a) {
     free(a->call_graph_json);
     free(a->heat_dec);
     free(a->heatmap_json);
+    free(a->bignum_json);
     memset(a, 0, sizeof *a);
 }
 
@@ -654,6 +655,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         lim.imm_watch = a->imm_watch;
         lim.n_imm_watch = a->n_imm_watch;
         lim.record_calls = want_cg;
+        lim.find_bignum = 1;
         lim.heat_decoded = a->heat_dec;
         lim.heat_bin_size = qs_heat_bin_size(f.len);
         lim.heat_bins = qs_heat_bin_count(f.len);
@@ -664,6 +666,18 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         }
         if (rc == QS_RC_OK) {
             have_code = 1;
+            qs_json bj;
+            qs_json_init(&bj, 0, 0);
+            rc = qs_bn_write(&bj, &code.bn);
+            if (rc == QS_RC_OK) rc = qs_json_finish(&bj);
+            if (rc == QS_RC_OK) {
+                a->bignum_json = (char *)malloc(bj.len + 1);
+                if (a->bignum_json) memcpy(a->bignum_json, bj.buf, bj.len + 1), a->bignum_len = bj.len;
+                else rc = QS_RC_NO_MEMORY;
+            }
+            qs_json_free(&bj);
+        }
+        if (rc == QS_RC_OK) {
             a->heat_code = 1;
             char text[400];
             snprintf(text, sizeof text,
@@ -736,6 +750,8 @@ void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *
     info->result_reason = a->reason;
     info->call_graph_json = a->call_graph_json;
     info->call_graph_len = a->call_graph_len;
+    info->bignum_json = a->bignum_json;
+    info->bignum_len = a->bignum_len;
     info->heatmap_json = a->heatmap_json;
     info->heatmap_len = a->heatmap_len;
     info->has_input = a->has_input;

@@ -60,6 +60,8 @@ typedef struct qs_analysis {
     size_t call_graph_len;
     uint64_t *heat_dec;       /* SPEC D27: decoded bytes per heatmap bin (filled by code analysis) */
     int heat_code;            /* code analysis ran, heat_dec is meaningful */
+    char *bignum_json;        /* SPEC D37: canonical "bignum_code", when code analysis ran */
+    size_t bignum_len;
     char *heatmap_json;       /* SPEC D27: the "heatmap" value, for every input that was read */
     size_t heatmap_len;
 } qs_analysis;

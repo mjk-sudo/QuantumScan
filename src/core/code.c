@@ -262,6 +262,7 @@ static void descend(ctx *c, int reachable) {
             }
             /* rel16 (32-bit code with a 66 prefix) cuts the target to 16 bits: not followed */
             int64_t tgt = j.rel_size == 2 ? -1 : (int64_t)next + j.rel;
+            if (c->lim->find_bignum && qs_bn_add(&o->bn, &j, base + off, rva, tgt, c->is32, reachable) != QS_RC_OK) c->nomem = 1;
             if (c->is32) operands32(c, &j, base + off, rva, reachable);
             int stop = 0;
             if ((j.kind == QS_X86_K_CALL || j.kind == QS_X86_K_JMP) && tgt >= 0 && tgt <= 0xFFFFFFFFll)
@@ -774,6 +775,7 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
         }
         if (!c.nomem && !out->budget_hit && !c.is32) relocations(&c);
     }
+    if (!c.nomem && c.lim->find_bignum && qs_bn_finish(&out->bn, c.is32, c.lim->find_bignum == 2) != QS_RC_OK) c.nomem = 1;
     if (!c.nomem && c.lim->heat_decoded && c.lim->heat_bin_size) heat_decoded(&c);
     for (uint32_t i = 0; i < c.nxs; i++) free(c.xs[i].seen), free(c.xs[i].covered), free(c.xs[i].ends), free(c.xs[i].label);
     free(c.xs);
@@ -798,6 +800,7 @@ void qs_code_free(qs_code_result *r) {
     free(r->calls);
     free(r->roots);
     free(r->code_ptrs);
+    qs_bn_free(&r->bn);
     memset(r, 0, sizeof *r);
 }
 

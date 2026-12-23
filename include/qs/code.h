@@ -31,6 +31,7 @@
 
 #include <stdint.h>
 
+#include "qs/bignum.h"
 #include "qs/bytes.h"
 #include "qs/pe.h"
 #include "qs/pe_pdata.h"
@@ -109,6 +110,7 @@ typedef struct qs_code_result {
     uint32_t *code_ptrs;
     uint32_t n_code_ptrs, cap_code_ptrs;
     int is32;
+    qs_bn bn;                  /* find_bignum: big-number multiplication code (SPEC D37) */
     int relocs_stripped;       /* no relocation table: absolute operands inside a section taken as addresses */
 } qs_code_result;
 
@@ -118,6 +120,7 @@ typedef struct qs_code_limits {
     uint32_t max_relocs; /* default 4,000,000 */
     const uint64_t *imm_watch; /* SPEC D23: immediate values to record (NULL = none) */
     uint32_t n_imm_watch;      /* at most 64 */
+    int find_bignum;           /* fill bn; 2 = also every loop with a multiply (qs-pedump) */
     int record_calls;          /* fill calls[] and roots[] (call graph input) */
     /* SPEC D27 heatmap: if heat_decoded != NULL, heat_decoded[b] += file bytes in
        [b * heat_bin_size, (b + 1) * heat_bin_size) that are part of a decoded instruction

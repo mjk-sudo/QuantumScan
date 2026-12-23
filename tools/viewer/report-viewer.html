@@ -479,7 +479,11 @@ function heatmap(h) {
 
 function findings(c, evById, read) {
   const sec = el("section", null, el("h3", null, "Findings"));
-  const fs = arr(c.findings);
+  const fs = arr(c.findings), bn = c.bignum_code;
+  if (bn && bn.regions > 0)
+    sec.append(el("p", { class: "note" }, `Big-number multiplication code in ${Number(bn.regions).toLocaleString()} place(s), first at RVA ` +
+      arr(bn.listed).slice(0, 3).map(r => hex(r.rva)).join(", ") + ". RSA, DH and elliptic-curve code has this shape; so do Poly1305, Argon2, " +
+      "big-integer libraries and some other code. This is not a finding: it does not show an algorithm."));
   if (!fs.length) {
     sec.append(el("p", { class: "none" }, read
       ? "No findings. Read this together with the analyses that were not performed, below."
