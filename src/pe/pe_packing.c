@@ -14,7 +14,7 @@ const char *qs_pack_outcome_name(uint32_t o) {
 const char *qs_pack_ind_name(uint32_t i) {
     static const char *const t[] = {"UNKNOWN", "HIGH_ENTROPY_EXEC", "WX_SECTION", "EP_NOT_FIRST_EXEC", "EP_IN_WRITABLE",
                                     "EP_OUTSIDE_SECTIONS", "FEW_IMPORTS", "TLS_CALLBACKS", "EXEC_NO_RAW",
-                                    "PACKER_SIGNATURE", "EXEC_GROWS"};
+                                    "PACKER_SIGNATURE", "EXEC_GROWS", "FIRST_NO_RAW"};
     return i < sizeof t / sizeof t[0] ? t[i] : "UNKNOWN";
 }
 
@@ -107,6 +107,10 @@ qs_rc qs_pe_packing_assess(qs_buf f, const qs_pe *pe, uint32_t import_count, uin
             kinds |= 1u << QS_PI_EXEC_GROWS;
         }
     }
+    if (pe->num_sections > 1 && pe->sections[0].raw_size == 0 && pe->sections[0].vsize) {
+        hit(o, QS_PI_FIRST_NO_RAW, 0, pe->sections[0].vsize);
+        kinds |= 1u << QS_PI_FIRST_NO_RAW;
+    }
     if (pe->entry_rva) {
         int es = section_of(pe, pe->entry_rva);
         if (es < 0) {
@@ -140,7 +144,7 @@ qs_rc qs_pe_packing_assess(qs_buf f, const qs_pe *pe, uint32_t import_count, uin
 
     if (sig_hits) o->outcome = QS_PACK_CONFIRMED;
     else if (first_exec >= 0 && !exec_backed) o->outcome = QS_PACK_OPAQUE;
-    else if (o->n_indicators >= 2) o->outcome = QS_PACK_SUSPECTED;
+    else if (o->n_indicators >= 2 || (kinds >> QS_PI_FIRST_NO_RAW & 1)) o->outcome = QS_PACK_SUSPECTED;
     else o->outcome = QS_PACK_NOT_INDICATED;
     return QS_RC_OK;
 }

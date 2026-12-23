@@ -1004,7 +1004,10 @@ def main(out):
          "EP_IN_WRITABLE|EP_NOT_FIRST_EXEC|FEW_IMPORTS|WX_SECTION", 0, low)
     upx = build([sec(".s0", 0x1000, 0x2000, 0, 0, WX), sec(".s1", 0x3000, 0x200, 0x400, 0x200, WX, rnd)])
     pack("pk_upx_like", patch(upx, 0xA8, "<I", 0x3020), 3, 0, "SUSPECTED",
-         "EP_IN_WRITABLE|EP_NOT_FIRST_EXEC|EXEC_NO_RAW|FEW_IMPORTS|HIGH_ENTROPY_EXEC|WX_SECTION", 0, b"")
+         "EP_IN_WRITABLE|EP_NOT_FIRST_EXEC|EXEC_NO_RAW|FEW_IMPORTS|FIRST_NO_RAW|HIGH_ENTROPY_EXEC|WX_SECTION", 0, b"")
+    first = lambda *s: patch(build(list(s)), 0xA8, "<I", 0x3010)  # SPEC D52: .text emptied, no longer executable
+    pack("pk_first_empty", first(sec(".text", 0x1000, 0x2000, 0, 0, DATA), sec(".v", 0x3000, 0x200, 0x400, 0x200, TEXT, low)), 10, 0, "SUSPECTED", "FIRST_NO_RAW", 0, b"")
+    pack("pk_second_empty", patch(build([sec(".text", 0x1000, 0x200, 0x400, 0x200, TEXT, low), sec(".bss", 0x2000, 0x2000, 0, 0, DATA)]), 0xA8, "<I", 0x1010), 10, 0, "NOT_INDICATED", "-", 0, low)
     grow = lambda v: build([sec(".t", 0x1000, v, 0x400, 0x200, TEXT, rnd), sec(".d", 0x4000, 0x2000, 0x600, 0x200, DATA, low)])
     pack("pk_grows", grow(0x1200), 10, 0, "SUSPECTED", "EXEC_GROWS|HIGH_ENTROPY_EXEC", 0, rnd)
     pack("pk_grows_little", grow(0x11FF), 10, 0, "NOT_INDICATED", "HIGH_ENTROPY_EXEC", 0, rnd)
