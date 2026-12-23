@@ -1,4 +1,5 @@
 /* T6: canonical JSON report writer. */
+#include "qs/rsakey.h"
 #include "qs/report.h"
 #include "qs/version.h"
 
@@ -28,9 +29,9 @@ static const char *const k_performed[] = {
     "PE_HEADERS", "IMPORTS", "DELAY_IMPORTS", "BOUND_IMPORTS", "EXPORTS", "PDATA", "SECURITY_DIRECTORY",
     "OVERLAY", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "PACKING_INDICATORS", "X86_64_INSTRUCTION_DECODING",
     "DIRECT_CONTROL_FLOW_FROM_ENTRY_EXPORTS_TLS_PDATA", "MSVC_SWITCH_JUMP_TABLES", "RIP_RELATIVE_REFERENCES",
-    "BASE_RELOCATION_POINTERS"};
+    "BASE_RELOCATION_POINTERS", "RSA_KEY_AND_CERTIFICATE_SIZES"};
 static const char *const k_not_performed[] = {
-    "INDIRECT_CONTROL_FLOW_RESOLUTION_OTHER_THAN_SWITCH_TABLES", "DATA_FLOW_ANALYSIS", "DER_KEY_MATERIAL_WALK", "DOTNET_IL",
+    "INDIRECT_CONTROL_FLOW_RESOLUTION_OTHER_THAN_SWITCH_TABLES", "DATA_FLOW_ANALYSIS", "NON_RSA_KEY_MATERIAL", "DOTNET_IL",
     "RUNTIME_OBSERVATION", "NON_ASCII_STRINGS", "SIGNATURE_VALIDITY"};
 
 static void location(qs_json *j, const qs_location *l) {
@@ -199,6 +200,12 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
         qs_json_ku64(j, "length", e->length);
         /* principle 10: key material is never described by content, only by hash */
         if (e->kind != QS_EV_KEY_MATERIAL && e->text != QS_NO_TEXT) qs_json_kstr(j, "text", qs_model_text(m, e->text));
+        if (e->kind == QS_EV_KEY_MATERIAL && e->param) { /* SPEC D36 */
+            uint32_t form = e->subtype & ~QS_KEY_PEM;
+            qs_json_kstr(j, "key_form", qs_key_form_name(form));
+            qs_json_kstr(j, "key_encoding", e->subtype & QS_KEY_PEM ? "PEM" : form >= QS_KEY_CAPI_PUBLIC ? "BLOB" : "DER");
+            qs_json_ku64(j, "key_bits", e->param);
+        }
         if (e->has_sha256) qs_json_khex(j, "sha256", e->sha256, 32);
         qs_json_obj_end(j);
     }

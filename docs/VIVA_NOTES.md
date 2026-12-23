@@ -275,8 +275,9 @@ The checker recomputes it from the findings, and `tools/check_pqc.py` recomputes
   192, 256 bits) and the report shows it. Against a cryptanalytically relevant quantum computer
   both fall to Shor's algorithm, which runs in polynomial time in the key size, so a larger curve
   does not buy quantum security. IR 8547 deprecates them on the same dates.
-- **"What key size does the RSA finding have?"** Not claimed. A CNG name or an OID names the
-  algorithm, not a key; the report says "key size not determined".
+- **"What key size does the RSA finding have?"** For a finding that rests on a name or an OID:
+  not claimed ("key size not determined"). If the file holds an RSA key or certificate, that is a separate finding
+  with the size read from the modulus (SPEC D36), e.g. RSA-2048. It says the key is there, not that it is used.
 - **"Why is X25519 'not named' but Ed25519 dated 2030/2035?"** IR 8547 Table 2 lists EdDSA
   (Ed25519 is EdDSA on edwards25519, RFC 8032). Table 4 lists Elliptic Curve DH under SP 800-56A
   and does not name X25519. Both are still broken by Shor; the report keeps to what the document says.

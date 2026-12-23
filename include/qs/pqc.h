@@ -22,17 +22,18 @@ extern "C" {
 #endif
 
 typedef struct qs_pqc_param {
-    const char *name;  /* "P-256", "Curve25519", ... */
-    const char *curve; /* CycloneDX curve name: "secp256r1", "curve25519", ... */
+    char name[16];     /* "P-256", "Curve25519", "RSA-2048", ... */
+    const char *curve; /* CycloneDX curve name: "secp256r1", "curve25519", ...; NULL for RSA */
     uint32_t bits;     /* classical security strength */
     int approx;        /* 1: "~" level from RFC 7748, not an SP 800-57 table value */
     const char *source;
+    const char *relation; /* NULL: equal; "at least" / "at most": RSA size between table rows */
 } qs_pqc_param;
 
 #define QS_PQC_MAX_PARAMS 6
 
 /* Parameters named by finding node f (canonical c of document d), in table order. */
-uint32_t qs_pqc_params(const qs_jv *d, uint32_t c, uint32_t f, const qs_pqc_param **out, uint32_t max);
+uint32_t qs_pqc_params(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_param *out, uint32_t max);
 
 /* Write the "pqc_assessment" value for canonical c of document d. */
 qs_rc qs_pqc_write(qs_json *j, const qs_jv *d, uint32_t c);

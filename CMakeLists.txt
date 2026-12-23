@@ -66,6 +66,7 @@ add_library(qs_core STATIC
   src/core/histogram.asm     # MASM x64: byte histogram (entropy)
   src/core/textrun.asm       # MASM x64: text-run search (strings)
   src/core/der.c
+  src/core/rsakey.c          # RSA keys and certificates in the file (SPEC D36)
   src/core/der_header.asm    # MASM x64: DER TLV header decoder (DER walker)
   src/core/model.c
   src/core/json.c
@@ -153,6 +154,7 @@ qs_add_unit_test(test_strings tests/unit/test_strings.c)
 qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_der tests/unit/test_der.c)
+qs_add_unit_test(test_rsakey tests/unit/test_rsakey.c)
 qs_add_unit_test(test_x86 tests/unit/test_x86.c)
 target_compile_definitions(test_x86 PRIVATE "QS_X86_VECTORS=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors.txt\""
   "QS_X86_VECTORS32=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors32.txt\"")

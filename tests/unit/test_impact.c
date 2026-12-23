@@ -54,6 +54,17 @@ static void done(char *m) {
     qs_json_free(&j);
 }
 
+/* SPEC D36: another key of the same size is a change; the same key is not */
+static void key_replaced(void) {
+#define KEYREP(sha) HEAD("aa", "d1") "\"evidence\":[{\"id\":0,\"kind\":\"KEY_MATERIAL\",\"rule\":{\"id\":1004,\"version\":1},\"sha256\":\"" sha "\"}]," \
+    "\"findings\":[" FI(0, "RSA", "CERTIFICATE", "SUPPORTED", "REFERENCED", "0") "]}}"
+    qs_impact_summary s;
+    done(compare(KEYREP("11aa"), KEYREP("11ab"), &s));
+    QS_CHECK(s.changed == 1 && s.unchanged == 0);
+    done(compare(KEYREP("11aa"), KEYREP("11aa"), &s));
+    QS_CHECK(s.changed == 0 && s.unchanged == 1);
+}
+
 static void changes_between_builds(void) {
     qs_impact_summary s;
     char *m = compare(OLD, NEW, &s);
@@ -148,4 +159,4 @@ static void single_changes(void) {
     done(m);
 }
 
-QS_TEST_MAIN(QS_T(changes_between_builds), QS_T(same_report_and_no_call_graph), QS_T(single_changes))
+QS_TEST_MAIN(QS_T(changes_between_builds), QS_T(key_replaced), QS_T(same_report_and_no_call_graph), QS_T(single_changes))

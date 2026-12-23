@@ -129,6 +129,36 @@ def clr_pe():
                  dirs={14: (0x1000, 72)})
 
 
+def key_pe():
+    """RSA key objects in the overlay of a small image (SPEC D36; RFC 8017 A.1, RFC 5280 4.1, bcrypt.h,
+    StrongName.h). The moduli are made-up odd numbers: no real key. Layout: see test_analyze.c keys()."""
+    import base64
+    def tlv(t, *c):
+        c = b"".join(c)
+        n = len(c)
+        return bytes([t]) + (bytes([n]) if n < 128 else b"\x81" + bytes([n]) if n < 256 else b"\x82" + n.to_bytes(2, "big")) + c
+    def num(bits, seed):
+        r = b"".join(hashlib.sha256(bytes([seed, i])).digest() for i in range(bits // 256 + 1))[:bits // 8]
+        return bytes([r[0] | 0x80]) + r[1:-1] + bytes([r[-1] | 1])
+    def pub(bits, seed): return tlv(0x30, tlv(2, b"\0" + num(bits, seed)), tlv(2, b"\1\0\1"))
+    alg = tlv(0x30, bytes.fromhex("06092a864886f70d010101"), b"\5\0")
+    def cert(bits, seed):
+        spki = tlv(0x30, alg, tlv(3, b"\0" + pub(bits, seed)))
+        nm = tlv(0x30, tlv(0x31, tlv(0x30, bytes.fromhex("0603550403"), tlv(0x0C, b"test"))))
+        val = tlv(0x30, tlv(0x17, b"260101000000Z"), tlv(0x17, b"270101000000Z"))
+        sa = tlv(0x30, bytes.fromhex("06092a864886f70d01010b"), b"\5\0")
+        return tlv(0x30, tlv(0x30, tlv(0xA0, tlv(2, b"\2")), tlv(2, b"\1"), sa, nm, val, nm, spki), sa, tlv(3, b"\0" + num(bits, 99)))
+    priv = tlv(0x30, tlv(2, b"\0"), tlv(2, b"\0" + num(2048, 5)), tlv(2, b"\1\0\1"), tlv(2, b"\0" + num(1024, 6)),
+               *[tlv(2, b"\0" + num(512, 7 + i)) for i in range(5)])
+    cng = b"RSA1" + struct.pack("<5I", 2048, 3, 256, 0, 0) + b"\1\0\1" + num(2048, 20)
+    blob = bytes.fromhex("0602000000240000") + b"RSA1" + struct.pack("<2I", 1024, 65537) + num(1024, 21)[::-1]
+    strong = struct.pack("<3I", 0x2400, 0x8004, len(blob)) + blob
+    b64 = base64.encodebytes(tlv(0x30, alg, tlv(3, b"\0" + pub(4096, 22))))
+    pem = b"-----BEGIN PUBLIC KEY-----\n" + b64 + b"-----END PUBLIC KEY-----"
+    b = build([sec(".text", 0x1000, 0x200, 0x200, 0x200)])
+    return b + b"\0\0".join([b"", cert(2048, 1), cert(2048, 2), cng, priv, strong, pem, b""])
+
+
 def lc32_pe(size, chpe):  # 32-bit load config: CHPEMetadataPointer at 124
     rd = bytearray(0x200)
     struct.pack_into("<I", rd, 0, size)
@@ -824,6 +854,7 @@ def main(out):
     case("valid_i386", build(one, machine=0x14C, magic=0x10B), "VALID", "NONE", "-", "600")
     m("valid_i386", 0x1000, 0x400, "OK", "FILE|RVA|SEC")
     case("clr_basic", clr_pe(), "VALID", "NONE", "-", "600")
+    case("key_rsa", key_pe(), "VALID", "NONE", "RAW_IN_HEADERS", "400")
     case("i386_numrva0", build(one, machine=0x14C, magic=0x10B, opt_size=96, num_rva=0), "VALID", "NONE", "-", "600")
     case("i386_opt_short", build(one, machine=0x14C, magic=0x10B, opt_size=95, num_rva=0), "MALFORMED", "OPT_HEADER_TOO_SMALL")
     case("i386_pe32plus", build(one, machine=0x14C), "MALFORMED", "BAD_OPT_MAGIC")

@@ -449,3 +449,13 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Limits: imports by ordinal and GetProcAddress are not named; a .NET file is always PARTIAL (exit 2 even when a finding is SUPPORTED, by the documented precedence).
 - Planted bugs in the new code: 26 in `pe_clr.c` and `analyze.c`. The first run caught 17, 7 survived and 2 did not build. New boundary tests (`bounds`) and re-planting the two in a form that builds brought it to 23, two of them seen only by the ASan build. The 3 left: the stream-count cap and the 32-character name cap only bound the work (the outcome is the same); the "." separator check matters only for a namespace that ends inside a DB name.
 - Full CI on 2929e2c plus the log and survey changes: Debug 33/33, Release 31/31, ASan 33/33, six fuzzers 30 s each, 0 crashes. The `bounds` test was added after it and run in Debug and ASan. No 30-minute fuzz run on the phase 2 code yet.
+
+## RSA key sizes (SPEC D36, 2026-12-23)
+
+- New reader `src/core/rsakey.c`; sizes appear in the terminal, JSON, CBOM (certificate / related-crypto-material) and HTML.
+- Independent check, `tools/check_keys.py`: every reported object is cut out and read by OpenSSL, and every key found by a second method must have been reported. Git 628 files (49 distinct objects), System32 508 (143), Node.js + GitHub CLI + VirtualBox 66 (146), .NET + osquery 5,020 (202): 0 wrong sizes. The sets overlap in objects. Two places not reported: a 512-bit CryptoAPI blob with exponent 1 in System.Security.Cryptography.dll (two versions), refused on purpose because it is no usable key.
+- The 5,020 .NET files hold 5,011 files with keys, all code signing or strong names: 0 key findings. node.exe: 35 RSA-2048 and 66 RSA-4096 certificates (its root store). msys-gnutls-30.dll holds an RSA-2048 private key as PEM text.
+- Found while testing: RSA keys below 2048 bits were given the 2030/2035 dates of IR 8547, whose tables start at 112 bits. They now say "already disallowed" (SP 800-57 Pt1 r5 Table 4). The HTML overview showed only the last RSA finding of a file; it now joins them.
+- Planted bugs: 59 in the new code. First run 42 of 57 caught (one did not apply); strictness tests added; now 58 of 59. The one left (`cm != (bits + 7) / 8`) cannot change a result: the modulus size is compared with BitLength again two lines later.
+- Accuracy survey repeated on 7,002 files (part of the earlier hold-out): 15 of 15 known pairs SUPPORTED, 174 clean files, 0 false alarms.
+- Full CI: Debug 34/34, Release 32/32, ASan 34/34, six fuzzers 30 s each, 0 crashes. Only the HTML viewer's text and docs changed after it. No 30-minute fuzz run on this code.

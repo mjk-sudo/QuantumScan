@@ -186,6 +186,7 @@ static int ev_cmp(const qs_model *m, uint32_t ia, uint32_t ib) {
     CMPU(a->rule_version, b->rule_version);
     CMPU(a->strength, b->strength);
     CMPU(a->flags, b->flags);
+    CMPU(a->param, b->param);
     return 0;
 }
 

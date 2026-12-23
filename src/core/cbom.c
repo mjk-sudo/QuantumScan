@@ -1,6 +1,7 @@
 /* See cbom.h. Every value copied from the report is type-checked here; strings are re-emitted
  * exactly as the report spelled them (the report writer escapes to ASCII, and jsonv has checked
  * the escapes), so nothing from the scanned file is reinterpreted. */
+#include "qs/analyze.h"
 #include "qs/pqc.h"
 #include "qs/cbom.h"
 #include "qs/jsonv.h"
@@ -176,7 +177,22 @@ static void component(ctx *c, uint32_t f, uint32_t ev_arr, const char *file_name
     qs_json_kstr(c->j, "description", desc);
     qs_json_key(c->j, "cryptoProperties");
     qs_json_obj_begin(c->j);
-    qs_json_kstr(c->j, "assetType", "algorithm");
+    uint32_t pn = qs_jv_get(d, f, "param"), rl = qs_jv_get(d, f, "rule"), ri = rl ? qs_jv_get(d, rl, "id") : 0;
+    uint64_t key_bits = is_type(d, pn, QS_JV_INT) && !d->v[pn].neg ? d->v[pn].u : 0;
+    int is_cert = strcmp(ac, "CERTIFICATE") == 0, is_key = strcmp(ac, "KEY_MATERIAL") == 0;
+    qs_json_kstr(c->j, "assetType", is_cert ? "certificate" : is_key ? "related-crypto-material" : "algorithm");
+    if (is_cert) { /* SPEC D36 */
+        qs_json_key(c->j, "certificateProperties");
+        qs_json_obj_begin(c->j);
+        qs_json_kstr(c->j, "certificateFormat", "X.509");
+        qs_json_obj_end(c->j);
+    } else if (is_key) {
+        qs_json_key(c->j, "relatedCryptoMaterialProperties");
+        qs_json_obj_begin(c->j);
+        qs_json_kstr(c->j, "type", is_type(d, ri, QS_JV_INT) && d->v[ri].u == QS_RULE_PRIVATE_KEY ? "private-key" : "public-key");
+        if (key_bits) qs_json_ku64(c->j, "size", key_bits);
+        qs_json_obj_end(c->j);
+    } else {
     qs_json_key(c->j, "algorithmProperties");
     qs_json_obj_begin(c->j);
     qs_json_kstr(c->j, "primitive", m ? m->primitive : "unknown");
@@ -188,14 +204,15 @@ static void component(ctx *c, uint32_t f, uint32_t ev_arr, const char *file_name
     }
     if (m && m->ir8547) qs_json_ku64(c->j, "nistQuantumSecurityLevel", 0);
     { /* SPEC D30: curves the evidence names (pqc.h); the weakest one when there are several */
-        const qs_pqc_param *pp[QS_PQC_MAX_PARAMS];
+        qs_pqc_param pp[QS_PQC_MAX_PARAMS];
         uint32_t np = qs_pqc_params(d, qs_jv_get(d, 0, "canonical"), f, pp, QS_PQC_MAX_PARAMS), lo = UINT32_MAX;
-        if (np == 1) qs_json_kstr(c->j, "curve", pp[0]->curve);
+        if (np == 1 && pp[0].curve) qs_json_kstr(c->j, "curve", pp[0].curve);
         for (uint32_t k = 0; k < np; k++)
-            if (pp[k]->bits < lo) lo = pp[k]->bits;
+            if (pp[k].bits < lo) lo = pp[k].bits;
         if (np) qs_json_ku64(c->j, "classicalSecurityLevel", lo);
     }
     qs_json_obj_end(c->j);
+    }
     qs_json_obj_end(c->j);
 
     uint32_t evs = qs_jv_get(d, f, "evidence");
@@ -223,6 +240,7 @@ static void component(ctx *c, uint32_t f, uint32_t ev_arr, const char *file_name
     prop_node(c, "quantumscan:finding_id", id);
     prop_node(c, "quantumscan:outcome", oc);
     prop_node(c, "quantumscan:asset_class", acn);
+    if (key_bits) prop_u64(c, "quantumscan:key_bits", key_bits);
     prop_node(c, "quantumscan:strength", qs_jv_get(d, f, "strength"));
     prop_node(c, "quantumscan:reachability", qs_jv_get(d, f, "reachability"));
     prop_node(c, "quantumscan:runtime", qs_jv_get(d, f, "runtime"));

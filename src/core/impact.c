@@ -27,6 +27,7 @@ typedef struct ident { char *s; uint32_t n; } ident;
 
 static ident make_ident(const qs_jv *d, uint32_t ev) {
     span k = str_of(d, qs_jv_get(d, ev, "kind")), t = str_of(d, qs_jv_get(d, ev, "text"));
+    if (span_eq(k, (span){"KEY_MATERIAL", 12})) t = str_of(d, qs_jv_get(d, ev, "sha256")); /* it has no text; the hash names the key */
     uint64_t rule = u_of(d, qs_jv_get(d, qs_jv_get(d, ev, "rule"), "id"));
     ident r = {NULL, 0};
     r.s = (char *)malloc((size_t)k.n + t.n + 32);

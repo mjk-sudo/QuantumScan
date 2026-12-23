@@ -24,7 +24,8 @@ Exit codes
 
 Limits
   Static evidence only. Packed or encrypted code and encrypted strings can hide cryptography.
-  .NET files: the types they name are read, their code (IL) is not, so they count as partial (2). RSA and DH key sizes are not reported.
+  .NET files: the types they name are read, their code (IL) is not, so they count as partial (2). Key sizes are reported
+  only for RSA keys and certificates stored in the file; such a finding does not show that the key is used.
 
 Check the download: compare the files with SHA256SUMS.txt
   certutil -hashfile quantumscan.exe SHA256

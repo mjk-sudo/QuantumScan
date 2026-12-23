@@ -25,6 +25,7 @@
 #include "qs/input.h"
 #include "qs/pe_packing.h"
 #include "qs/report_check.h"
+#include "qs/rsakey.h"
 #include "qs/sigdb.h"
 
 #include <string.h>
@@ -867,6 +868,102 @@ static void two_letter_name(void) {
     g_run_db = &g_db;
 }
 
+/* SPEC D36: key_rsa.bin holds two RSA-2048 certificates, an RSA-2048 CNG public blob, an RSA-2048 private key, an
+ * RSA-1024 .NET strong-name key (code signing: evidence only) and an RSA-4096 public key as PEM text */
+static void keys(void) {
+    QS_REQUIRE(setup());
+    size_t n = 0, jl = 0;
+    uint8_t *p = read_corpus("key_rsa.bin", &n);
+    QS_REQUIRE(p != NULL);
+    qs_analysis a;
+    char *js = NULL;
+    QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+    static const struct { uint16_t ac; uint32_t bits, rule, n; } W[] = {
+        {QS_AC_KEY_MATERIAL, 2048, QS_RULE_KEY, 1}, {QS_AC_KEY_MATERIAL, 2048, QS_RULE_PRIVATE_KEY, 1},
+        {QS_AC_KEY_MATERIAL, 4096, QS_RULE_KEY, 1}, {QS_AC_CERTIFICATE, 2048, QS_RULE_KEY, 2}};
+    uint32_t seen = 0, ev = 0, sig = 0;
+    for (uint32_t i = 0; i < a.m.n_hyp; i++) {
+        const qs_hypothesis *h = &a.m.hyp[i];
+        if (h->asset_class != QS_AC_KEY_MATERIAL && h->asset_class != QS_AC_CERTIFICATE) continue;
+        QS_REQUIRE(seen < 4);
+        QS_CHECK(h->asset_class == W[seen].ac && h->param == W[seen].bits && h->rule_id == W[seen].rule && h->n_ev == W[seen].n);
+        QS_CHECK(h->algorithm == QS_ALG_RSA && h->outcome == QS_OUT_SUPPORTED);
+        seen++;
+    }
+    QS_CHECK_EQ_U64(seen, 4);
+    for (uint32_t i = 0; i < a.m.n_ev; i++) {
+        const qs_evidence *e = &a.m.ev[i];
+        if (e->kind != QS_EV_KEY_MATERIAL) continue;
+        ev++;
+        QS_CHECK(e->has_sha256 && e->text == QS_NO_TEXT);
+        if (e->flags & QS_EVF_CODE_SIGNING_CONTEXT) { sig++; QS_CHECK(e->param == 1024 && e->subtype == QS_KEY_CAPI_PUBLIC); }
+    }
+    QS_CHECK_EQ_U64(ev, 6);
+    QS_CHECK_EQ_U64(sig, 1);
+    QS_CHECK(strstr(js, "\"key_form\":\"SPKI\",\"key_encoding\":\"PEM\",\"key_bits\":4096") != NULL);
+    QS_CHECK(strstr(js, "\"key_form\":\"CNG_PUBLIC\",\"key_encoding\":\"BLOB\",\"key_bits\":2048") != NULL);
+    QS_CHECK(strstr(js, "\"key_form\":\"PKCS1_PRIVATE\",\"key_encoding\":\"DER\",\"key_bits\":2048") != NULL);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+}
+
+/* QS_ANALYZE_MAX_KEYS keys: complete; one more: all kept so far, and the byte scan says PARTIAL */
+static void key_budget(void) {
+    QS_REQUIRE(setup());
+    size_t hn = 0, jl = 0;
+    uint8_t *hd = read_corpus("key_rsa.bin", &hn), blob[84] = {6, 2, 0, 0, 0, 0xA4, 0, 0, 'R', 'S', 'A', '1', 0, 2, 0, 0, 3};
+    QS_REQUIRE(hd != NULL);
+    memset(blob + 20, 0x11, 63);
+    blob[83] = 0x91;
+    uint8_t *b = (uint8_t *)malloc(0x400 + (QS_ANALYZE_MAX_KEYS + 1u) * sizeof blob);
+    QS_REQUIRE(b != NULL);
+    memcpy(b, hd, 0x400);
+    for (uint32_t i = 0; i <= QS_ANALYZE_MAX_KEYS; i++) memcpy(b + 0x400 + i * sizeof blob, blob, sizeof blob);
+    for (uint32_t extra = 0; extra < 2; extra++) {
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(b, 0x400 + (QS_ANALYZE_MAX_KEYS + extra) * sizeof blob, QS_IMPL_AUTO, &a, &js, &jl));
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < a.m.n_ev; i++) n += a.m.ev[i].kind == QS_EV_KEY_MATERIAL;
+        QS_CHECK_EQ_U64(n, QS_ANALYZE_MAX_KEYS);
+        QS_CHECK_EQ_U64(a.m.n_hyp, 1);
+        QS_CHECK(a.m.hyp[0].n_ev == QS_ANALYZE_MAX_KEYS && a.m.hyp[0].param == 512);
+        for (uint32_t i = 0; i < a.m.n_cov; i++)
+            if (a.m.cov[i].stage == QS_STAGE_BYTE_SCAN) QS_CHECK((a.m.cov[i].status == QS_COV_PARTIAL) == (extra == 1));
+        free(js);
+        qs_analysis_free(&a);
+    }
+    free(b);
+    free(hd);
+}
+
+/* a key inside the certificate table is code-signing evidence, however it is written */
+static void key_in_cert_table(void) {
+    QS_REQUIRE(setup());
+    size_t n = 0, kn = 0, jl = 0;
+    uint8_t *k = read_corpus("key_rsa.bin", &kn), *p = read_corpus("sec_basic.bin", &n);
+    QS_REQUIRE(k && p && n >= 0x1618 && kn > 0x402 + 0x400);
+    /* one entry of 0x408 bytes at 0x1600 (security directory: file offset, size) */
+    static uint8_t b[0x1A20];
+    memcpy(b, p, 0x1600);
+    uint32_t pe = b[0x3C] | b[0x3D] << 8, len = 0x408;
+    memcpy(b + pe + 24 + 112 + 4 * 8 + 4, &len, 4);
+    memcpy(b + 0x1600, &len, 4);
+    b[0x1604] = 0, b[0x1605] = 2, b[0x1606] = 2, b[0x1607] = 0;
+    memcpy(b + 0x1608, k + 0x402, 0x400);
+    qs_analysis a;
+    char *js = NULL;
+    QS_REQUIRE(run(b, 0x1A08, QS_IMPL_AUTO, &a, &js, &jl));
+    uint32_t c = 0;
+    for (uint32_t i = 0; i < a.m.n_ev; i++)
+        if (a.m.ev[i].kind == QS_EV_KEY_MATERIAL) { c++; QS_CHECK(a.m.ev[i].flags & QS_EVF_CODE_SIGNING_CONTEXT); }
+    QS_CHECK(c >= 1);
+    for (uint32_t i = 0; i < a.m.n_hyp; i++) QS_CHECK(a.m.hyp[i].param == 0);
+    free(js), free(k), free(p);
+    qs_analysis_free(&a);
+}
+
 /* SPEC D33: a TypeRef row naming a DB type is API evidence at that row; the same text as raw bytes is not */
 static void clr_types(void) {
     QS_REQUIRE(setup());
@@ -901,7 +998,7 @@ static void clr_types(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_types), QS_T(symbol_names), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

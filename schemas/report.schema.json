@@ -270,6 +270,10 @@
         },
         "length": { "$ref": "#/$defs/u64" },
         "text": { "type": "string" },
+        "key_form": { "enum": ["X509_CERTIFICATE", "SPKI", "PKCS1_PUBLIC", "PKCS1_PRIVATE", "PKCS8_PRIVATE",
+                               "CAPI_PUBLIC", "CAPI_PRIVATE", "CNG_PUBLIC", "CNG_PRIVATE"] },
+        "key_encoding": { "enum": ["DER", "PEM", "BLOB"] },
+        "key_bits": { "type": "integer", "minimum": 512, "maximum": 16384 },
         "sha256": { "$ref": "#/$defs/sha256" }
       },
       "if": { "properties": { "kind": { "const": "KEY_MATERIAL" } } },
@@ -384,6 +388,10 @@
                     "approximate": {
                       "type": "boolean"
                     },
+                    "strength_relation": {
+                      "description": "RSA sizes between the rows of SP 800-57 Table 2; absent = equal",
+                      "enum": ["at least", "at most"]
+                    },
                     "evidence_items": {
                       "$ref": "#/$defs/u32"
                     },
@@ -394,6 +402,10 @@
                 }
               },
               "parameters_note": {
+                "type": "string"
+              },
+              "already_disallowed": {
+                "description": "SP 800-57 Pt1 r5 Table 4: strength below 112 bits (SPEC D36)",
                 "type": "string"
               },
               "nist_ir_8547": {

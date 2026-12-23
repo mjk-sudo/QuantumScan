@@ -7,6 +7,7 @@
 #include "qs/pe_packing.h"
 #include "qs/pe_pdata.h"
 #include "qs/pe_security.h"
+#include "qs/rsakey.h"
 #include "qs/pe_tables.h"
 
 #include <stdio.h>
@@ -220,6 +221,80 @@ static qs_rc add_symbol(qs_analysis *a, const qs_db_entry *e, qs_ev_kind kind, c
     return rc;
 }
 
+/* SPEC D36: RSA keys and certificates in the file. One finding per (kind of asset, private or not,
+ * modulus size). Keys that only serve code signing stay evidence (principle 8). */
+typedef struct key_group { uint32_t bits; uint8_t cert, priv; group g; } key_group;
+
+static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const qs_pe_security *sec, const qs_code_result *code,
+                       int *budget_hit) {
+    qs_model *m = &a->m;
+    int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0;
+    key_group *kg = NULL;
+    uint32_t n_kg = 0, n_keys = 0;
+    qs_rsa_cursor cur = {0, 0};
+    qs_rc rc = QS_RC_OK;
+    while (rc == QS_RC_OK) {
+        qs_rsa_key k;
+        int found = 0;
+        rc = qs_rsa_next(f, use_asm, &cur, &k, &found);
+        if (rc != QS_RC_OK || !found) break;
+        if (++n_keys > QS_ANALYZE_MAX_KEYS) { *budget_hit = 1; break; }
+        qs_evidence ev;
+        memset(&ev, 0, sizeof ev);
+        if (qs_pe_off_to_loc(&a->pe, k.off, &ev.loc) != QS_RC_OK) {
+            ev.loc.file_offset = k.off;
+            ev.loc.validity = QS_LOC_HAS_FILE_OFFSET;
+            ev.loc.section_id = QS_SECTION_NONE;
+        }
+        for (uint32_t c = 0; c < sec->n; c++)
+            if (k.off >= sec->v[c].file_offset && k.off - sec->v[c].file_offset < sec->v[c].length) k.signing = 1;
+        uint8_t priv = (uint8_t)qs_key_is_private(k.form), cert = k.form == QS_KEY_X509_CERTIFICATE;
+        ev.kind = QS_EV_KEY_MATERIAL;
+        ev.subtype = (uint16_t)(k.form | (k.pem ? QS_KEY_PEM : 0));
+        ev.strength = QS_STR_STRONG;
+        ev.rule_id = priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
+        ev.rule_version = 1;
+        ev.length = k.len;
+        ev.param = k.bits;
+        ev.has_sha256 = 1;
+        memcpy(ev.sha256, k.sha256, 32);
+        if (k.signing) ev.flags |= QS_EVF_CODE_SIGNING_CONTEXT;
+        uint32_t idx;
+        rc = qs_model_add_evidence(m, &ev, NULL, &idx);
+        if (rc == QS_RC_TOO_LARGE) { *budget_hit = 1; rc = QS_RC_OK; break; }
+        if (rc != QS_RC_OK || k.signing) continue;
+        uint32_t i = 0;
+        while (i < n_kg && !(kg[i].bits == k.bits && kg[i].cert == cert && kg[i].priv == priv)) i++;
+        if (i == n_kg) {
+            key_group *q = (key_group *)realloc(kg, ((size_t)n_kg + 1) * sizeof *q);
+            if (!q) { rc = QS_RC_NO_MEMORY; break; }
+            kg = q;
+            memset(&kg[n_kg], 0, sizeof kg[0]);
+            kg[n_kg].bits = k.bits, kg[n_kg].cert = cert, kg[n_kg++].priv = priv;
+        }
+        if (group_add(&kg[i].g, idx, QS_STR_STRONG) != 0) rc = QS_RC_NO_MEMORY;
+    }
+    for (uint32_t i = 0; i < n_kg && rc == QS_RC_OK; i++) {
+        qs_hypothesis h;
+        memset(&h, 0, sizeof h);
+        h.algorithm = QS_ALG_RSA;
+        h.asset_class = (uint16_t)(kg[i].cert ? QS_AC_CERTIFICATE : QS_AC_KEY_MATERIAL);
+        h.param = kg[i].bits;
+        h.strength = QS_STR_STRONG;
+        h.outcome = QS_OUT_SUPPORTED; /* the claim: the file holds an RSA key of this size, not that it is used */
+        rc = reach_of(a, code, kg[i].g.ev, kg[i].g.n, &h.reach);
+        if (rc != QS_RC_OK) break;
+        h.runtime = QS_RT_NOT_TESTED;
+        h.rule_id = kg[i].priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
+        h.rule_version = 1;
+        rc = qs_model_add_hypothesis(m, &h, kg[i].g.ev, kg[i].g.n, NULL);
+        if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
+    }
+    for (uint32_t i = 0; i < n_kg; i++) free(kg[i].g.ev);
+    free(kg);
+    return rc;
+}
+
 static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
                                const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code,
                                const qs_pe_clr *clr, const qs_pe_tables *t) {
@@ -379,6 +454,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         }
     }
     if (code && code->imm_budget_hit) budget_hit = 1;
+    if (rc == QS_RC_OK && !budget_hit) rc = find_keys(a, f, impl, sec, code, &budget_hit);
 
     if (rc == QS_RC_OK)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,

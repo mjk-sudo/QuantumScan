@@ -171,6 +171,37 @@ static void mapping(void) {
     qs_json_free(&j);
 }
 
+/* SPEC D36: a private key is related-crypto-material with its size, a certificate is a certificate */
+static void keys(void) {
+    static const struct { const char *cls; int rule; const char *want; } T[] = {
+        {"KEY_MATERIAL", 1005, "\"assetType\":\"related-crypto-material\",\"relatedCryptoMaterialProperties\":{\"type\":\"private-key\",\"size\":2048}"},
+        {"KEY_MATERIAL", 1004, "\"relatedCryptoMaterialProperties\":{\"type\":\"public-key\",\"size\":2048}"},
+        {"CERTIFICATE", 1004, "\"assetType\":\"certificate\",\"certificateProperties\":{\"certificateFormat\":\"X.509\"}"}};
+    for (int i = 0; i < 3; i++) {
+        char rep[2000], file[32], flat[8000];
+        snprintf(rep, sizeof rep, "{\"schema\":\"%s\",\"canonical\":{\"tool\":{\"name\":\"QuantumScan\",\"version\":\"1\"},"
+                 "\"input\":{\"sha256\":\"60c2dca749915c55fe3959a846d5cc9b17bf6f543b3e39fa37d4cf9a0c2f84da\",\"size\":9},\"result\":\"COMPLETE\","
+                 "\"coverage\":[],\"evidence\":[{\"id\":0,\"kind\":\"KEY_MATERIAL\",\"strength\":\"STRONG\",\"flags\":[],\"rule\":{\"id\":%d,\"version\":1},"
+                 "\"location\":{\"file_offset\":16}}],\"findings\":[{\"id\":0,\"algorithm\":\"RSA\",\"asset_class\":\"%s\",\"param\":2048,"
+                 "\"outcome\":\"SUPPORTED\",\"rule\":{\"id\":%d,\"version\":1},\"evidence\":[0]}]},"
+                 "\"run_metadata\":{\"input_path\":\"C:\\\\a.dll\",\"finished_utc\":\"2026-12-23T00:00:01Z\"}}",
+                 QS_REPORT_SCHEMA, T[i].rule, T[i].cls, T[i].rule);
+        qs_json j;
+        const char *why = NULL;
+        QS_REQUIRE(qs_cbom_from_report(rep, strlen(rep), SERIAL, &j, &why) == 0);
+        snprintf(file, sizeof file, "key%d.cdx.json", i);
+        save(file, &j);
+        size_t n = 0;
+        for (const char *c = j.buf; *c && n + 1 < sizeof flat; c++)
+            if (*c != ' ' && *c != '\n' && *c != '\r') flat[n++] = *c;
+        flat[n] = 0;
+        QS_CHECK(strstr(flat, T[i].want) != NULL);
+        QS_CHECK(strstr(flat, "\"name\":\"quantumscan:key_bits\",\"value\":\"2048\"") != NULL);
+        QS_CHECK(strstr(flat, "algorithmProperties") == NULL);
+        qs_json_free(&j);
+    }
+}
+
 /* A FAILED scan: no input hash, no findings. Still a valid CBOM saying so. */
 static void failed_report(void) {
     char rep[2048];
@@ -258,4 +289,4 @@ static void uuid(void) {
     QS_CHECK_EQ_U64(strlen(u), 45);
 }
 
-QS_TEST_MAIN(QS_T(mapping), QS_T(failed_report), QS_T(refusals), QS_T(hostile_types), QS_T(uuid))
+QS_TEST_MAIN(QS_T(mapping), QS_T(keys), QS_T(failed_report), QS_T(refusals), QS_T(hostile_types), QS_T(uuid))

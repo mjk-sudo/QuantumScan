@@ -109,5 +109,7 @@ made, and what it does not cover, is in `docs/m3_log.md` ("Phase 2").
 
 Static analysis only. Calls through function pointers are counted, not followed. There is no
 data-flow analysis yet. For .NET files the types they name are read, their code (IL) is not, so they
-always count as partial. Imports by ordinal and functions looked up at run time are not named. A finding means the evidence is present in the file, not that the
+always count as partial. Key sizes are reported only for RSA keys and
+certificates stored in the file (DER, PEM, CryptoAPI and CNG blobs), not for elliptic-curve or DH keys, nor for keys
+made or loaded at run time. Imports by ordinal and functions looked up at run time are not named. A finding means the evidence is present in the file, not that the
 program uses that algorithm at run time.

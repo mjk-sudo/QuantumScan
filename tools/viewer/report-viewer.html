@@ -389,7 +389,7 @@ function byteMap(c) {
     if (sign) signing++;
     const cls = sign ? "signing" : (outcomeOf.get(e.id) || "other").toLowerCase();
     const t = el("div", { class: "tick " + cls, style: `left:${pct(off)}%` });
-    t.title = hex(off) + "  " + e.kind + "  " + (e.text || "");
+    t.title = hex(off) + "  " + e.kind + "  " + (e.text || (e.key_form ? "RSA " + e.key_bits + "-bit " + e.key_form : ""));
     map.append(t);
   }
   map.setAttribute("aria-label", `File map: ${secs.length} sections, ${located} located evidence items, ${signing} of them in the code-signing signature.`);
@@ -493,12 +493,12 @@ function findings(c, evById, read) {
       const e = evById.get(id); if (!e) continue;
       const off = e.location && typeof e.location.file_offset === "number" ? hex(e.location.file_offset) : "file-level";
       ev.append(el("li", null, el("span", { class: "off" }, off),
-        el("span", null, e.kind + "  " + JSON.stringify(e.text ?? "") + "  (" + e.strength + ", rule " + (e.rule && e.rule.id) + ")")));
+        el("span", null, e.kind + "  " + (e.key_form ? "RSA " + e.key_bits + "-bit " + e.key_form + " (" + e.key_encoding + ")" : JSON.stringify(e.text ?? "")) + "  (" + e.strength + ", rule " + (e.rule && e.rule.id) + ")")));
     }
     sec.append(el("div", { class: "finding" },
-      el("div", null, el("div", { class: "alg" }, f.algorithm), el("div", { class: "outcome " + f.outcome }, f.outcome + ", " + f.strength)),
+      el("div", null, el("div", { class: "alg" }, f.algorithm + (f.param ? "-" + f.param : "")), el("div", { class: "outcome " + f.outcome }, f.outcome + ", " + f.strength)),
       el("div", { class: "fdesc" },
-        el("div", null, "The file " + (ASSET[f.asset_class] || f.asset_class) + " for " + f.algorithm + "."),
+        el("div", null, f.param && f.rule && f.rule.id === 1005 ? "The file contains an RSA-" + f.param + " private key. Anyone who has the file has the key." : f.param ? "The file contains " + (f.asset_class === "CERTIFICATE" ? "a certificate with an RSA-" : "an RSA-") + f.param + " public key. This does not show what the key is used for." : "The file " + (ASSET[f.asset_class] || f.asset_class) + " for " + f.algorithm + "."),
         el("div", { class: "dims" }, (REACH[f.reachability] || f.reachability) + "; static evidence (the file is never run); rule " + (f.rule && f.rule.id) + " v" + (f.rule && f.rule.version)),
         ev)));
   }
@@ -552,8 +552,11 @@ function hatchDefs(svg) {
 const fillOf = o => o === "SUPPORTED" ? "var(--supported)" : o === "CONFLICTED" ? "var(--conflicted)" : "url(#hatch)";
 const txt = (x, y, s, cls, anchor) => sv("text", { x, y, class: cls || "lbl", "text-anchor": anchor || "start" }, document.createTextNode(s));
 const pqcOf = doc => new Map(arr(doc.pqc_assessment && doc.pqc_assessment.findings).map(p => [p.finding, p]));
-const params = p => arr(p && p.parameters).map(x => x.name + " " + (x.approximate ? "~" : "") + x.classical_security_bits + "-bit").join(", ");
-const nistText = p => p && p.nist_ir_8547 ? (p.nist_ir_8547.listed ? "NIST IR 8547: deprecated after 2030, disallowed after 2035" : "NIST IR 8547: not named") : "";
+const strengthSign = x => x.approximate ? "~" : x.strength_relation === "at least" ? "≥" : x.strength_relation === "at most" ? "≤" : "";
+const params = p => arr(p && p.parameters).map(x => x.name + " " + strengthSign(x) + x.classical_security_bits + "-bit").join(", ");
+const nistText = p => p && p.nist_ir_8547 ? (p.already_disallowed ? "NIST SP 800-57: already disallowed (below 112-bit)" : p.nist_ir_8547.listed ? "NIST IR 8547: deprecated after 2030, disallowed after 2035" : "NIST IR 8547: not named") : "";
+
+const allOf = (v, fn) => [...new Set(v.ps.map(fn).filter(Boolean))].join("; ");
 
 /* Overview of every loaded report: which files hold which quantum-vulnerable algorithm. */
 function showOverview() {
@@ -567,7 +570,13 @@ function showOverview() {
     for (const f of arr(r.doc.canonical.findings)) {
       algs.add(f.algorithm);
       const k = i + "|" + f.algorithm, prev = cell.get(k);
-      if (!prev || f.outcome === "SUPPORTED") cell.set(k, { f, p: pq.get(f.id) });
+      /* one cell per file and algorithm: every finding of it (a name and each key size are separate findings) */
+      const v = prev || { f, n: 0, ps: [], ac: [] };
+      if (f.outcome === "SUPPORTED") v.f = f;
+      v.n += arr(f.evidence).length;
+      v.ps.push(pq.get(f.id));
+      if (!v.ac.includes(f.asset_class)) v.ac.push(f.asset_class);
+      cell.set(k, v);
       if (f.outcome === "SUPPORTED") { sup++; any = true; } else unr++;
       const roles = arr(pq.get(f.id) && pq.get(f.id).roles);
       if (roles.includes("key establishment")) ke++;
@@ -603,10 +612,10 @@ function showOverview() {
       if (!v) return;
       const g = sv("g", { tabindex: 0, class: "hit" });
       g.append(sv("rect", { x: LW + c * CW + 4, y: y + 4, width: CW - 8, height: RH - 8, rx: 4, style: "fill:" + fillOf(v.f.outcome) }));
-      g.append(txt(LW + c * CW + CW / 2, y + RH / 2 + 4, String(arr(v.f.evidence).length), "lbl on", "middle"));
-      hover(g, [name + "  ·  " + a, v.f.outcome + " " + v.f.asset_class + ", " + arr(v.f.evidence).length + " evidence item(s)",
-        "reach: " + String(v.f.reachability).toLowerCase().replace(/_/g, " "), params(v.p) || "parameters not in the evidence",
-        nistText(v.p), arr(v.p && v.p.replace_with).map(s => "replace with " + s.split(";")[0]).join(" / ")].filter(Boolean));
+      g.append(txt(LW + c * CW + CW / 2, y + RH / 2 + 4, String(v.n), "lbl on", "middle"));
+      hover(g, [name + "  ·  " + a, v.f.outcome + " " + v.ac.join(", ") + "; " + v.n + " evidence item(s)",
+        "reach: " + String(v.f.reachability).toLowerCase().replace(/_/g, " "), allOf(v, params) || "parameters not in the evidence",
+        allOf(v, nistText), arr(v.ps[0] && v.ps[0].replace_with).map(s => "replace with " + s.split(";")[0]).join(" / ")].filter(Boolean));
       g.addEventListener("click", () => show(i));
       m.append(g);
     });
@@ -644,7 +653,8 @@ function showOverview() {
   const rows = [];
   for (const { r, i } of reps) for (const a of cols) {
     const v = cell.get(i + "|" + a);
-    if (v) rows.push([fileLabel(r), a, v.f.outcome, arr(v.f.evidence).length, params(v.p) || "-", v.p && v.p.nist_ir_8547 && v.p.nist_ir_8547.listed ? "2030 / 2035" : "not named"]);
+    if (v) rows.push([fileLabel(r), a, v.f.outcome, v.n, allOf(v, params) || "-",
+      allOf(v, p => !p ? "" : p.already_disallowed ? "already disallowed" : p.nist_ir_8547 && p.nist_ir_8547.listed ? "2030 / 2035" : "not named")]);
   }
   const tv = el("section", null, el("details", null, el("summary", null, "Show the data as a table"),
     table(["File", "Algorithm", "Outcome", "Evidence", "Parameters", "NIST deprecated / disallowed"], rows)));
@@ -653,7 +663,7 @@ function showOverview() {
 
 function legendOutcome() {
   return el("div", { class: "legend" },
-    el("span", null, el("i", { style: "background:var(--supported)" }), "SUPPORTED: the evidence shows the file uses it"),
+    el("span", null, el("i", { style: "background:var(--supported)" }), "SUPPORTED: the evidence shows the file uses it, or holds a key of it"),
     el("span", null, el("i", { class: "hatch" }), "UNRESOLVED: present, use not shown"));
 }
 
@@ -697,7 +707,7 @@ function pqcSection(doc) {
     const f = byId.get(p.finding) || {};
     const roles = arr(p.roles).map(r => r + (arr(p.roles_evidenced).includes(r) ? " (named in evidence)" : "")).join(" or ");
     return [el("b", null, p.algorithm), f.outcome || "", roles, params(p) || (p.parameters_note || ""),
-      p.nist_ir_8547.listed ? "deprecated after 2030, disallowed after 2035" : "not named",
+      p.already_disallowed ? "already disallowed: below 112-bit (SP 800-57 Table 4)" : p.nist_ir_8547.listed ? "deprecated after 2030, disallowed after 2035" : "not named",
       p.harvest_now_decrypt_later.split(":")[0], arr(p.replace_with).map(s => s.split(" (IR")[0].split(";")[0]).join(" / ")];
   });
   /* classical strength today vs after a CRQC: the parameters the evidence names */
@@ -707,15 +717,15 @@ function pqcSection(doc) {
   if (ps.length) {
     const L = 190, W = 420, RH = 24;
     const s = sv("svg", { viewBox: `0 0 ${L + W + 170} ${ps.length * RH + 28}`, width: L + W + 170, class: "chart", role: "img",
-      "aria-label": "Classical security strength of each curve the evidence names; a quantum computer running Shor's algorithm reduces each to broken." });
+      "aria-label": "Classical security strength of each curve or key size in the evidence; a quantum computer running Shor's algorithm reduces each to broken." });
     ps.forEach(({ a, x }, k) => {
       const y = k * RH + 4, w = W * x.classical_security_bits / 256;
-      s.append(txt(L - 10, y + 14, (ALG_SHORT[a] || a) + " " + x.name, "lbl", "end"));
+      s.append(txt(L - 10, y + 14, x.name.startsWith(a) ? x.name : (ALG_SHORT[a] || a) + " " + x.name, "lbl", "end"));
       const g = sv("g", { tabindex: 0, class: "hit" });
       g.append(sv("rect", { x: L, y, width: w, height: RH - 10, rx: 4, style: "fill:var(--ink-2)" }));
-      g.append(txt(L + w + 8, y + 13, (x.approximate ? "~" : "") + x.classical_security_bits + "-bit; Shor breaks it", "lbl val"));
-      hover(g, [a + " " + x.name, (x.approximate ? "about " : "") + x.classical_security_bits + "-bit classical security", x.source,
-        x.evidence_items + " evidence item(s) name this curve", "Shor's algorithm breaks it whatever the size"]);
+      g.append(txt(L + w + 8, y + 13, strengthSign(x) + x.classical_security_bits + "-bit; Shor breaks it", "lbl val"));
+      hover(g, [x.name.startsWith(a) ? x.name : a + " " + x.name, (x.approximate ? "about " : "") + x.classical_security_bits + "-bit classical security", x.source,
+        x.evidence_items + " evidence item(s)", "Shor's algorithm breaks it whatever the size"]);
       s.append(g);
     });
     s.append(sv("line", { x1: L, x2: L + W, y1: ps.length * RH + 8, y2: ps.length * RH + 8, class: "axis" }));
@@ -724,9 +734,9 @@ function pqcSection(doc) {
   }
   return el("section", null, el("h3", null, "Post-quantum assessment"),
     el("p", { class: "note" }, pa.statement),
-    chart ? el("p", { class: "note" }, "Classical security strength of the curves the evidence names (bits; SP 800-57 Table 2, RFC 7748, RFC 8032). " +
+    chart ? el("p", { class: "note" }, "Classical security strength of the curves and RSA key sizes in the evidence (bits; SP 800-57 Table 2, RFC 7748, RFC 8032). " +
       "Size does not help against a quantum computer: Shor's algorithm breaks all of them.") : null, chart,
-    table(["Algorithm", "Outcome", "Role", "Parameters", "NIST IR 8547", "Harvest now, decrypt later", "Replace with"], rows),
+    table(["Algorithm", "Outcome", "Role", "Parameters", "NIST status", "Harvest now, decrypt later", "Replace with"], rows),
     el("p", { class: "note" }, "Sources: " + arr(pa.sources).join("; ")));
 }
 

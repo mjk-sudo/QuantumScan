@@ -12,12 +12,12 @@
 
 typedef struct span { const char *p; uint32_t n; } span;
 
-static const qs_pqc_param P256 = {"P-256", "secp256r1", 128, 0, "SP 800-57 Pt1 r5 Table 2 (f=256-383); RFC 5480 secp256r1"};
-static const qs_pqc_param P384 = {"P-384", "secp384r1", 192, 0, "SP 800-57 Pt1 r5 Table 2 (f=384-511); RFC 5480 secp384r1"};
-static const qs_pqc_param P521 = {"P-521", "secp521r1", 256, 0, "SP 800-57 Pt1 r5 Table 2 (f=512+); RFC 5480 secp521r1"};
-static const qs_pqc_param C25519 = {"Curve25519", "curve25519", 128, 1, "RFC 7748 Sec. 4.1 (~128-bit level)"};
+static const qs_pqc_param P256 = {"P-256", "secp256r1", 128, 0, "SP 800-57 Pt1 r5 Table 2 (f=256-383); RFC 5480 secp256r1", NULL};
+static const qs_pqc_param P384 = {"P-384", "secp384r1", 192, 0, "SP 800-57 Pt1 r5 Table 2 (f=384-511); RFC 5480 secp384r1", NULL};
+static const qs_pqc_param P521 = {"P-521", "secp521r1", 256, 0, "SP 800-57 Pt1 r5 Table 2 (f=512+); RFC 5480 secp521r1", NULL};
+static const qs_pqc_param C25519 = {"Curve25519", "curve25519", 128, 1, "RFC 7748 Sec. 4.1 (~128-bit level)", NULL};
 static const qs_pqc_param ED25519P = {"edwards25519", "edwards25519", 128, 1,
-                                      "RFC 8032 Sec. 1 (Ed25519: around the 128-bit security level)"};
+                                      "RFC 8032 Sec. 1 (Ed25519: around the 128-bit security level)", NULL};
 
 /* DB rule id -> parameter (db/m1_db.tsv) */
 static const qs_pqc_param *param_of(uint64_t rule) {
@@ -92,8 +92,20 @@ static uint64_t rule_id(const qs_jv *d, uint32_t e) {
     return id && d->v[id].type == QS_JV_INT ? d->v[id].u : 0;
 }
 
+/* SP 800-57 Pt1 r5 Table 2, IFC column: k = 1024 -> 80, 2048 -> 112, 3072 -> 128,
+ * 7680 -> 192, 15360 -> 256. A size between two rows gets the lower row and "at least" (our reading: strength grows with k). */
+static void rsa_param(uint32_t bits, qs_pqc_param *p) {
+    static const uint32_t T[][2] = {{1024, 80}, {2048, 112}, {3072, 128}, {7680, 192}, {15360, 256}};
+    memset(p, 0, sizeof *p);
+    snprintf(p->name, sizeof p->name, "RSA-%u", bits);
+    p->source = "SP 800-57 Pt1 r5 Table 2 (IFC, k = modulus bits)";
+    p->bits = 80, p->relation = "at most";
+    for (int i = 0; i < 5; i++)
+        if (bits >= T[i][0]) p->bits = T[i][1], p->relation = bits == T[i][0] ? NULL : "at least";
+}
+
 /* walk finding f's evidence: parameters found (deduplicated, table order) and roles named */
-static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, const qs_pqc_param **out, uint32_t max,
+static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_param *out, uint32_t max,
                              uint32_t *counts, unsigned *roles) {
     static const qs_pqc_param *const order[] = {&P256, &P384, &P521, &C25519, &ED25519P};
     uint32_t seen[5] = {0}, n = 0;
@@ -112,12 +124,18 @@ static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, const qs_pq
     for (uint32_t k = 0; k < 5 && n < max; k++)
         if (seen[k]) {
             if (counts) counts[n] = seen[k];
-            out[n++] = order[k];
+            out[n++] = *order[k];
         }
+    uint32_t pn = qs_jv_get(d, f, "param"); /* SPEC D36: the finding is a key of this size */
+    if (n < max && qs_jv_str_is(d, qs_jv_get(d, f, "algorithm"), "RSA") && pn && d->v[pn].type == QS_JV_INT && !d->v[pn].neg &&
+        d->v[pn].u && d->v[pn].u <= 0xFFFFFFFFu) {
+        if (counts) counts[n] = fe ? d->v[fe].count : 0;
+        rsa_param((uint32_t)d->v[pn].u, &out[n++]);
+    }
     return n;
 }
 
-uint32_t qs_pqc_params(const qs_jv *d, uint32_t c, uint32_t f, const qs_pqc_param **out, uint32_t max) {
+uint32_t qs_pqc_params(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_param *out, uint32_t max) {
     unsigned roles;
     return scan_finding(d, c, f, out, max, NULL, &roles);
 }
@@ -145,7 +163,7 @@ qs_rc qs_pqc_write(qs_json *j, const qs_jv *d, uint32_t c) {
     qs_json_arr_begin(j);
     for (uint32_t f = fs ? d->v[fs].first : 0; f; f = d->v[f].next) {
         const alg_info *a = alg_lookup(d, qs_jv_get(d, f, "algorithm"));
-        const qs_pqc_param *ps[QS_PQC_MAX_PARAMS];
+        qs_pqc_param ps[QS_PQC_MAX_PARAMS];
         uint32_t cnt[QS_PQC_MAX_PARAMS];
         unsigned ev_roles;
         uint32_t np = scan_finding(d, c, f, ps, QS_PQC_MAX_PARAMS, cnt, &ev_roles);
@@ -181,26 +199,32 @@ qs_rc qs_pqc_write(qs_json *j, const qs_jv *d, uint32_t c) {
         qs_json_arr_begin(j);
         for (uint32_t k = 0; k < np; k++) {
             qs_json_obj_begin(j);
-            qs_json_kstr(j, "name", ps[k]->name);
-            qs_json_ku64(j, "classical_security_bits", ps[k]->bits);
-            qs_json_kbool(j, "approximate", ps[k]->approx);
+            qs_json_kstr(j, "name", ps[k].name);
+            qs_json_ku64(j, "classical_security_bits", ps[k].bits);
+            qs_json_kbool(j, "approximate", ps[k].approx);
+            if (ps[k].relation) qs_json_kstr(j, "strength_relation", ps[k].relation);
             qs_json_ku64(j, "evidence_items", cnt[k]);
-            qs_json_kstr(j, "source", ps[k]->source);
+            qs_json_kstr(j, "source", ps[k].source);
             qs_json_obj_end(j);
         }
         qs_json_arr_end(j);
         if (np == 0)
             qs_json_kstr(j, "parameters_note", strcmp(a->alg, "RSA") == 0 || strcmp(a->alg, "FFDH") == 0 || strcmp(a->alg, "DSA") == 0
-                                                   ? "key size not determined: the evidence names the algorithm, not a key"
+                                                   ? "key size not determined: this evidence names the algorithm, not a key"
                                                    : "curve not determined by the evidence");
+        /* IR 8547 Tables 2 and 4 start at 112 bits; SP 800-57 Pt1 r5 Table 4, row "< 112" */
+        int below = np == 1 && ps[0].bits < 112;
+        if (below)
+            qs_json_kstr(j, "already_disallowed", "below 112 bits of security: applying protection (signing, key exchange) is already disallowed; "
+                                                  "processing existing data is legacy use (SP 800-57 Pt1 r5 Table 4)");
         qs_json_key(j, "nist_ir_8547");
         qs_json_obj_begin(j);
-        qs_json_kbool(j, "listed", a->listed);
-        qs_json_kstr(j, "where", a->where);
+        qs_json_kbool(j, "listed", a->listed && !below);
+        qs_json_kstr(j, "where", below ? "not in Tables 2 and 4: they start at 112 bits of security" : a->where);
         qs_json_key(j, "deprecated_after");
-        if (a->listed) qs_json_u64(j, 2030); else qs_json_null(j);
+        if (a->listed && !below) qs_json_u64(j, 2030); else qs_json_null(j);
         qs_json_key(j, "disallowed_after");
-        if (a->listed) qs_json_u64(j, 2035); else qs_json_null(j);
+        if (a->listed && !below) qs_json_u64(j, 2035); else qs_json_null(j);
         qs_json_obj_end(j);
         qs_json_kstr(j, "harvest_now_decrypt_later",
                      !(r & R_KE) ? "does not apply: signatures (IR 8547 Sec. 3.1.3: authentication may transition at a different time)"
@@ -253,11 +277,13 @@ void qs_pqc_print(FILE *f, const char *report_json, size_t len) {
         for (uint32_t y = pp ? d.v[pp].first : 0; y; y = d.v[y].next, k++) {
             span s = sp(&d, qs_jv_get(&d, y, "name"));
             uint32_t b = qs_jv_get(&d, y, "classical_security_bits"), ap = qs_jv_get(&d, y, "approximate");
-            fprintf(f, "%s%.*s %s%llu-bit", k ? ", " : " | ", (int)s.n, s.p, ap && d.v[ap].type == QS_JV_TRUE ? "~" : "",
+            uint32_t rl = qs_jv_get(&d, y, "strength_relation");
+            fprintf(f, "%s%.*s %s%llu-bit", k ? ", " : " | ", (int)s.n, s.p, ap && d.v[ap].type == QS_JV_TRUE ? "~" : !rl ? "" : qs_jv_str_is(&d, rl, "at least") ? ">=" : "<=",
                     (unsigned long long)(b ? d.v[b].u : 0));
         }
         uint32_t n = qs_jv_get(&d, x, "nist_ir_8547"), li = n ? qs_jv_get(&d, n, "listed") : 0;
-        if (li && d.v[li].type == QS_JV_TRUE) fputs(" | NIST: deprecated after 2030, disallowed after 2035", f);
+        if (qs_jv_get(&d, x, "already_disallowed")) fputs(" | NIST: already disallowed (below 112-bit)", f);
+        else if (li && d.v[li].type == QS_JV_TRUE) fputs(" | NIST: deprecated after 2030, disallowed after 2035", f);
         else fputs(" | NIST IR 8547: not named", f);
         uint32_t h = qs_jv_get(&d, x, "harvest_now_decrypt_later");
         span hs = sp(&d, h);

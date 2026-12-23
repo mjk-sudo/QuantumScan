@@ -36,6 +36,10 @@ Sources:
 - **S22** ECMA-335, "Common Language Infrastructure (CLI)", 6th edition, June 2012, ecma-international.org PDF, SHA-256 8c1decf6…b1d6; text via pdftotext. Fetched 2026-12-23.
 - **S23** .NET type names: public types of mscorlib.dll and System.Core.dll (.NET Framework v4.0.30319) read with System.Reflection.Metadata, and the .NET 9.0.11 reference pack `System.Security.Cryptography.xml` (SHA-256 6dd27d7e452b3edf…), both installed on this PC. Read 2026-12-23.
 - **S20** NIST SP 800-57 Part 1 Rev. 5, "Recommendation for Key Management: Part 1 - General" (May 2020), nvlpubs.nist.gov PDF, SHA-256 cc323910…b7ad; text via pdftotext. Fetched 2026-12-21.
+- **S24** RFC 5280 (X.509 profile, §4.1), rfc-editor.org text, SHA-256 a2f2628c0a83b873fc4786abd921f9b2c02395954b655d190bf16b831633345d; RFC 5958 (PKCS#8, §2), SHA-256 82778b9ce7b34f02b5ae9777bfb9e42579744aebd2e1479f476513864525af67. Fetched 2026-12-23.
+- **S25** RFC 7468 (PEM labels), SHA-256 0b2c3c2087cc0b099789c90e61c0208e87b25793f0ce40090979e8c734b3d989; RFC 8017 (PKCS#1, App. A.1), SHA-256 1e72dc473d18df3fc5598cdc12795a9f18f36f1aef15abc23a55eb0d58151d11. Fetched 2026-12-23.
+- **S26** Windows SDK 10.0.26100.0 headers on this PC: bcrypt.h 467, 468, 470, 492 (RSA blob magics and header), wincrypt.h 302, 307, 474, 475, 895, 952, 959, 1649 (CryptoAPI blobs), wintrust.h 1203 (SPC_INDIRECT_DATA).
+- **S27** NETFXSDK 4.8 StrongName.h 31-36 (PublicKeyBlob).
 
 ---
 

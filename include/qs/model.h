@@ -141,6 +141,7 @@ typedef struct qs_evidence {
     uint32_t rule_id;
     uint16_t rule_version;
     uint64_t length;
+    uint32_t param;       /* KEY_MATERIAL: modulus bits (SPEC D36), else 0 */
     uint32_t text;        /* pool offset of a NUL-terminated label, or QS_NO_TEXT */
     uint8_t sha256[32];
 } qs_evidence;

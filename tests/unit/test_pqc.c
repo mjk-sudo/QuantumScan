@@ -149,13 +149,65 @@ static void parameters(void) {
     uint32_t pd = qs_jv_get(&g_out, nth(fs, 5), "parameters");
     QS_CHECK(qs_jv_str_is(&g_out, qs_jv_get(&g_out, nth(pd, 0), "name"), "edwards25519"));
     /* qs_pqc_params agrees */
-    const qs_pqc_param *pp[QS_PQC_MAX_PARAMS];
+    qs_pqc_param pp[QS_PQC_MAX_PARAMS];
     uint32_t f0 = g_d.v[qs_jv_get(&g_d, g_c, "findings")].first;
     QS_CHECK_EQ_U64(qs_pqc_params(&g_d, g_c, f0, pp, QS_PQC_MAX_PARAMS), 2);
-    QS_CHECK_STR_EQ(pp[0]->curve, "secp256r1");
-    QS_CHECK_STR_EQ(pp[1]->curve, "secp521r1");
+    QS_CHECK_STR_EQ(pp[0].curve, "secp256r1");
+    QS_CHECK_STR_EQ(pp[1].curve, "secp521r1");
     QS_CHECK_EQ_U64(qs_pqc_params(&g_d, g_c, f0, pp, 1), 1); /* respects max */
     done();
+}
+
+/* SPEC D36: a finding with param = modulus bits; SP 800-57 Pt1 r5 Table 2 rows and the sizes between them */
+static void rsa_sizes(void) {
+    static const struct { uint32_t k, bits; const char *rel, *printed; } T[] = {
+        {512, 80, "at most", "RSA-512 <=80-bit"},    {1023, 80, "at most", "RSA-1023 <=80-bit"}, {1024, 80, NULL, "RSA-1024 80-bit"},
+        {2047, 80, "at least", "RSA-2047 >=80-bit"}, {2048, 112, NULL, "RSA-2048 112-bit"},      {3072, 128, NULL, "RSA-3072 128-bit"},
+        {4096, 128, "at least", "RSA-4096 >=128-bit"}, {7680, 192, NULL, "RSA-7680 192-bit"},    {15360, 256, NULL, "RSA-15360 256-bit"},
+        {16384, 256, "at least", "RSA-16384 >=256-bit"}};
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
+        char rep[600], doc[8192], out[2048];
+        int n = snprintf(rep, sizeof rep, "{\"evidence\":[{\"id\":0,\"rule\":{\"id\":1004}},{\"id\":1,\"rule\":{\"id\":1004}}],"
+                         "\"findings\":[{\"id\":0,\"algorithm\":\"RSA\",\"param\":%u,\"evidence\":[0,1]}]}", T[i].k);
+        qs_jv d, w;
+        qs_json j;
+        QS_REQUIRE(qs_jv_parse(&d, rep, (size_t)n, 0) == 0);
+        qs_json_init(&j, 0, 0);
+        uint32_t f = d.v[qs_jv_get(&d, 0, "findings")].first;
+        qs_pqc_param p[QS_PQC_MAX_PARAMS];
+        QS_CHECK_EQ_U64(qs_pqc_params(&d, 0, f, p, QS_PQC_MAX_PARAMS), 1);
+        QS_CHECK(p[0].bits == T[i].bits && p[0].curve == NULL);
+        QS_CHECK_EQ_U64(qs_pqc_params(&d, 0, f, p, 0), 0);
+        QS_REQUIRE(qs_jv_parse(&w, "{}", 2, 0) == 0);
+        qs_jv_free(&w);
+        /* node 0 is the canonical part here; qs_pqc_write wants a non-zero node, so nest it */
+        qs_jv_free(&d);
+        n = snprintf(doc, sizeof doc, "{\"canonical\":%s}", rep);
+        QS_REQUIRE(qs_jv_parse(&d, doc, (size_t)n, 0) == 0);
+        QS_REQUIRE(qs_pqc_write(&j, &d, qs_jv_get(&d, 0, "canonical")) == QS_RC_OK && qs_json_finish(&j) == QS_RC_OK);
+        char rel[40];
+        snprintf(rel, sizeof rel, "\"strength_relation\":\"%s\"", T[i].rel ? T[i].rel : "");
+        QS_CHECK((strstr(j.buf, "strength_relation") != NULL) == (T[i].rel != NULL) && (!T[i].rel || strstr(j.buf, rel)));
+        QS_CHECK(strstr(j.buf, "\"evidence_items\":2") != NULL && strstr(j.buf, "parameters_note") == NULL);
+        static char full[1 << 15];
+        n = snprintf(full, sizeof full, "{\"pqc_assessment\":%.*s}", (int)j.len, j.buf);
+        FILE *t = tmpfile();
+        QS_REQUIRE(t != NULL);
+        qs_pqc_print(t, full, (size_t)n);
+        rewind(t);
+        out[fread(out, 1, sizeof out - 1, t)] = 0;
+        fclose(t);
+        char want[64];
+        snprintf(want, sizeof want, "| %s |", T[i].printed);
+        QS_CHECK(strstr(out, want) != NULL);
+        /* below 112 bits: already disallowed (SP 800-57 Table 4), not "after 2030" */
+        int low = T[i].k < 2048;
+        QS_CHECK((strstr(j.buf, "already_disallowed") != NULL) == low);
+        QS_CHECK((strstr(j.buf, "\"listed\":false") != NULL) == low && (strstr(j.buf, "\"disallowed_after\":null") != NULL) == low);
+        QS_CHECK((strstr(out, "already disallowed (below 112-bit)") != NULL) == low && (strstr(out, "deprecated after 2030") != NULL) == !low);
+        qs_jv_free(&d);
+        qs_json_free(&j);
+    }
 }
 
 static void print_line(void) {
@@ -193,4 +245,4 @@ static void refusals(void) {
     fclose(f);
 }
 
-QS_TEST_MAIN(QS_T(roles_and_dates), QS_T(parameters), QS_T(print_line), QS_T(refusals))
+QS_TEST_MAIN(QS_T(roles_and_dates), QS_T(parameters), QS_T(rsa_sizes), QS_T(print_line), QS_T(refusals))

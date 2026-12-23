@@ -42,6 +42,7 @@
 #include <wchar.h>
 
 #include "proto.h"
+#include "qs/analyze.h"
 #include "qs/cbom.h"
 #include "qs/depmap.h"
 #include "qs/impact.h"
@@ -546,6 +547,12 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
     qs_jv_str_copy(d, qs_jv_get(d, f, "strength"), st, sizeof st);
     qs_jv_str_copy(d, qs_jv_get(d, f, "reachability"), re, sizeof re);
     qs_jv_str_copy(d, qs_jv_get(d, f, "runtime"), rt, sizeof rt);
+    uint32_t pn = qs_jv_get(d, f, "param"), rl = qs_jv_get(d, f, "rule"), ri = rl ? qs_jv_get(d, rl, "id") : 0;
+    if (pn && d->v[pn].type == QS_JV_INT && d->v[pn].u) { /* SPEC D36 */
+        size_t al = strlen(alg);
+        snprintf(alg + al, sizeof alg - al, "-%llu%s", (unsigned long long)d->v[pn].u,
+                 ri && d->v[ri].type == QS_JV_INT && d->v[ri].u == QS_RULE_PRIVATE_KEY ? " PRIVATE" : "");
+    }
     uint32_t evs = qs_jv_get(d, f, "evidence");
     uint32_t nev = evs ? d->v[evs].count : 0;
     (void)rt; /* always NOT_TESTED: the file is never run (stated once, below the results) */
@@ -557,7 +564,13 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
             uint32_t id = qs_jv_get(d, x, "id");
             if (id && d->v[id].type == QS_JV_INT && d->v[id].u == d->v[e].u) {
                 char text[96], kind[24];
-                qs_jv_str_copy(d, qs_jv_get(d, x, "text"), text, sizeof text);
+                uint32_t kf = qs_jv_get(d, x, "key_form"), ke = qs_jv_get(d, x, "key_encoding");
+                qs_jv_str_copy(d, kf ? kf : qs_jv_get(d, x, "text"), text, sizeof text);
+                if (kf && ke) {
+                    size_t tl = strlen(text);
+                    text[tl] = ' ';
+                    qs_jv_str_copy(d, ke, text + tl + 1, sizeof text - tl - 1);
+                }
                 qs_jv_str_copy(d, qs_jv_get(d, x, "kind"), kind, sizeof kind);
                 uint32_t loc = qs_jv_get(d, x, "location"), fo = qs_jv_get(d, loc, "file_offset");
                 fprintf(g_human, "        %-13s \"%s\" at file offset 0x%llX\n", kind, text,
@@ -1191,7 +1204,7 @@ int wmain(int argc, wchar_t **argv) {
         "analysis failed or input unsupported for at least one input"};
     fprintf(g_human, "exit %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
                      "data-flow analysis, "
-                     "DER key walk, .NET IL (only type references are read), runtime observation, non-ASCII strings, signature validity\n"
+                     "keys other than RSA, .NET IL (only type references are read), runtime observation, non-ASCII strings, signature validity\n"
                      "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n"
                      "runtime: not tested by design: QuantumScan never runs a scanned file (it may be hostile); "
                      "every finding is static evidence\n",

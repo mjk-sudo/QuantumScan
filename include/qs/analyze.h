@@ -35,6 +35,9 @@ extern "C" {
 #define QS_RULE_API_DEPENDENCY 1001u
 #define QS_RULE_IMPLEMENTATION 1002u
 #define QS_RULE_CODE_REFERENCE 1003u /* M3: reference evidence and reachability (SPEC D20) */
+#define QS_RULE_KEY 1004u         /* SPEC D36: RSA public key or certificate stored in the file */
+#define QS_RULE_PRIVATE_KEY 1005u /* SPEC D36: RSA private key stored in the file */
+#define QS_ANALYZE_MAX_KEYS 4096u  /* budget: more => BYTE_SCAN PARTIAL(BUDGET_EXHAUSTED) */
 #define QS_CODE_REFS_PER_EVIDENCE 3u   /* reference evidence items reported per referenced evidence */
 #define QS_RULE_DB_MATCH_VERSION 1u
 #define QS_ANALYZE_MAX_MATCHES 200000u /* budget: more => BYTE_SCAN PARTIAL(BUDGET_EXHAUSTED) */
