@@ -116,7 +116,7 @@ for the arguments of eight Windows crypto functions: back through jumps and into
 "followed": the value is passed on some path). A value that comes from a handle, a variable or an indirect call is
 reported as not determined. For .NET files the calls of every
 method to public-key types are read, with a key size if it is a constant right at the call; values from variables and
-crypto written in .NET itself are not followed. Key sizes are reported for RSA, elliptic-curve (P-256, P-384,
+most crypto written in .NET itself are not followed. BouncyCastle is recognised, as a library, in callers and copied into a program. Key sizes are reported for RSA, elliptic-curve (P-256, P-384,
 P-521), DSA and DH keys and certificates stored in the file, and for Ed25519/X25519 keys in PEM text; not for keys on
 other curves, encrypted keys, or keys made or loaded at run time. ML-KEM, ML-DSA and SLH-DSA are reported as present,
 which does not show that the program uses them. Imports by ordinal and functions looked up at run time are not named. A finding means the evidence is present in the file, not that the

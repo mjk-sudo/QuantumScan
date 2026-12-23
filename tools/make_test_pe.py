@@ -129,6 +129,40 @@ def clr_pe():
                  dirs={14: (0x1000, 72)})
 
 
+def clr_defs_pe():
+    """A .NET image that defines types itself (SPEC D47): see test_analyze.c clr_defs()."""
+    types = [("My", "App", ["2802000006" "2A"]), ("Pre.Org.Test.Crypto", "RsaEngine", ["2A"]), ("Org.Test.Crypto", "Dh", ["2803000006" "2A"]),
+             ("Org.Test.Crypto", "Empty", [None]), ("System.Test", "Sys", ["2A"]), ("XOrg.Test.Crypto", "Near", ["2A"]), ("Org.Test.Crypto", "Dh", ["2A"])]
+    heap, idx = bytearray(b"\0"), {}
+    for t in ["m.exe", "String", "System", "Run"] + [s for a, b, _ in types for s in (a, b)]:
+        if t not in idx:
+            idx[t] = len(heap)
+            heap += t.encode() + b"\0"
+    heap += b"\0" * (-len(heap) % 4)
+    text, at, defs, methods = bytearray(0x400), 0x60, b"", b""
+    for a, b, bodies in types:
+        defs += struct.pack("<IHHHHH", 0, idx[b], idx[a], 0, 1, len(methods) // 14 + 1)
+        for il in bodies:
+            rva = 0
+            if il:
+                code = bytes.fromhex(il)
+                text[at] = len(code) << 2 | 2
+                text[at + 1:at + 1 + len(code)] = code
+                rva = 0x1000 + at
+                at += 1 + len(code)
+            methods += struct.pack("<IHHHHH", rva, 0, 0, idx["Run"], 0, 1)
+    tables = struct.pack("<IBBBBQQIIII", 0, 2, 0, 0, 1, 1 | 2 | 4 | 1 << 6, 0, 1, 1, len(types), len(methods) // 14)
+    tables += struct.pack("<HHHHH", 0, idx["m.exe"], 1, 0, 0) + struct.pack("<HHH", 0, idx["String"], idx["System"]) + defs + methods
+    tables += b"\0" * (-len(tables) % 4)
+    root = struct.pack("<IHHII", 0x424A5342, 1, 1, 0, 12) + b"v4.0.30319\0\0" + struct.pack("<HH", 0, 2)
+    root += struct.pack("<II", 64, len(tables)) + b"#~\0\0" + struct.pack("<II", 64 + len(tables), len(heap)) + b"#Strings\0\0\0\0"
+    md = root + tables + bytes(heap)
+    struct.pack_into("<IHHIII", text, 0, 72, 2, 5, 0x10A0, len(md), 1)
+    assert at <= 0xA0 and 0xA0 + len(md) <= 0x400
+    text[0xA0:0xA0 + len(md)] = md
+    return build([sec(".text", 0x1000, 0x400, 0x400, 0x400, TEXT, bytes(text))], machine=0x14C, magic=0x10B, dirs={14: (0x1000, 72)})
+
+
 def key_pe():
     """RSA key objects in the overlay of a small image (SPEC D36; RFC 8017 A.1, RFC 5280 4.1, bcrypt.h,
     StrongName.h). The moduli are made-up odd numbers: no real key. Layout: see test_analyze.c keys()."""
@@ -854,6 +888,7 @@ def main(out):
     case("valid_i386", build(one, machine=0x14C, magic=0x10B), "VALID", "NONE", "-", "600")
     m("valid_i386", 0x1000, 0x400, "OK", "FILE|RVA|SEC")
     case("clr_basic", clr_pe(), "VALID", "NONE", "-", "600")
+    case("clr_defs", clr_defs_pe(), "VALID", "NONE", "-", "800")
     case("key_rsa", key_pe(), "VALID", "NONE", "RAW_IN_HEADERS", "400")
     case("i386_numrva0", build(one, machine=0x14C, magic=0x10B, opt_size=96, num_rva=0), "VALID", "NONE", "-", "600")
     case("i386_opt_short", build(one, machine=0x14C, magic=0x10B, opt_size=95, num_rva=0), "MALFORMED", "OPT_HEADER_TOO_SMALL")

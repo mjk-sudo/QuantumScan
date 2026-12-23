@@ -7,6 +7,9 @@ instructions before the call that the oracle prints; a size that only the oracle
 because the oracle does not look at branches. Files are only read. Exit 1 on any difference."""
 import collections, glob, json, os, re, sys
 S = 'System.Security.Cryptography.'
+BC = 'Org.BouncyCastle.'
+PAIR = {'RSA': 'RSA', 'RSASSA-PSS': 'RSA', 'DSA': 'DSA', 'DH': 'FFDH', 'DIFFIEHELLMAN': 'FFDH', 'EC': 'EC_UNSPECIFIED', 'ECDH': 'ECDH', 'ECDHC': 'ECDH',
+        'ECDSA': 'ECDSA', 'ED25519': 'ED25519', 'X25519': 'X25519'}
 alg = {p[5]: p[2] for p in (l.rstrip('\n').split('\t') for l in open(sys.argv[2], encoding='utf-8')) if len(p) > 5 and p[1] == 'clrtype'}
 NAMES = {'RSA': 'RSA', 'DSA': 'DSA', 'ECDsa': 'ECDSA', 'ECDsaCng': 'ECDSA', 'ECDH': 'ECDH', 'ECDiffieHellman': 'ECDH', 'ECDiffieHellmanCng': 'ECDH'}
 CNG = {'RSA': ('RSA', 0), 'RSA_SIGN': ('RSA', 0), 'DH': ('FFDH', 0), 'DSA': ('DSA', 0), 'ECDSA': ('ECDSA', 0), 'ECDH': ('ECDH', 0),
@@ -19,6 +22,18 @@ def expect(t, member, p1, p2):
         m = re.fullmatch(r'ldc\.i4(?:\.s)? (-?\d+)', x)
         return int(m[1]) if m and 128 <= int(m[1]) <= 65535 else 0
     text = p1[6:] if p1.startswith('ldstr ') else ''
+    if t.startswith(BC):
+        up = text.upper()
+        if t == BC + 'Security.GeneratorUtilities' and member == 'GetKeyPairGenerator': return (PAIR[up], 0) if up in PAIR else None
+        if t == BC + 'Security.AgreementUtilities' and member in ('GetBasicAgreement', 'GetRawAgreement'):
+            return (PAIR[up], 0) if up in ('DH', 'DIFFIEHELLMAN', 'ECDH', 'ECDHC', 'X25519') else None
+        if t == BC + 'Security.CipherUtilities' and member == 'GetCipher': return ('RSA', 0) if up.split('/')[0] == 'RSA' else None
+        if t == BC + 'Security.SignerUtilities' and member == 'GetSigner':
+            m = re.fullmatch(r'(?:RAW|NONEWITH|[\w()-]+WITH|[\w-]+/)?(RSA|DSA|ECDSA|ED25519)(?:CTX|PH|ENCRYPTION|ANDMGF1|/PSS|SSA-PSS|PSS|WITH[\w-]+)?', up)
+            return (m[1], 0) if m else None
+        if t not in alg: return None
+        if member == '.ctor' and t.endswith('.RsaKeyGenerationParameters'): return alg[t], const(p2)
+        return alg[t], const(p2) if member == 'Init' and p1 == 'newobj ' + BC + 'Crypto.KeyGenerationParameters' else 0
     if t in alg:
         n = 0
         if member in ('.ctor', 'Create', 'set_KeySize'): n = const(p1) or (const(p2) if member == '.ctor' else 0)

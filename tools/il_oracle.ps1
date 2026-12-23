@@ -1,7 +1,7 @@
-# Reference list of .NET calls to System.Security.Cryptography members for tools/check_il.py (SPEC D46), made with
+# Reference list of .NET calls to System.Security.Cryptography and Org.BouncyCastle members for tools/check_il.py (SPEC D46), made with
 # Microsoft's own readers: System.Reflection.Metadata (metadata, method bodies) and System.Reflection.Emit.OpCodes.
 # usage: il_oracle.ps1 LISTFILE OUT.txt   (one path per line; the files are only read)
-# F<TAB>path<TAB>bodies<TAB>bad; C<TAB>rva<TAB>Namespace.Type (Outer/Nested)<TAB>member<TAB>Declaring.Type::Method<TAB>previous two instructions; N: no metadata; E: refused
+# F<TAB>path<TAB>bodies<TAB>bad; C<TAB>rva<TAB>Namespace.Type (Outer/Nested)<TAB>member<TAB>Declaring.Type::Method<TAB>previous two instructions<TAB>signature length; N: no metadata; E: refused
 param([string]$list,[string]$out)
 $b='C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin'
 $srm=(Get-ChildItem $b -Recurse -Filter System.Reflection.Metadata.dll | ? {$_.DirectoryName -match 'Bin$|Roslyn$'} | select -First 1).DirectoryName
@@ -27,8 +27,8 @@ public static class T {
      if(n<0||i+n>il.Length){ bad++; break; } if(n==1) v=(sbyte)il[i]; else if(n==4) v=BitConverter.ToInt32(il,i); i+=n;
      if(o.Value==0) continue; string txt=o.Name+(n==1||n==4?" "+v:""); if(o.Name=="ldstr") try{ txt="ldstr "+m.GetUserString(MetadataTokens.UserStringHandle(v&0xFFFFFF)).Replace("\t"," ").Replace("\n"," ").Replace("\r"," "); }catch(Exception){}
      if((o.Name=="call"||o.Name=="callvirt"||o.Name=="newobj"||o.Name=="ldftn"||o.Name=="ldvirtftn")&&(v>>24)==0x0A&&(v&0xFFFFFF)<=m.GetTableRowCount(TableIndex.MemberRef)){ var r=m.GetMemberReference(MetadataTokens.MemberReferenceHandle(v&0xFFFFFF));
-      if(r.Parent.Kind==HandleKind.TypeReference){ string tn=Name(m,(TypeReferenceHandle)r.Parent); if(tn.StartsWith("System.Security.Cryptography.")){ var td=m.GetTypeDefinition(md.GetDeclaringType()); string ns=m.GetString(td.Namespace);
-        sb.Append("C\t"+(md.RelativeVirtualAddress+first+at)+"\t"+tn+"\t"+m.GetString(r.Name)+"\t"+(ns==""?"":ns+".")+m.GetString(td.Name)+"::"+m.GetString(md.Name)+"\t"+p1+"\t"+p2+"\n"); } } }
+      if(r.Parent.Kind==HandleKind.TypeReference){ string tn=Name(m,(TypeReferenceHandle)r.Parent); if(o.Name=="newobj") txt="newobj "+tn; if(tn.StartsWith("System.Security.Cryptography.")||tn.StartsWith("Org.BouncyCastle.")){ var td=m.GetTypeDefinition(md.GetDeclaringType()); string ns=m.GetString(td.Namespace);
+        sb.Append("C\t"+(md.RelativeVirtualAddress+first+at)+"\t"+tn+"\t"+m.GetString(r.Name)+"\t"+(ns==""?"":ns+".")+m.GetString(td.Name)+"::"+m.GetString(md.Name)+"\t"+p1+"\t"+p2+"\t"+m.GetBlobReader(r.Signature).Length+"\n"); } } }
      p2=p1; p1=txt; } } }
   w.WriteLine("F\t"+p+"\t"+bodies+"\t"+bad); w.Write(sb.ToString().Replace("\n","\r\n")); } }
 '@

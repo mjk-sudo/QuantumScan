@@ -337,3 +337,13 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 | Table layouts TypeDef, Field, MethodDef, Param, InterfaceImpl, MemberRef; coded indexes; #US and #Blob lengths; tiny and fat method headers | VERIFIED | S22 II.22, II.24.2.4, II.24.2.6, II.25.4 |
 | Opcodes | VERIFIED: names and values of Table III.1 equal `System.Reflection.Emit.OpCodes`; operand sizes from the latter; `no.` (FE 19, one byte) only in the standard | S22 III.1.2.1, III.2.2 |
 | FieldPtr, MethodPtr, ParamPtr tables (03, 05, 07) | not in the standard: such a file's bodies are not read | S22 |
+
+## 20. BouncyCastle for .NET (SPEC D47), source S37
+
+- **S37** BouncyCastle.Cryptography 2.7.0 (nuget.org; SHA-512 equal to the catalogue's packageHash, SHA-256 f091ffccab4d03993e660bace277659a79dee0972f54d7f1f4bd46d680966241) and its source at tag release-2.7.0: GeneratorUtilities.cs, SignerUtilities.cs, AgreementUtilities.cs, CipherUtilities.cs, KeyGenerationParameters.cs, RsaKeyGenerationParameters.cs.
+
+| Fact | Status | Source |
+|---|---|---|
+| Type names in the DB are public types of all three builds of the package | VERIFIED with System.Reflection.Metadata | S37 |
+| Names accepted by the `*Utilities` methods, without regard to case | VERIFIED; all 367 names of the signer map are in `corpus/dotnet/bc1.cs`, `bc2.cs` | S37 |
+| `KeyGenerationParameters(SecureRandom, int strength)`: size of the keys in bits; `RsaKeyGenerationParameters(..., int strength, int certainty)` | VERIFIED | S37 |

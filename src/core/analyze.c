@@ -116,6 +116,10 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
             if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
             continue;
         }
+        if (target.kind == QS_EV_CLR_TYPEDEF) {
+            if (target.param && *reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
+            continue;
+        }
         if (target.kind == QS_EV_EXPORT) { /* an exported function is an entry root itself */
             *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
             continue;
@@ -347,6 +351,33 @@ static qs_rc managed_calls(qs_analysis *a, qs_buf f, const qs_pe_clr *clr, qs_il
     return rc;
 }
 
+/* SPEC D47: DB types that this file defines itself, with code (a crypto library, or one merged into a program).
+ * Not System.*: those types belong to .NET, whose own assemblies pass the work on to the operating system. */
+static uint32_t defined_types(qs_buf f, const qs_pe_clr *clr, const qs_sigdb *db, qs_il_def *defs, uint32_t *rows, const qs_db_entry **out) {
+    const qs_db_entry *want[QS_IL_MAX_DEFS];
+    uint32_t n_want = 0, n = 0;
+    for (uint32_t k = 0; k < db->n && n_want < QS_IL_MAX_DEFS; k++)
+        if (db->entries[k].kind == QS_PK_CLR_TYPE && (db->entries[k].pattern_len < 7 || memcmp(db->entries[k].pattern, "System.", 7) != 0))
+            want[n_want++] = &db->entries[k];
+    const char *ns, *name;
+    for (uint32_t i = 0; n_want && qs_il_type_def(f, clr, i, &ns, &name); i++) {
+        size_t a = strlen(ns), b = strlen(name);
+        for (uint32_t k = 0; a && b && k < n_want; k++) {
+            const qs_db_entry *e = want[k];
+            size_t en = e->pattern_len > b + 1 ? e->pattern_len - b - 1 : 0; /* length of the entry's namespace */
+            /* also behind a prefix: programs that carry a copy rename Org.X to My.App.Org.X */
+            if (en == 0 || en > a || (en < a && ns[a - en - 1] != '.') || e->pattern[en] != '.' || memcmp(e->pattern, ns + a - en, en) != 0 ||
+                memcmp(e->pattern + en + 1, name, b) != 0) continue;
+            qs_il_def_methods(f, clr, i, &defs[n]);
+            if (!defs[n].has_body) break;
+            rows[n] = i, out[n++] = e;
+            want[k] = want[--n_want]; /* one definition is enough */
+            break;
+        }
+    }
+    return n;
+}
+
 static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
                                const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code,
                                const qs_pe_clr *clr, const qs_pe_tables *t) {
@@ -542,7 +573,32 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     }
     if (rc == QS_RC_OK && dotnet) {
         qs_il_result il;
-        rc = qs_il_scan(f, &a->pe, clr, type_alg, &il);
+        qs_il_def defs[QS_IL_MAX_DEFS];
+        uint32_t def_row[QS_IL_MAX_DEFS], n_defs = 0;
+        const qs_db_entry *def_db[QS_IL_MAX_DEFS];
+        if (!budget_hit) n_defs = defined_types(f, clr, db, defs, def_row, def_db);
+        rc = qs_il_scan(f, &a->pe, clr, type_alg, defs, n_defs, &il);
+        for (uint32_t i = 0; rc == QS_RC_OK && !budget_hit && i < n_defs; i++) {
+            const qs_db_entry *e = def_db[i];
+            if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { budget_hit = 1; break; }
+            qs_evidence ev;
+            memset(&ev, 0, sizeof ev);
+            if (qs_pe_off_to_loc(&a->pe, clr->typedef_off + (uint64_t)def_row[i] * clr->typedef_size, &ev.loc) != QS_RC_OK) continue;
+            ev.kind = QS_EV_CLR_TYPEDEF;
+            ev.subtype = e->kind;
+            ev.strength = e->strength;
+            ev.rule_id = e->id;
+            ev.rule_version = QS_RULE_DB_MATCH_VERSION;
+            ev.length = clr->typedef_size;
+            ev.param = defs[i].called;
+            char text[160];
+            label(e, text, sizeof text);
+            uint32_t idx;
+            rc = qs_model_add_evidence(m, &ev, text, &idx);
+            if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
+            if (rc == QS_RC_OK && group_add(&impl_g[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+            exported[e->algorithm] = 1; /* as for a named export: the library's own name on code in this file */
+        }
         if (rc == QS_RC_OK) rc = managed_calls(a, f, clr, &il, api);
         if (rc == QS_RC_OK) {
             char text[160];

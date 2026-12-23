@@ -42,8 +42,19 @@ typedef struct qs_il_result {
     qs_il_call *calls;    /* in method order */
 } qs_il_result;
 
-/* c: ANALYZED for f. type_alg[i]: qs_algorithm of TypeRef row i, 0 for other types. Free the result in every case. */
-qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *type_alg, qs_il_result *o);
+/* SPEC D47: a type the file itself defines (TypeDef row), of interest to the caller */
+typedef struct qs_il_def {
+    uint32_t first, end;  /* its MethodDef rows [first, end) */
+    uint8_t has_body;     /* one of them has code in the file */
+    uint8_t called;       /* set by qs_il_scan: a method outside the type calls, creates or takes the address of one */
+} qs_il_def;
+#define QS_IL_MAX_DEFS 254u
+/* TypeDef row i (from 0): names ("" when unusable; not nested types, which have no namespace). 0: no such row. */
+int qs_il_type_def(qs_buf f, const qs_pe_clr *c, uint32_t i, const char **ns, const char **name);
+void qs_il_def_methods(qs_buf f, const qs_pe_clr *c, uint32_t i, qs_il_def *d);
+
+/* c: ANALYZED for f. defs may be NULL. type_alg[i]: qs_algorithm of TypeRef row i, 0 for other types. Free the result in every case. */
+qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *type_alg, qs_il_def *defs, uint32_t n_defs, qs_il_result *o);
 void qs_il_free(qs_il_result *o);
 /* "RSA::Create" / "Namespace.Type::Method"; 0 when a name is missing, too long or not printable ASCII. */
 int qs_il_member_name(qs_buf f, const qs_pe_clr *c, uint32_t member, char out[QS_IL_NAME]);

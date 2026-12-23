@@ -570,3 +570,12 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Of the 1,525 Framework files 1,519 are COMPLETE now (all were PARTIAL before D46), 6 are PARTIAL for packing indicators.
 - Planted bugs: 48 of 69 caught at first, 60 after more tests. Left: reads past the end that only a sanitizer sees, and checks that others repeat.
 - 30 minutes of fuzzing on 69e1f7a: fuzz_pe 68,412 inputs, fuzz_worker_proto 62,123,864, 0 crashes.
+- 30 minutes of fuzzing on f6c2f7f (data flow, D45): fuzz_pe 71,477 inputs, fuzz_worker_proto 43,325,989, 0 crashes.
+
+## BouncyCastle for .NET (SPEC D47, 2026-12-23)
+
+- Before: `Certes.dll`, a certificate client built on BouncyCastle, gave 0 findings and exit 0. Now RSA, ECDSA and EC, exit 1.
+- 25 real files (BouncyCastle 1.9, 2.2.1, 2.7.0, SSH.NET, Certes, WebPush, iText adapter, DocuSign; NuGet, hashes checked): 249,967 bodies, 544 calls, 0 files differ from Microsoft's reader (`tools/check_il.py`, whose name rules are written separately).
+- Known answers (`corpus/dotnet/bc1.cs`, `bc2.cs`, .NET 9 compiler, with and without optimisation): 386 of 386, among them all 367 names of the library's signer map.
+- `VS.Renci.SshNet.dll` (Visual Studio) carries a copy of parts of BouncyCastle under `Renci.SshNet.Security.Org.BouncyCastle`: the reason for the prefix rule.
+- Planted bugs: 31 of 46 caught at first, 41 after more tests. Left: two that cannot change a result, one bound that hostile tables alone reach, one for mixed native methods, one for a namespace that no DB row has.

@@ -22,7 +22,7 @@ static void w16(uint32_t v) { g_f[g_n++] = (uint8_t)v, g_f[g_n++] = (uint8_t)(v 
 static void w32(uint32_t v) { w16(v & 0xFFFF), w16(v >> 16); }
 static void wx(uint32_t v, int wide) { if (wide) w32(v); else w16(v); }
 
-static char g_str[2048];
+static char g_str[4096];
 static uint32_t g_str_n;
 static uint32_t str(const char *s) {
     uint32_t at = g_str_n;
@@ -32,12 +32,14 @@ static uint32_t str(const char *s) {
 }
 
 /* TypeRef rows from 1 */
-enum { T_RSA = 1, T_CSP, T_CNGALG, T_ASYM, T_CONFIG, T_CURVE, T_NAMED, T_OTHER, T_FAKE, T_FAKE_CNG, T_NOT_CURVES, T_RSA_CURVES, T_LOOSE, T_N = T_LOOSE };
-static const uint8_t k_alg[T_N] = {QS_ALG_RSA};
+enum { T_RSA = 1, T_CSP, T_CNGALG, T_ASYM, T_CONFIG, T_CURVE, T_NAMED, T_OTHER, T_FAKE, T_FAKE_CNG, T_NOT_CURVES, T_RSA_CURVES, T_LOOSE,
+       T_STRENGTH, T_RSA_STRENGTH, T_RSA_PAIR, T_GEN_U, T_SIGN_U, T_CIPH_U, T_AGREE_U, T_FAKE_U, T_FAKE_STRENGTH, T_STR_NS, T_STR_NAME, T_SIGN_NS, T_N = T_SIGN_NS };
+static const uint8_t k_alg[T_N] = {[0] = QS_ALG_RSA, [T_RSA_STRENGTH - 1] = QS_ALG_RSA, [T_RSA_PAIR - 1] = QS_ALG_RSA};
 /* signatures: offsets in the #Blob heap built below */
-enum { S_NONE = 1, S_I = 5, S_IC = 10, S_S = 17, S_SO = 22, S_FIELD = 29, S_STATIC_I = 32, S_STATIC_S = 38, S_LONG = 44 };
+enum { S_NONE = 1, S_I = 5, S_IC = 10, S_S = 17, S_SO = 22, S_FIELD = 29, S_STATIC_I = 32, S_STATIC_S = 38, S_LONG = 44, S_CI = 52, S_CCII = 59, S_C = 69 };
 static const uint8_t k_blob[] = {0, 3, 0x20, 0, 1, 4, 0x20, 1, 1, 8, 6, 0x20, 2, 1, 8, 0x12, 9, 4, 0x20, 1, 1, 0x0E, 6, 0, 2, 0x1C, 0x0E, 0x1D, 0x1C, 2, 6, 8,
-                                 5, 0, 1, 0x12, 5, 8, 5, 0, 1, 0x12, 5, 0x0E, 7, 0x20, 4, 1, 8, 8, 8, 8};
+                                 5, 0, 1, 0x12, 5, 8, 5, 0, 1, 0x12, 5, 0x0E, 7, 0x20, 4, 1, 8, 8, 8, 8,
+                                 6, 0x20, 2, 1, 0x12, 5, 8, 9, 0x20, 4, 1, 0x12, 5, 0x12, 5, 8, 8, 5, 0x20, 1, 1, 0x12, 5};
 /* MemberRef rows from 1 */
 static const struct { uint32_t type, tag; const char *name; uint32_t sig; } k_mem[] = {
     {T_RSA, 1, ".ctor", S_I}, {T_RSA, 1, "Create", S_STATIC_I}, {T_RSA, 1, ".ctor", S_IC}, {T_CSP, 1, ".ctor", S_NONE},                  /* 1-4 */
@@ -45,10 +47,16 @@ static const struct { uint32_t type, tag; const char *name; uint32_t sig; } k_me
     {T_NAMED, 1, "get_nistP384", S_NONE}, {T_RSA, 1, "Field", S_FIELD}, {T_RSA, 0, ".ctor", S_I}, {T_RSA, 1, "Sign", S_I},                /* 9-12 */
     {T_RSA, 1, ".ctor", S_LONG}, {T_OTHER, 1, ".ctor", S_NONE}, {T_FAKE, 1, "get_nistP384", S_NONE}, {T_CNGALG, 1, "get_Sha256", S_NONE},  /* 13-16 */
     {T_CSP, 1, ".ctor", S_I}, {T_NAMED, 1, "get_nistP999", S_NONE}, {T_RSA, 1, "Create", 200}, {T_RSA, 1, "set_KeySize", S_I},             /* 17-20 */
-    {T_FAKE_CNG, 1, "get_ECDsaP256", S_NONE}, {T_NOT_CURVES, 1, "get_nistP384", S_NONE}, {T_RSA_CURVES, 1, "get_nistP384", S_NONE}, {T_LOOSE, 1, "get_nistP384", S_NONE}}; /* 21-24 */
+    {T_FAKE_CNG, 1, "get_ECDsaP256", S_NONE}, {T_NOT_CURVES, 1, "get_nistP384", S_NONE}, {T_RSA_CURVES, 1, "get_nistP384", S_NONE}, {T_LOOSE, 1, "get_nistP384", S_NONE}, /* 21-24 */
+    {T_GEN_U, 1, "GetKeyPairGenerator", S_STATIC_S}, {T_SIGN_U, 1, "GetSigner", S_STATIC_S}, {T_CIPH_U, 1, "GetCipher", S_STATIC_S},      /* 25-27 */
+    {T_AGREE_U, 1, "GetBasicAgreement", S_STATIC_S}, {T_FAKE_U, 1, "GetKeyPairGenerator", S_STATIC_S}, {T_STRENGTH, 1, ".ctor", S_CI},    /* 28-30 */
+    {T_RSA_STRENGTH, 1, ".ctor", S_CCII}, {T_RSA_PAIR, 1, "Init", S_C}, {T_FAKE_STRENGTH, 1, ".ctor", S_CI}, {T_RSA_PAIR, 1, "Other", S_C}, /* 31-34 */
+    {T_RSA_PAIR, 1, ".ctor", S_I}, {T_STR_NS, 1, ".ctor", S_CI}, {T_STR_NAME, 1, ".ctor", S_CI}, {T_STRENGTH, 1, ".ctor", S_IC},
+    {T_RSA_STRENGTH, 1, ".ctor", S_LONG}, {T_SIGN_U, 1, "GetOther", S_STATIC_S}, {T_CIPH_U, 1, "GetSigner", S_STATIC_S}, {T_SIGN_NS, 1, "GetSigner", S_STATIC_S}};                                                                                                      /* 35 */
 #define N_MEM (sizeof k_mem / sizeof k_mem[0])
 /* #US: "RSA" 1, "DH" 9, "AES" 15, "ECDSA_P384" 23, "ECDsa" 45, "R\u0153A" 57, "RSA" with a 2-byte length 65, without its last byte 74 */
-static const char k_us[] = "\0\7R\0S\0A\0\0\5D\0H\0\0\7A\0E\0S\0\0\x15" "E\0C\0D\0S\0A\0_\0P\0" "3\0" "8\0" "4\0\0\x0B" "E\0C\0D\0s\0a\0\0\7R\0\x53\1A\0\1\x80\7R\0S\0A\0\0\6R\0S\0A";
+static const char k_us[] = "\0\7R\0S\0A\0\0\5D\0H\0\0\7A\0E\0S\0\0\x15" "E\0C\0D\0S\0A\0_\0P\0" "3\0" "8\0" "4\0\0\x0B" "E\0C\0D\0s\0a\0\0\7R\0\x53\1A\0\1\x80\7R\0S\0A\0\0"
+    "\x15" "r\0" "s\0" "a\0" "/\0" "N\0" "o\0" "n\0" "e\0" "/\0" "X\0\0" "\x1d" "S\0" "H\0" "A\0" "-\0" "2\0" "5\0" "6\0" "w\0" "i\0" "t\0" "h\0" "R\0" "S\0" "A\0\0" "\x1f" "s\0" "h\0" "a\0" "2\0" "5\0" "6\0" "w\0" "i\0" "t\0" "h\0" "e\0" "c\0" "d\0" "s\0" "a\0\0" "\x17" "S\0" "H\0" "A\0" "1\0" "w\0" "i\0" "t\0" "h\0" "D\0" "S\0" "A\0\0" "\x0f" "E\0" "d\0" "2\0" "5\0" "5\0" "1\0" "9\0\0" "\x13" "M\0" "L\0" "-\0" "D\0" "S\0" "A\0" "-\0" "6\0" "5\0\0" "\x05" "E\0" "C\0\0" "\x0d" "x\0" "2\0" "5\0" "5\0" "1\0" "9\0\0" "\x09" "R\0" "S\0" "A\0" "X\0\0" "\6R\0S\0A"; /* the last string moved to 248 */
 
 typedef struct shape { int wide_str, wide_blob, bad_table, fields; } shape;
 
@@ -57,8 +65,12 @@ static void image(const char *const *il, uint32_t n, shape s) {
     static const char *const type[T_N][2] = {{"RSA", "System.Security.Cryptography"}, {"CspParameters", "System.Security.Cryptography"},
         {"CngAlgorithm", "System.Security.Cryptography"}, {"AsymmetricAlgorithm", "System.Security.Cryptography"}, {"CryptoConfig", "System.Security.Cryptography"},
         {"ECCurve", "System.Security.Cryptography"}, {"NamedCurves", ""}, {"Object", "System"}, {"NamedCurves", ""},
-        {"CngAlgorithm", "My.Space"}, {"NotCurves", ""}, {"NamedCurves", ""}, {"NamedCurves", ""}};
-    static const uint16_t scope[T_N] = {2, 2, 2, 2, 2, 2, T_CURVE << 2 | 3, 2, T_OTHER << 2 | 3, 2, T_CURVE << 2 | 3, T_RSA << 2 | 3, T_CURVE << 2 | 2};
+        {"CngAlgorithm", "My.Space"}, {"NotCurves", ""}, {"NamedCurves", ""}, {"NamedCurves", ""},
+        {"KeyGenerationParameters", "Org.BouncyCastle.Crypto"}, {"RsaKeyGenerationParameters", "Org.BouncyCastle.Crypto.Parameters"},
+        {"RsaKeyPairGenerator", "Org.BouncyCastle.Crypto.Generators"}, {"GeneratorUtilities", "Org.BouncyCastle.Security"}, {"SignerUtilities", "Org.BouncyCastle.Security"},
+        {"CipherUtilities", "Org.BouncyCastle.Security"}, {"AgreementUtilities", "Org.BouncyCastle.Security"}, {"GeneratorUtilities", "My.Space"}, {"KeyGenerationParameters", "My.Space"},
+        {"KeyGenerationParameters", "Org.BouncyCastle.Other"}, {"OtherParameters", "Org.BouncyCastle.Crypto"}, {"SignerUtilities", "Org.BouncyCastle.Other"}};
+    static const uint16_t scope[T_N] = {2, 2, 2, 2, 2, 2, T_CURVE << 2 | 3, 2, T_OTHER << 2 | 3, 2, T_CURVE << 2 | 3, T_RSA << 2 | 3, T_CURVE << 2 | 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};
     uint32_t sn[T_N], ss[T_N], mn[N_MEM], rva[64], at = BODY;
     memset(g_f, 0, sizeof g_f);
     memset(g_rows, 0, sizeof g_rows);
@@ -128,7 +140,7 @@ static void scan(void) {
     QS_REQUIRE(qs_pe_clr_parse(f, &g_pe, &c) == QS_RC_OK);
     if (c.info.status != QS_TBL_ANALYZED) printf("  metadata: %s\n", qs_tbl_reason_name((qs_tbl_reason)c.info.reason));
     QS_REQUIRE(c.info.status == QS_TBL_ANALYZED);
-    QS_REQUIRE(qs_il_scan(f, &g_pe, &c, k_alg, &g_r) == QS_RC_OK);
+    QS_REQUIRE(qs_il_scan(f, &g_pe, &c, k_alg, NULL, 0, &g_r) == QS_RC_OK);
     for (uint32_t i = 0; i < g_r.n_calls && strlen(g_got) < 3000; i++) {
         char a[QS_IL_NAME], b[QS_IL_NAME];
         const qs_il_call *k = &g_r.calls[i];
@@ -208,13 +220,79 @@ static void names(void) {
     one("281700000A2A", "");                                  /* RSA.NamedCurves */
     one("281800000A2A", "");                                  /* a NamedCurves outside any type */
     one("7241000070280500000A2A", "AsymmetricAlgorithm::Create=RSA:0");
-    one("724A000070280500000A2A", "");
+    one("72F8000070280500000A2A", "");
     one("7E01000070280500000A2A", "");                        /* ldsfld */
     one("720100007025280600000A2A", "");                      /* dup */
     one(K2048 "FE060200000A2A", "RSA::Create=RSA:0");         /* its address, not a call */
     one("281900000A2A", "");                                  /* past the MemberRef rows */
     one("FE060200000A2A", "RSA::Create=RSA:0");               /* ldftn */
     one(K2048 "7B0100000A2A", "");                            /* ldfld */
+}
+
+static void bouncy(void) {
+    one("72DA000070281900000A2A", "GeneratorUtilities::GetKeyPairGenerator=EC_UNSPECIFIED:0");
+    one("72E0000070281900000A2A", "GeneratorUtilities::GetKeyPairGenerator=X25519:0");
+    one("72C6000070281900000A2A", "");
+    one("7260000070281900000A2A", ""); /* a signer name */
+    one("7260000070281A00000A2A", "SignerUtilities::GetSigner=RSA:0");
+    one("727E000070281A00000A2A", "SignerUtilities::GetSigner=ECDSA:0");
+    one("729E000070281A00000A2A", "SignerUtilities::GetSigner=DSA:0");
+    one("72B6000070281A00000A2A", "SignerUtilities::GetSigner=ED25519:0");
+    one("72C6000070281A00000A2A", "");
+    one("724A000070281B00000A2A", "CipherUtilities::GetCipher=RSA:0");
+    one("72EE000070281B00000A2A", "");
+    one("7260000070281B00000A2A", "");
+    one("72E0000070281C00000A2A", "AgreementUtilities::GetBasicAgreement=X25519:0");
+    one("72DA000070281C00000A2A", "");
+    one("7209000070281C00000A2A", "AgreementUtilities::GetBasicAgreement=FFDH:0");
+    one("72DA000070281D00000A2A", ""); /* the same names in My.Space */
+    one(K2048 "731E00000A" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:2048"); /* new KeyGenerationParameters(r, 2048) */
+    one(K2048 "731E00000A00" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:2048");
+    one(K2048 "731E00000A" "14" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:0"); /* not directly before */
+    one(K2048 "731E00000A" "26" "6F2000000A" "2A", "RsaKeyPairGenerator::Init=RSA:0");
+    one(K2048 "732100000A" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:0"); /* My.Space.KeyGenerationParameters */
+    one(K2048 "731E00000A" "2B00" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:0"); /* a branch target between */
+    one("02" "731E00000A" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:0");
+    one(K2048 "731E00000A" "6F2200000A2A", "RsaKeyPairGenerator::Other=RSA:0");
+    one(K2048 "1F64" "731F00000A2A", "RsaKeyGenerationParameters::.ctor=RSA:2048");
+    one(K2048 "02" "731F00000A2A", "RsaKeyGenerationParameters::.ctor=RSA:0");
+    one(K2048 "732300000A2A", "RsaKeyPairGenerator::.ctor=RSA:0"); /* one number, but not a documented size */
+    one(K2048 "732400000A" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:0"); /* KeyGenerationParameters of another namespace */
+    one(K2048 "732500000A" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:0"); /* another class */
+    one(K2048 "732600000A" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:0"); /* other parameters */
+    one(K2048 K2048 "732700000A2A", "RsaKeyGenerationParameters::.ctor=RSA:0"); /* other parameters */
+    one("022D0A" K2048 "731E00000A" "6F2000000A2A", "RsaKeyPairGenerator::Init=RSA:0"); /* Init is also reached without the constructor */
+    one("7260000070282800000A2A", ""); /* GetOther */
+    one("7260000070282900000A2A", ""); /* CipherUtilities.GetSigner */
+    one("7260000070282A00000A2A", ""); /* SignerUtilities elsewhere */
+    /* the file's own types: who uses their methods */
+    static const struct { const char *il[3]; int app, other; } k[] = {{{"28020000062A", "2A", NULL}, 0, 1}, {{"28010000062A", "2A", NULL}, 0, 0},
+        {{"2A", "FE06010000062A", NULL}, 1, 0}, {{"2A", "73010000062A", NULL}, 1, 0}, {{"2A", "28030000062A", NULL}, 0, 0}, {{"28030000062A", "2A", NULL}, 0, 0},
+        {{"2A", "280100000A2A", NULL}, 0, 0}, {{"2A", "7F010000062A", NULL}, 0, 0}, {{"2A", NULL, NULL}, 0, 0}};
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        qs_pe_clr c;
+        qs_il_def d[3];
+        const char *ns, *name;
+        qs_buf f = {g_f, sizeof g_f};
+        image(k[i].il, 2, (shape){0});
+        QS_REQUIRE(qs_pe_clr_parse(f, &g_pe, &c) == QS_RC_OK);
+        QS_CHECK(qs_il_type_def(f, &c, 0, &ns, &name) && strcmp(ns, "My.Space") == 0 && strcmp(name, "App") == 0);
+        QS_CHECK(qs_il_type_def(f, &c, 1, &ns, &name) && ns[0] == 0 && strcmp(name, "Other") == 0 && !qs_il_type_def(f, &c, 2, &ns, &name));
+        qs_il_def_methods(f, &c, 0, &d[0]), qs_il_def_methods(f, &c, 1, &d[1]), qs_il_def_methods(f, &c, 2, &d[2]);
+        QS_CHECK(d[0].first == 1 && d[0].end == 2 && d[0].has_body && d[1].first == 2 && d[1].end == 3 && d[1].has_body == (k[i].il[1] != NULL) && d[2].end == 0);
+        qs_il_free(&g_r);
+        QS_REQUIRE(qs_il_scan(f, &g_pe, &c, k_alg, d, 2, &g_r) == QS_RC_OK);
+        if (d[0].called != k[i].app || d[1].called != k[i].other) printf("  case %zu: %d %d\n", i, d[0].called, d[1].called);
+        QS_CHECK(d[0].called == k[i].app && d[1].called == k[i].other);
+        memset(g_f + g_row_at[2] + 12, 0xFF, 2); /* App's MethodList: out of range */
+        qs_il_def_methods(f, &c, 0, &d[0]);
+        QS_CHECK(d[0].first == d[0].end && !d[0].has_body);
+        memset(g_f + g_row_at[2] + 26, 0xFF, 2);
+        qs_il_def_methods(f, &c, 1, &d[1]);
+        QS_CHECK(d[1].first == d[1].end && d[1].end == 3);
+        qs_il_free(&g_r);
+        QS_CHECK(qs_il_scan(f, &g_pe, &c, k_alg, NULL, 1, &g_r) == QS_RC_BAD_ARG && qs_il_scan(f, &g_pe, &c, k_alg, d, 255, &g_r) == QS_RC_BAD_ARG);
+    }
 }
 
 static void bodies(void) {
@@ -391,7 +469,7 @@ static void noise(void) {
         if (c.info.status != QS_TBL_ANALYZED) continue;
         QS_REQUIRE((alg = calloc((size_t)c.rows + 1, 1)) != NULL);
         memset(alg, QS_ALG_RSA, c.rows);
-        QS_CHECK(qs_il_scan((qs_buf){g_f, sizeof g_f}, &g_pe, &c, alg, &r) == QS_RC_OK && r.undecodable <= r.bodies);
+        QS_CHECK(qs_il_scan((qs_buf){g_f, sizeof g_f}, &g_pe, &c, alg, NULL, 0, &r) == QS_RC_OK && r.undecodable <= r.bodies);
         qs_json j;
         qs_json_init(&j, 0, 0);
         QS_CHECK(qs_il_write(&j, (qs_buf){g_f, sizeof g_f}, &c, &r) == QS_RC_OK && qs_json_finish(&j) == QS_RC_OK);
@@ -401,4 +479,4 @@ static void noise(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(sizes), QS_T(names), QS_T(bodies), QS_T(layouts), QS_T(limits), QS_T(section), QS_T(report_check), QS_T(noise))
+QS_TEST_MAIN(QS_T(sizes), QS_T(names), QS_T(bouncy), QS_T(bodies), QS_T(layouts), QS_T(limits), QS_T(section), QS_T(report_check), QS_T(noise))

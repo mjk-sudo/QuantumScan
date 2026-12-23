@@ -38,7 +38,7 @@
 static uint8_t g_priv[QS_P384_PRIV_BLOB], g_pub[QS_P384_PUB_BLOB];
 static qs_trusted_key g_key;
 static qs_sigdb g_db_dh; /* only L"DH" (SPEC D35) */
-static qs_sigdb g_db_sym; /* function names of the tbl_* fixtures (SPEC D34) */
+static qs_sigdb g_db_def, g_db_sym; /* function names of the tbl_* fixtures (SPEC D34) */
 static qs_sigdb g_db, g_db_hdr; /* g_db_hdr: one BYTES pattern = sec_basic.bin's first cert header */
 static const qs_sigdb *g_run_db = &g_db;
 /* edwards25519 d as libsodium fe_25_5 limbs (db/m1_db.tsv id 400, tools/c25519_constants.py) */
@@ -100,6 +100,16 @@ static int setup(void) {
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
     ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_sym) == QS_DB_OK;
+    qs_dbb_free(&b);
+    static const struct { const char *name; uint16_t alg; } DEF[] = {{"Org.Test.Crypto.RsaEngine", QS_ALG_RSA}, {"Org.Test.Crypto.Dh", QS_ALG_FFDH},
+        {"Org.Test.Crypto.Empty", QS_ALG_DSA}, {"System.Test.Sys", QS_ALG_ED25519}, {"Org.Test.Crypto.Near", QS_ALG_ECDSA}};
+    qs_dbb_init(&b, 1, 1000, 5000);
+    for (uint32_t i = 0; i < 5; i++)
+        qs_dbb_pattern(&b, 100 + i, QS_PK_CLR_TYPE, QS_STR_MODERATE, (uint8_t)DEF[i].alg, 0, (const uint8_t *)DEF[i].name, (uint16_t)strlen(DEF[i].name), "src-t", 5);
+    ok = ok && qs_dbb_seal(&b) == QS_RC_OK;
+    qs_dbb_sig_count(&b, 1);
+    ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
+    ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_def) == QS_DB_OK;
     qs_dbb_free(&b);
     g_ready = ok;
     return ok;
@@ -998,7 +1008,38 @@ static void clr_types(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+/* SPEC D47: DB types the file defines itself: with code, also behind a namespace prefix; not System.*, not without a body */
+static void clr_defs(void) {
+    QS_REQUIRE(setup());
+    size_t n = 0;
+    uint8_t *p = read_corpus("clr_defs.bin", &n);
+    QS_REQUIRE(p != NULL);
+    qs_input in;
+    qs_analysis a;
+    const qs_scan_impl *impl;
+    QS_REQUIRE(qs_select_impl(QS_IMPL_AUTO, &impl) == QS_DONE && qs_input_from_memory(p, n, 0, &in) == QS_RC_OK);
+    QS_REQUIRE(qs_analyze(&in, NULL, &g_db_def, impl, &a) == QS_RC_OK);
+    QS_CHECK_EQ_U64(a.m.n_hyp, 2);
+    for (uint32_t i = 0; i < a.m.n_hyp; i++) {
+        const qs_hypothesis *h = &a.m.hyp[i];
+        QS_CHECK(h->asset_class == QS_AC_IMPLEMENTATION && h->outcome == QS_OUT_SUPPORTED && h->n_ev == 1);
+        QS_CHECK(h->algorithm == QS_ALG_RSA ? h->reach == QS_REACH_REFERENCED : h->algorithm == QS_ALG_FFDH && h->reach == QS_REACH_NO_REFERENCE_FOUND);
+    }
+    uint32_t defs = 0;
+    uint64_t at[2] = {0, 0};
+    for (uint32_t i = 0; i < a.m.n_ev; i++)
+        if (a.m.ev[i].kind == QS_EV_CLR_TYPEDEF) {
+            QS_CHECK_EQ_U64(a.m.ev[i].length, 14);
+            if (defs < 2) at[defs] = a.m.ev[i].loc.file_offset;
+            defs++;
+        }
+    QS_CHECK_EQ_U64(defs, 2);
+    QS_CHECK_EQ_U64(at[1] - at[0], 14); /* the second and third rows */
+    qs_analysis_free(&a);
+    free(p);
+}
+
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

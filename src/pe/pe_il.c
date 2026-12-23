@@ -105,8 +105,32 @@ int qs_il_method_name(qs_buf f, const qs_pe_clr *c, uint32_t method, char out[QS
     return 0;
 }
 
+int qs_il_type_def(qs_buf f, const qs_pe_clr *c, uint32_t i, const char **ns, const char **name) {
+    *ns = *name = "";
+    if (!c->code_ok || i >= c->typedefs) return 0;
+    const uint8_t *p = f.ptr + c->typedef_off + (uint64_t)i * c->typedef_size + 4;
+    if (heap_name(f, c, rdx(p, c->str_size), name) < 0) *name = "";
+    if (heap_name(f, c, rdx(p + c->str_size, c->str_size), ns) < 0) *ns = "";
+    return 1;
+}
+
+void qs_il_def_methods(qs_buf f, const qs_pe_clr *c, uint32_t i, qs_il_def *d) {
+    memset(d, 0, sizeof *d);
+    if (!c->code_ok || i >= c->typedefs) return;
+    const uint8_t *p = f.ptr + c->typedef_off + (uint64_t)(i + 1) * c->typedef_size - c->method_idx;
+    d->first = rdx(p, c->method_idx);
+    d->end = i + 1 < c->typedefs ? rdx(p + c->typedef_size, c->method_idx) : c->methods + 1;
+    if (d->end > c->methods + 1) d->end = c->methods + 1;
+    if (d->first == 0 || d->first > d->end) d->first = d->end;
+    for (uint32_t m = d->first; m < d->end && !d->has_body; m++) {
+        const uint8_t *row = f.ptr + c->method_off + (uint64_t)(m - 1) * c->method_size;
+        d->has_body = rd32(row) != 0 && !(rd16(row + 4) & 3);
+    }
+}
+
 /* ---- which members matter ---- */
-enum { ARG_NONE = 0, ARG_SIZE, ARG_SIZE_CSP, ARG_NAME, ARG_NAME_ARGS, ARG_CNG_NAME, ARG_NEW /* a constructor without parameters */ };
+enum { ARG_NONE = 0, ARG_SIZE, ARG_SIZE_CSP, ARG_NAME, ARG_NAME_ARGS, ARG_CNG_NAME, ARG_NEW /* a constructor without parameters */,
+       ARG_STRENGTH, ARG_RSA_STRENGTH, ARG_INIT, ARG_BC_PAIR, ARG_BC_SIGNER, ARG_BC_CIPHER, ARG_BC_AGREE /* BouncyCastle, SPEC D47 */ };
 typedef struct member { uint8_t alg, arg; uint16_t bits; } member; /* alg 0 and arg < ARG_NAME: not of interest */
 
 static const struct { const char *s; uint16_t alg; } k_name[] = { /* AsymmetricAlgorithm.Create(String), "algName" */
@@ -119,6 +143,7 @@ static const struct { const char *s; uint16_t alg, bits; } k_getter[] = { /* Cng
     {"get_ECDiffieHellmanP384", QS_ALG_ECDH, 384}, {"get_ECDiffieHellmanP521", QS_ALG_ECDH, 521}};
 #define COUNT(a) (sizeof(a) / sizeof(a)[0])
 static const char k_ns[] = "System.Security.Cryptography";
+static const char k_bc[] = "Org.BouncyCastle.";
 
 /* II.23.2.2 MethodRefSig: parameter types as one letter each (i int32, s string, o object[], c class), at most 3; 0 = not a method */
 static int params(const uint8_t *p, uint32_t n, char out[4]) {
@@ -152,6 +177,24 @@ static member classify(qs_buf f, const qs_pe_clr *c, const uint8_t *type_alg, ui
     if (!b || !params(b, n, a)) return m;
     int ctor = strcmp(s, ".ctor") == 0;
     if (ctor && a[0] == 0) m.arg = ARG_NEW;
+    typeref r, outer;
+    if (!type_ref(f, c, t, &r)) return m;
+    if (strncmp(r.ns, k_bc, sizeof k_bc - 1) == 0) { /* sources: docs/sources.md S37 */
+        const char *ns = r.ns + sizeof k_bc - 1;
+        m.alg = type_alg[t - 1];
+        if (ctor && strcmp(ns, "Crypto") == 0 && strcmp(r.name, "KeyGenerationParameters") == 0 && strcmp(a, "ci") == 0) m.arg = ARG_STRENGTH;
+        else if (ctor && strcmp(r.name, "RsaKeyGenerationParameters") == 0 && strcmp(a, "?ci") == 0) m.arg = ARG_RSA_STRENGTH;
+        else if (m.alg && strcmp(s, "Init") == 0 && strcmp(a, "c") == 0) m.arg = ARG_INIT;
+        else if (strcmp(ns, "Security") == 0 && strcmp(a, "s") == 0) {
+            static const struct { const char *type, *member; uint8_t arg; } k[] = {
+                {"GeneratorUtilities", "GetKeyPairGenerator", ARG_BC_PAIR}, {"SignerUtilities", "GetSigner", ARG_BC_SIGNER},
+                {"CipherUtilities", "GetCipher", ARG_BC_CIPHER}, {"AgreementUtilities", "GetBasicAgreement", ARG_BC_AGREE},
+                {"AgreementUtilities", "GetRawAgreement", ARG_BC_AGREE}};
+            for (uint32_t i = 0; i < COUNT(k); i++)
+                if (strcmp(r.name, k[i].type) == 0 && strcmp(s, k[i].member) == 0) m.arg = k[i].arg;
+        }
+        return m;
+    }
     if (type_alg[t - 1]) {
         m.alg = type_alg[t - 1];
         if ((ctor || strcmp(s, "Create") == 0) && strcmp(a, "i") == 0) m.arg = ARG_SIZE;
@@ -159,8 +202,6 @@ static member classify(qs_buf f, const qs_pe_clr *c, const uint8_t *type_alg, ui
         else if (strcmp(s, "set_KeySize") == 0 && strcmp(a, "i") == 0) m.arg = ARG_SIZE;
         return m;
     }
-    typeref r, outer;
-    if (!type_ref(f, c, t, &r)) return m;
     if (r.ns[0] == 0) { /* a nested type: ECCurve.NamedCurves (scope tag 3 = TypeRef) */
         if (strcmp(r.name, "NamedCurves") != 0 || (r.scope & 3) != 3 || !type_ref(f, c, r.scope >> 2, &outer) ||
             strcmp(outer.name, "ECCurve") != 0 || strcmp(outer.ns, k_ns) != 0)
@@ -181,8 +222,29 @@ static member classify(qs_buf f, const qs_pe_clr *c, const uint8_t *type_alg, ui
     return m;
 }
 
+/* BouncyCastle's own names, compared without regard to case (its maps use OrdinalIgnoreCase and ToUpperInvariant) */
+static uint16_t bc_named(char *s, int how) {
+    static const struct { const char *s; uint16_t alg; } pair[] = {
+        {"RSA", QS_ALG_RSA}, {"RSASSA-PSS", QS_ALG_RSA}, {"DSA", QS_ALG_DSA}, {"DH", QS_ALG_FFDH}, {"DIFFIEHELLMAN", QS_ALG_FFDH},
+        {"EC", QS_ALG_EC_UNSPECIFIED}, {"ECDH", QS_ALG_ECDH}, {"ECDHC", QS_ALG_ECDH}, {"ECDSA", QS_ALG_ECDSA},
+        {"ED25519", QS_ALG_ED25519}, {"X25519", QS_ALG_X25519}};
+    for (char *c = s; *c; c++)
+        if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
+    if (how == ARG_BC_CIPHER) return strcmp(s, "RSA") == 0 || strncmp(s, "RSA/", 4) == 0 ? QS_ALG_RSA : 0;
+    if (how == ARG_BC_SIGNER) {
+        if (strcmp(s, "ED25519") == 0 || strcmp(s, "ED25519CTX") == 0 || strcmp(s, "ED25519PH") == 0) return QS_ALG_ED25519;
+        if (strstr(s, "ML-DSA") || strstr(s, "SLH-DSA") || strstr(s, "MLDSA") || strstr(s, "EDDSA")) return 0;
+        return strstr(s, "ECDSA") ? QS_ALG_ECDSA : strstr(s, "RSA") ? QS_ALG_RSA : strstr(s, "DSA") ? QS_ALG_DSA : 0;
+    }
+    for (uint32_t i = 0; i < COUNT(pair); i++)
+        if (strcmp(s, pair[i].s) == 0)
+            return how == ARG_BC_PAIR || pair[i].alg == QS_ALG_FFDH || pair[i].alg == QS_ALG_ECDH || pair[i].alg == QS_ALG_X25519 ? pair[i].alg : 0;
+    return 0;
+}
+
 /* the algorithm named by a #US string (II.24.2.4: UTF-16LE and one more byte) */
-static void named(qs_buf f, const qs_pe_clr *c, uint32_t token, int cng, member *m) {
+static void named(qs_buf f, const qs_pe_clr *c, uint32_t token, int how, member *m) {
+    int cng = how == ARG_CNG_NAME, bc = how >= ARG_BC_PAIR;
     char s[64];
     uint32_t n;
     const uint8_t *p = heap_blob(f, c->us_off, c->us_len, token & 0xFFFFFF, &n);
@@ -194,7 +256,8 @@ static void named(qs_buf f, const qs_pe_clr *c, uint32_t token, int cng, member 
     s[n / 2] = 0;
     uint16_t alg = 0, bits = 0;
     if (cng) qs_df_named(s, &alg, &bits);
-    for (uint32_t i = 0; !cng && i < COUNT(k_name); i++)
+    if (bc) alg = bc_named(s, how);
+    for (uint32_t i = 0; !cng && !bc && i < COUNT(k_name); i++)
         if (strcmp(s, k_name[i].s) == 0) alg = k_name[i].alg;
     m->alg = (uint8_t)alg, m->bits = bits;
 }
@@ -273,18 +336,21 @@ static int add_call(qs_il_result *o, uint32_t *cap, const qs_il_call *k) {
     return 1;
 }
 
-qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *type_alg, qs_il_result *o) {
+qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *type_alg, qs_il_def *defs, uint32_t n_defs, qs_il_result *o) {
     if (!o) return QS_RC_BAD_ARG;
     memset(o, 0, sizeof *o);
-    if (!f.ptr || !pe || !c || c->info.status != QS_TBL_ANALYZED || (c->rows && !type_alg)) return QS_RC_BAD_ARG;
+    if (!f.ptr || !pe || !c || c->info.status != QS_TBL_ANALYZED || (c->rows && !type_alg) || n_defs > QS_IL_MAX_DEFS || (n_defs && !defs)) return QS_RC_BAD_ARG;
     if (!c->code_ok) return QS_RC_OK;
     o->layout_ok = 1;
     if (c->methods == 0) return QS_RC_OK;
     member *mem = (member *)calloc((size_t)c->members + 1, sizeof *mem);
-    uint8_t *target = NULL;
+    uint8_t *target = NULL, *owner = NULL; /* owner[method]: 1 + index of the def it belongs to */
     uint32_t cap = 0, tcap = 0;
     qs_rc rc = mem ? QS_RC_OK : QS_RC_NO_MEMORY;
     for (uint32_t i = 1; rc == QS_RC_OK && i <= c->members; i++) mem[i] = classify(f, c, type_alg, i);
+    if (rc == QS_RC_OK && n_defs && !(owner = (uint8_t *)calloc((size_t)c->methods + 1, 1))) rc = QS_RC_NO_MEMORY;
+    for (uint32_t d = 0; rc == QS_RC_OK && d < n_defs; d++)
+        for (uint32_t i = defs[d].first; i > 0 && i < defs[d].end && i <= c->methods; i++) owner[i] = (uint8_t)(d + 1);
     uint64_t left = 2 * (uint64_t)f.len; /* bodies may share bytes (identical-body folding), but not endlessly */
     for (uint32_t m = 1; rc == QS_RC_OK && m <= c->methods; m++) {
         const uint8_t *row = f.ptr + c->method_off + (uint64_t)(m - 1) * c->method_size;
@@ -313,28 +379,37 @@ qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *t
         const uint8_t *p = f.ptr + off + head;
         int whole = targets(p, n, target);
         if (!whole) o->undecodable++;
+        uint32_t strength = 0; /* the instruction before x created KeyGenerationParameters with this constant */
         ins x, a = {0}, b = {0}; /* a: the instruction before x, b: the one before that; op 0 = nop */
         for (uint32_t at = 0; rc == QS_RC_OK && at < n && decode(p, n, at, &x); at += x.len) {
             uint32_t row_no = x.v & 0xFFFFFF, v = 0;
-            if (IS_TARGET(at)) a = b = (ins){0}; /* two ways meet here: what stands before is only one of them */
+            if (IS_TARGET(at)) a = b = (ins){0}, strength = 0; /* two ways meet here: what stands before is only one of them */
             if (x.op == 0) continue; /* a nop between two instructions changes nothing */
             /* call, callvirt, newobj, ldftn, ldvirtftn with a MemberRef token (table 0A) */
             int call = x.op == 0x28 || x.op == 0x6F || x.op == 0x73, load = x.op == 0xFE06 || x.op == 0xFE07;
+            if (owner && (call || load) && x.v >> 24 == 0x06 && row_no > 0 && row_no <= c->methods && owner[row_no] && owner[row_no] != owner[m])
+                defs[owner[row_no] - 1].called = 1;
+            uint32_t made = 0;
             if ((call || load) && x.v >> 24 == 0x0A && row_no > 0 && row_no <= c->members && (mem[row_no].alg || mem[row_no].arg)) {
                 member k = mem[row_no];
                 if (call && whole) {
-                    int size = k.arg == ARG_SIZE ? is_const(&a, &v) : k.arg == ARG_SIZE_CSP && is_push(&a, mem, c->members) ? is_const(&b, &v) : 0;
+                    int size = k.arg == ARG_SIZE ? is_const(&a, &v) : k.arg == ARG_SIZE_CSP && is_push(&a, mem, c->members) ? is_const(&b, &v) :
+                               k.arg == ARG_STRENGTH ? is_const(&a, &v) : k.arg == ARG_RSA_STRENGTH && is_const(&a, &v) ? is_const(&b, &v) : 0;
+                    if (k.arg == ARG_INIT && strength) size = 1, v = strength;
                     if (size && v >= 128 && v <= 65535) k.bits = (uint16_t)v;
-                    if ((k.arg == ARG_NAME || k.arg == ARG_CNG_NAME) && a.op == 0x72) named(f, c, a.v, k.arg == ARG_CNG_NAME, &k); /* ldstr */
-                    if (k.arg == ARG_NAME_ARGS && is_push(&a, mem, c->members) && b.op == 0x72) named(f, c, b.v, 0, &k);
+                    if (k.arg == ARG_STRENGTH) made = k.bits;
+                    if ((k.arg == ARG_NAME || k.arg == ARG_CNG_NAME || k.arg >= ARG_BC_PAIR) && a.op == 0x72) named(f, c, a.v, k.arg, &k); /* ldstr */
+                    if (k.arg == ARG_NAME_ARGS && is_push(&a, mem, c->members) && b.op == 0x72) named(f, c, b.v, ARG_NAME, &k);
                 }
                 qs_il_call r = {rva + head + at, m, row_no, k.bits, k.alg, (uint8_t)x.len, 0};
                 if (k.alg && !add_call(o, &cap, &r)) rc = QS_RC_NO_MEMORY;
             }
+            strength = made;
             b = a, a = x;
         }
     }
     free(mem);
+    free(owner);
     free(target);
     return rc;
 }
