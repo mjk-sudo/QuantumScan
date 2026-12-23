@@ -71,7 +71,7 @@ def main():
     for rp in sorted(glob.glob(os.path.join(rdir, "*.json"))):
         doc = json.load(open(rp, encoding="utf-8"))
         c = doc.get("canonical", {})
-        h = c.get("input", {}).get("sha256")
+        h = (c.get("input") or {}).get("sha256")
         if h not in by_hash:
             continue
         name, data = by_hash[h]
