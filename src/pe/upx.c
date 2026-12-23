@@ -1,5 +1,6 @@
 /* Static UPX unpacking (SPEC D38): see upx.h. Every offset that comes from the file, or from the
  * decompressed data, is checked before use. */
+#include "qs/pe_security.h"
 #include "qs/upx.h"
 
 #include <stdlib.h>
@@ -592,24 +593,6 @@ static qs_upx_status map_rc(int rc) { return rc == -3 ? QS_UPX_UNSUPPORTED : QS_
 
 static uint64_t align_up(uint64_t v, uint32_t a) { return a ? (v + a - 1) / a * a : v; }
 
-/* The bytes are WIN_CERTIFICATE entries (PKCS#7, 8-byte aligned; docs/sources.md section 4) to the end,
- * apart from zero padding. */
-static int only_certificates(const uint8_t *p, uint64_t n) {
-    uint64_t at = 0, found = 0;
-    while (n - at >= 9 && rd32(p + at) != 0) {
-        uint32_t len = rd32(p + at), rev = rd16(p + at + 4);
-        if (len < 9 || len > n - at || (rev != 0x200 && rev != 0x100) || rd16(p + at + 6) != 2 || p[at + 8] != 0x30) return 0;
-        uint64_t next = at + (((uint64_t)len + 7) & ~UINT64_C(7));
-        for (uint64_t i = at + len; i < next && i < n; i++)
-            if (p[i]) return 0;
-        at = next < n ? next : n;
-        found = 1;
-    }
-    for (; at < n; at++)
-        if (p[at]) return 0;
-    return found != 0;
-}
-
 static qs_rc rebuild(ctx *c, uint64_t max_image) {
     qs_upx *u = c->u;
     const qs_pe *pe = c->pe;
@@ -687,7 +670,7 @@ static qs_rc rebuild(ctx *c, uint64_t max_image) {
     if (s0 == s1 || s0 < ov || s1 > flen) s0 = s1 = flen;
     else u->dropped_signature = 1;
     if (!exact || u->dropped_signature) memset(dir(c, QS_PE_DIR_SECURITY), 0, 8);
-    if (!exact && !u->dropped_signature && only_certificates(c->f.ptr + ov, flen - ov) && end <= UINT32_MAX) {
+    if (!exact && !u->dropped_signature && qs_pe_only_certificates(c->f.ptr + ov, flen - ov) && end <= UINT32_MAX) {
         /* a signed program packed with --force: UPX clears the directory but keeps the table as an
            overlay. Point the directory at it again, or signing data would be read as program data. */
         wr32(dir(c, QS_PE_DIR_SECURITY), (uint32_t)end);

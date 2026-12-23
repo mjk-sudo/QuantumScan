@@ -30,11 +30,14 @@ typedef struct opt {
     uint32_t args;
     const uint8_t *first; /* bytes that replace the stub's start */
     uint32_t n_first;
+    int tls;              /* two TLS callbacks: one writes a marker, one cannot be called */
+    int own;              /* x86: the stub opens and reads its own file */
+    uint32_t fill;        /* the stub writes this many bytes at 1400 */
 } opt;
 
 #define PLAIN 0x400u
 #define F_LEN 0x1000u
-static uint8_t g_im[0x4000], g_plain[PLAIN], g_f[F_LEN];
+static uint8_t g_im[0x4000], g_plain[PLAIN], g_f[F_LEN + 0x40];
 typedef struct as { uint32_t at, bx; int is64; } as;
 
 static void eb(as *a, const void *s, uint32_t n) { memcpy(g_im + a->at, s, n), a->at += n; }
@@ -112,6 +115,15 @@ static uint32_t build(const opt *o) {
         mref(&s, 0xFF, 2, 0x3400 + 2 * w);
         mref(&s, 0x89, 0, 0x11C0 + k * w);
     }
+    if (o->own) {
+        resolve(&s, 0x34E8, 0x3640, 0x3680), resolve(&s, 0x34E8, 0x3654, 0x3684), resolve(&s, 0x34E8, 0x3660, 0x3688);
+        eb(&s, "\x68\x04\x01\0\0", 5), mref(&s, 0x8D, 0, 0x1600), eb(&s, "\x50\x6A\0", 3), mref(&s, 0xFF, 2, 0x3680);
+        eb(&s, "\x6A\0\x6A\0\x6A\3\x6A\0\x6A\1\x68\0\0\0\x80", 15), mref(&s, 0x8D, 0, 0x1600), eb(&s, "\x50", 1), mref(&s, 0xFF, 2, 0x3684);
+        eb(&s, "\x6A\0", 2), mref(&s, 0x8D, 1, 0x1700), eb(&s, "\x51\x6A\x40", 3), mref(&s, 0x8D, 1, 0x1800), eb(&s, "\x51\x89\xC6\x56", 4), mref(&s, 0xFF, 2, 0x3688);
+        eb(&s, "\x6A\0", 2), mref(&s, 0x8D, 1, 0x1704), eb(&s, "\x51\x68\0\x16\0\0", 6), mref(&s, 0x8D, 1, 0x1900), eb(&s, "\x51\x56", 2), mref(&s, 0xFF, 2, 0x3688);
+        eb(&s, "\x6A\0\x6A\0\x6A\3\x6A\0\x6A\1\x68\0\0\0\x80", 15), mref(&s, 0x8D, 0, 0x3540), eb(&s, "\x50", 1), mref(&s, 0xFF, 2, 0x3684), mref(&s, 0x89, 0, 0x1708);
+    }
+    if (o->fill) mref(&s, 0x8D, 7, 0x1400), eb(&s, "\xB9", 1), e4(&s, o->fill), eb(&s, "\xB0\x77\xF3\xAA", 4);
     if (o->heap) eb(&s, "\x66\xC7\0\x0F\x0B\xFF\xE0", 7); /* mov word [rax], UD2; jmp rax */
     if (o->self) {
         eb(&s, "\xB0\x90", 2);
@@ -129,6 +141,15 @@ static uint32_t build(const opt *o) {
     w32(g_im + 0x3720, 0x3000), w32(g_im + 0x3724, 12), w16(g_im + 0x3728, 0);
     w32(g_im + 0x372C, 0x3000), w32(g_im + 0x3730, o->bad_reloc ? 14 : 12), w16(g_im + 0x3734, (o->is64 ? 10u : 3u) << 12 | 0x700);
     g_im[0x33F0] = 0xC3;
+    memcpy(g_im + 0x3640, "GetModuleFileNameA", 19), memcpy(g_im + 0x3654, "CreateFileA", 12), memcpy(g_im + 0x3660, "ReadFile", 9);
+    if (o->tls) {
+        uint64_t v = base + 0x37D0;
+        memcpy(g_im + 0x37A0 + 3 * w, &v, w);
+        v = base + 0x36A0, memcpy(g_im + 0x37D0, &v, w), v = 0x10, memcpy(g_im + 0x37D0 + w, &v, w);
+        as t = {0x36A0, 0, o->is64};
+        if (o->is64) eb(&t, "\xC7\x05", 2), e4(&t, 0x1500 - (t.at + 8)), e4(&t, 0x12345678), eb(&t, "\xC3", 1);
+        else base_reg(&t), eb(&t, "\xC7\x83", 2), e4(&t, 0x1500 - t.bx), e4(&t, 0x12345678), eb(&t, "\xC2\x0C\0", 3);
+    }
     const char *fn[4] = {"LoadLibraryA", "GetProcAddress", o->api ? o->api : "GetTickCount", "GetTickCount"};
     for (uint32_t i = 0; i < 4; i++) {
         uint32_t at = 0x3480 + 0x18 * i;
@@ -257,7 +278,7 @@ static void stops(void) {
             opt o = {0};
             o.is64 = is64, o.first = (const uint8_t *)S[i].b, o.n_first = S[i].n;
             QS_CHECK(unpack(&o, 100000, &e) == QS_RC_OK && e.stop == S[i].stop && e.layers == 0 && e.image == NULL);
-            QS_CHECK(e.insns <= 100000 && e.stop_rva == 0x3000);
+            QS_CHECK(e.insns < 10 && e.stop_rva == 0x3000);
             qs_emu_free(&e);
         }
         opt o = {0};
@@ -288,6 +309,115 @@ static void stops(void) {
     QS_CHECK(qs_emu_unpack(f, NULL, 0, &e) == QS_RC_BAD_ARG && qs_emu_unpack(f, &g_pe, 0, NULL) == QS_RC_BAD_ARG && qs_emu_unpack(none, &g_pe, 0, &e) == QS_RC_BAD_ARG);
     QS_CHECK(strcmp(qs_emu_stop_name(QS_EMU_STOP_TRAP), "TRAP") == 0 && strcmp(qs_emu_stop_name(99), "?") == 0);
     qs_emu_free(NULL);
+}
+
+/* ---- what a stub can ask of Windows ---- */
+
+/* x86: two handlers; the inner one declines, the outer one checks the code and steps over the instruction */
+static uint32_t seh_stub(uint8_t *b, uint32_t code, uint8_t add, const char *f, uint32_t nf) {
+    static const uint8_t outer[] = {0xE8, 0x25, 0, 0, 0, 0x8B, 0x54, 0x24, 4, 0x81, 0x3A, 0, 0, 0, 0, 0x8B, 0x44, 0x24, 12, 0x75, 20, 0x8B, 0x4A, 12, 0x3B, 0x88, 0xB8, 0, 0, 0, 0x75, 9, 0x83, 0x80, 0xB8, 0, 0, 0, 0, 0x31, 0xC0, 0xC3};
+    static const uint8_t reg[] = {0x64, 0xFF, 0x35, 0, 0, 0, 0, 0x64, 0x89, 0x25, 0, 0, 0, 0}, inner[] = {0xE8, 6, 0, 0, 0, 0xB8, 1, 0, 0, 0, 0xC3};
+    static const uint8_t undo[] = {0x64, 0x8F, 5, 0, 0, 0, 0, 0x58};
+    uint32_t n = 0;
+    memcpy(b, outer, sizeof outer), w32(b + 11, code), b[38] = add, n += sizeof outer;
+    memcpy(b + n, reg, sizeof reg), n += sizeof reg;
+    memcpy(b + n, inner, sizeof inner), n += sizeof inner;
+    memcpy(b + n, reg, sizeof reg), n += sizeof reg;
+    memcpy(b + n, "\x31\xC0", 2), n += 2;
+    memcpy(b + n, f, nf), n += nf;
+    memcpy(b + n, undo, sizeof undo), n += sizeof undo;
+    memcpy(b + n, undo, sizeof undo), n += sizeof undo;
+    return n;
+}
+
+static void windows(void) {
+    /* codes and addresses as tools/winprobe prints them */
+    static const struct { uint32_t code; uint8_t add; const char *b; uint32_t n; } X[] = {
+        {0xC0000005, 2, "\x8B\0", 2}, {0xC0000005, 2, "\x89\x08", 2}, {0x80000003, 1, "\xCC", 1}, {0x80000003, 1, "\xCD\3", 2}, {0x80000004, 0, "\xF1", 1},
+        {0xC0000094, 2, "\xF7\xF0", 2}, {0xC000001D, 2, "\x0F\x0B", 2}, {0xC0000096, 1, "\xF4", 1}, {0xC0000005, 2, "\xCD\x20", 2},
+        {0x80000004, 0, "\x9C\x81\x0C\x24\0\1\0\0\x9D\x90", 10}};
+    uint8_t b[256];
+    qs_emu e;
+    for (uint32_t i = 0; i < sizeof X / sizeof X[0]; i++)
+        for (int wrong = 0; wrong < 2; wrong++) {
+            opt o = {0};
+            o.first = b, o.n_first = seh_stub(b, X[i].code + (uint32_t)wrong, X[i].add, X[i].b, X[i].n);
+            QS_CHECK(unpack(&o, 0, &e) == QS_RC_OK);
+            if (wrong) QS_CHECK(e.stop == QS_EMU_STOP_TRAP && e.image == NULL);
+            else QS_CHECK(e.stop == QS_EMU_STOP_API && e.entry_rva == 0x1010 && e.image != NULL && e.insns > 2000);
+            if (!wrong && e.image == NULL) printf("exception case %u: %s\n", i, qs_emu_stop_name(e.stop));
+            qs_emu_free(&e);
+        }
+    { /* a handler that repeats the fault for ever ends at the limit */
+        opt o = {0};
+        o.first = b, o.n_first = seh_stub(b, 0xC0000005, 0, "\x8B\0", 2);
+        QS_CHECK(unpack(&o, 100000, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_LIMIT && e.image == NULL);
+    }
+    { /* registration records that Windows would not use: one that points at itself, one outside the stack */
+        static const char loop[] = "\xE8\6\0\0\0\xB8\1\0\0\0\xC3\x89\xE0\x83\xE8\4\x50\x64\x89\x25\0\0\0\0\x31\xC0\x8B\0", away[] = "\xE8\x08\0\0\0\xFF\xFF\xFF\xFF\xF0\x33\x40\0\x58\x64\xA3\0\0\0\0\x31\xC0\x8B\0";
+        opt o = {0};
+        o.first = (const uint8_t *)loop, o.n_first = sizeof loop - 1;
+        QS_CHECK(unpack(&o, 100000, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_TRAP);
+        o.first = (const uint8_t *)away, o.n_first = sizeof away - 1;
+        QS_CHECK(unpack(&o, 100000, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_MEMORY);
+        static const char regs[] = "\x64\xA1\x30\0\0\0\x39\xD8\x75\x0A\x81\xF9\0\x30\x40\0\x75\2\xEB\2\x0F\x0B"; /* EBX = PEB, ECX = entry point */
+        o.stripped = 1, o.first = (const uint8_t *)regs, o.n_first = sizeof regs - 1;
+        QS_CHECK(unpack(&o, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_API);
+        qs_emu_free(&e);
+        opt t = {0}; /* callbacks, then a stub that fails: started once */
+        t.tls = 1, t.stripped = 1, t.first = (const uint8_t *)"\xCC", t.n_first = 1;
+        QS_CHECK(unpack(&t, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_TRAP && e.insns < 100);
+    }
+    /* the module list leads to kernel32's export table, whose first name is BlockInput (they are sorted) */
+#define FIRST_NAME "\x8B\x54\x08\x20\x8B\x14\x10\x81\x3C\x10\x42\x6C\x6F\x63\x74\2\x0F\x0B"
+    static const char walk32[] = "\x64\xA1\x30\0\0\0\x8B\x40\x0C\x8B\x40\x14\x8B\0\x8B\0\x8B\x40\x10\x66\x81\x38\x4D\x5A\x74\2\x0F\x0B\x8B\x48\x3C\x8B\x4C\x08\x78\x83\x7C\x08\x18\x10\x73\2\x0F\x0B" FIRST_NAME;
+    static const char walk64[] = "\x65\x48\x8B\x04\x25\x60\0\0\0\x48\x8B\x40\x18\x48\x8B\x40\x20\x48\x8B\0\x48\x8B\0\x48\x8B\x40\x20\x66\x81\x38\x4D\x5A\x74\2\x0F\x0B\x8B\x48\x3C"
+                                 "\x8B\x8C\x08\x88\0\0\0\x83\x7C\x08\x18\x10\x73\2\x0F\x0B" FIRST_NAME;
+    for (int is64 = 0; is64 < 2; is64++) {
+        opt o = {0};
+        o.is64 = is64, o.first = (const uint8_t *)(is64 ? walk64 : walk32), o.n_first = is64 ? sizeof walk64 - 1 : sizeof walk32 - 1;
+        QS_CHECK(unpack(&o, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_API && e.entry_rva == 0x1010 && e.image);
+        qs_emu_free(&e);
+        opt t = {0};
+        t.is64 = is64, t.tls = 1, t.stripped = 1;
+        QS_CHECK(unpack(&t, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_API && e.entry_rva == 0x1010 && e.image && r32(e.image + 0x1500) == 0x12345678);
+        qs_emu_free(&e);
+        /* the program was written but never reached: kept if it is large, with no entry point */
+        opt w = {0};
+        w.is64 = is64, w.ret = 1, w.fill = 0x1000;
+        QS_CHECK(unpack(&w, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_EXIT && e.layers == 0 && e.entry_rva == 0 && e.image && e.image[0x1400] == 0x77);
+        if (e.image) QS_CHECK(qs_pe_parse((qs_buf){e.image, e.image_len}, &g_pe2) == QS_RC_OK && g_pe2.outcome == QS_PE_VALID && g_pe2.entry_rva == 0x3000);
+        qs_emu_free(&e);
+        w.fill = 0xE00;
+        QS_CHECK(unpack(&w, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_EXIT && e.image == NULL);
+    }
+    { /* its own file is the one file there is */
+        opt o = {0};
+        o.own = 1;
+        QS_CHECK(unpack(&o, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_API && e.image);
+        if (e.image) QS_CHECK(strcmp((char *)e.image + 0x1600, "C:\\packed.exe") == 0 && r32(e.image + 0x1700) == 0x40 && memcmp(e.image + 0x1800, g_f, 0x40) == 0 && e.image[0x1840] == 0 &&
+                              r32(e.image + 0x1704) == F_LEN - 0x40 && memcmp(e.image + 0x1900, g_f + 0x40, F_LEN - 0x40) == 0 && r32(e.image + 0x1708) == 0xFFFFFFFF);
+        qs_emu_free(&e);
+    }
+    /* results, and a balanced stack (or the RET goes astray) */
+    static const struct { const char *name; uint32_t args; uint32_t r1, r2; } A[] = {
+        {"GetCurrentProcess", 0, 0xFFFFFFFF, 0xFFFFFFFF}, {"GetCurrentThread", 0, 0xFFFFFFFE, 0xFFFFFFFE}, {"MessageBoxA", 4, 1, 1}, {"LeaveCriticalSection", 1, 0, 0},
+        {"CreateFileA", 7, 0xFFFFFFFF, 0xFFFFFFFF}, {"SetFilePointer", 4, 0xFFFFFFFF, 0xFFFFFFFF}, {"ReadFile", 5, 0, 0}, {"CloseHandle", 1, 1, 1}, {"CreateFileMappingA", 6, 0, 0},
+        {"MapViewOfFile", 5, 0, 0}, {"UnmapViewOfFile", 1, 1, 1}, {"GetModuleFileNameA", 3, 0, 0}, {"lstrlenA", 1, 0, 0}, {"TlsAlloc", 0, 0, 1}, {"TlsGetValue", 1, 0, 0}, {"TlsSetValue", 2, 1, 1},
+        {"GetVersion", 0, 0x23F00206, 0x23F00206}, {"EnterCriticalSection", 1, 0, 0}, {"HeapCreate", 3, 1, 1}, {"GetForegroundWindow", 0, 0, 0}, {"FindWindowA", 2, 0, 0}, {"GetFileAttributesExA", 3, 0, 0}};
+    for (uint32_t i = 0; i < sizeof A / sizeof A[0]; i++)
+        for (int is64 = 0; is64 < (A[i].args < 3 ? 2 : 1); is64++) {
+            opt o = {0};
+            o.is64 = is64, o.api = A[i].name, o.args = A[i].args, o.ret = 1;
+            QS_CHECK(unpack(&o, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_EXIT);
+            o.ret = 0;
+            QS_CHECK(unpack(&o, 0, &e) == QS_RC_OK && e.stop == QS_EMU_STOP_API && e.image);
+            if (e.image && (r32(e.image + 0x11C0) != A[i].r1 || r32(e.image + 0x11C0 + (is64 ? 8 : 4)) != A[i].r2)) {
+                QS_CHECK(!A[i].name);
+                printf("%s %X %X\n", A[i].name, r32(e.image + 0x11C0), r32(e.image + 0x11C0 + (is64 ? 8 : 4)));
+            }
+            qs_emu_free(&e);
+        }
 }
 
 /* ---- control flow, which tools/emucheck does not run natively ---- */
@@ -335,6 +465,34 @@ static void control_flow(void) {
         static const struct { const char *b; uint32_t n; int rc; } B[] = {{"\xCC", 1, QS_CPU_TRAP}, {"\xF4", 1, QS_CPU_TRAP}, {"\x0F\x0B", 2, QS_CPU_TRAP},
             {"\xCD\x2D", 2, QS_CPU_TRAP}, {"\xF7\xF1", 2, QS_CPU_TRAP}, {"\xD9\0", 2, QS_CPU_UNSUPPORTED}, {"\x8B\x01", 2, QS_CPU_BAD_MEMORY}, {"\x88\x01", 2, QS_CPU_BAD_MEMORY}};
         for (uint32_t i = 0; i < sizeof B / sizeof B[0]; i++) QS_CHECK(step(&c, is64, B[i].b, B[i].n, 0, 0) == B[i].rc && c.ip == 0x10100);
+        QS_CHECK(step(&c, is64, "\x8B\x01", 2, 0, 0x55) == QS_CPU_BAD_MEMORY && c.xcode == 0xC0000005 && c.xparams == 2 && c.xinfo[0] == 0 && c.xinfo[1] == 0x55);
+        QS_CHECK(step(&c, is64, "\x88\x01", 2, 0, 0x55) == QS_CPU_BAD_MEMORY && c.xinfo[0] == 1 && c.xinfo[1] == 0x55);
+        QS_CHECK(step(&c, is64, "\xCD\x2D", 2, 0, 0) == QS_CPU_TRAP && c.xcode == 0);
+        QS_CHECK(step(&c, is64, "\x0F\5", 2, 0, 0) == QS_CPU_TRAP && c.xcode == 0); /* SYSCALL */
+        c.ip = 0x50000;
+        QS_CHECK(qs_cpu_step(&c) == QS_CPU_BAD_MEMORY && c.xinfo[0] == 8 && c.xinfo[1] == 0x50000);
+        QS_CHECK(step(&c, is64, "\x82\xC1\2", 3, 0, 5) == (is64 ? QS_CPU_UNSUPPORTED : QS_CPU_OK) && c.r[1] == (is64 ? 5u : 7u));
+        QS_CHECK(step(&c, is64, "\x0F\xA2", 2, 0, 0) == QS_CPU_OK && c.r[0] == 0); /* CPUID, leaf 10300 */
+        c.r[0] = 0, c.ip = 0x10100;
+        QS_CHECK(qs_cpu_step(&c) == QS_CPU_OK && c.r[0] == 1 && c.r[3] == 0x756E6547 && c.r[2] == 0x49656E69 && c.r[1] == 0x6C65746E);
+        if (!is64) { /* 67: CX and 16-bit addresses */
+            QS_CHECK(step(&c, 0, "\x67\xE3\x10", 3, 0, 0x50000) == QS_CPU_OK && c.ip == 0x10113 && c.r[1] == 0x50000);
+            QS_CHECK(step(&c, 0, "\x67\xE2\x10", 3, 0, 0x50000) == QS_CPU_OK && c.ip == 0x10113 && c.r[1] == 0x5FFFF);
+            QS_CHECK(step(&c, 0, "\x67\xA1\0\x08", 4, 0, 0) != QS_CPU_OK);
+            step(&c, 0, "\x64\x67\x8B\x0E\4\x08", 6, 0, 0);
+            c.seg_base = 0x10000, c.ip = 0x10100, w32(g_code + 0x804, 0x99);
+            QS_CHECK(qs_cpu_step(&c) == QS_CPU_OK && c.r[1] == 0x99 && c.ip == 0x10106);
+            step(&c, 0, "\x67\x8D\x47\x10", 4, 0, 0); /* LEA EAX, [BX+10] */
+            c.r[3] = 0x5FFFF, c.ip = 0x10100;
+            QS_CHECK(qs_cpu_step(&c) == QS_CPU_OK && c.r[0] == 0xF);
+            step(&c, 0, "\xD4\x0A", 2, 0, 0);
+            c.r[0] = 0x12FF2F, c.ip = 0x10100;
+            QS_CHECK(qs_cpu_step(&c) == QS_CPU_OK && c.r[0] == 0x120407);
+            QS_CHECK(step(&c, 0, "\xD4\0", 2, 0, 0) == QS_CPU_TRAP && c.xcode == 0xC0000094);
+            QS_CHECK(step(&c, 0, "\xCE", 1, 0, 0) == QS_CPU_OK && step(&c, 0, "\xCE", 1, QS_FL_OF, 0) == QS_CPU_TRAP);
+        } else {
+            QS_CHECK(step(&c, 1, "\xD4\x0A", 2, 0, 0) == QS_CPU_UNSUPPORTED && step(&c, 1, "\x27", 1, 0, 0) == QS_CPU_UNSUPPORTED && step(&c, 1, "\xCE", 1, 0, 0) == QS_CPU_UNSUPPORTED);
+        }
         /* absolute addresses: 8 bytes on x64, 4 on x86; 67 on x64 makes them 4 */
         uint32_t an = is64 ? 9 : 5;
         QS_CHECK(step(&c, is64, "\xA1\0\x08\1\0\0\0\0\0", an, 0, 0) == QS_CPU_OK && c.r[0] == 0x1234 && c.ip == 0x10100 + an);
@@ -385,11 +543,19 @@ static void report(void) {
     QS_CHECK(qs_select_impl(QS_IMPL_SCALAR_ASM, &impl) == QS_DONE);
     qs_analysis *a = (qs_analysis *)calloc(1, sizeof *a);
     if (!a) return;
-    for (int mode = 0; mode < 3; mode++) { /* 0 unpacked, 1 also a finding in the file's own bytes, 2 the stub fails */
+    for (int mode = 0; mode < 6; mode++) { /* 0 unpacked, 1 also a finding in the file's own bytes, 2 the stub fails, 3 written but not reached, 4 more findings in the file, 5 the name only in a leftover signature */
         opt o = {0};
         o.is64 = 1;
         if (mode == 2) o.first = (const uint8_t *)"\xCC", o.n_first = 1;
         uint32_t len = build(&o);
+        if (mode == 3) o.ret = 1, o.fill = 0x1000, len = build(&o);
+        if (mode == 4) o.fill = 0x1000, o.ret = 1, len = build(&o), g_f[0x400 + 0x80] ^= 1, memcpy(g_f + 0x300, "\0RSA", 5);
+        if (mode == 5) {
+            static const uint8_t cert[16] = {16, 0, 0, 0, 0, 2, 2, 0, 0x30, 6, 0, 'R', 'S', 'A', 0, 0};
+            o.first = (const uint8_t *)"\xCC", o.n_first = 1, len = build(&o);
+            memset(g_f + 0x80 + 24 + 240 - 128 + 32, 0, 8);
+            memcpy(g_f + F_LEN, cert, 16), len += 16;
+        }
         if (mode == 1) memcpy(g_f + 0x60, "\0RSA", 5);
         qs_input in;
         QS_CHECK(qs_input_from_memory(g_f, len, 0, &in) == QS_RC_OK);
@@ -399,7 +565,10 @@ static void report(void) {
             if (a->m.cov[i].stage == QS_STAGE_PACKING) pc = &a->m.cov[i];
         const char *text = pc && pc->text != QS_NO_TEXT ? qs_model_text(&a->m, pc->text) : "";
         QS_CHECK(a->input_size == len && memcmp(a->input_sha256, in.sha256, 32) == 0 && pc && pc->status == QS_COV_PARTIAL && a->result == QS_FILE_PARTIAL);
-        if (mode < 2) {
+        if (mode == 3) QS_CHECK(a->unpacked.present && a->unpacked.layers == 0 && a->unpacked.entry_rva == 0 && a->m.n_hyp == 1 && strstr(text, "before the program started"));
+        else if (mode == 4) QS_CHECK(a->m.n_hyp == 1 && !a->unpacked.present);
+        else if (mode == 5) QS_CHECK(a->m.n_hyp == 0 && a->m.n_ev > 0 && !a->unpacked.present);
+        else if (mode < 2) {
             QS_CHECK(a->unpacked.present && a->unpacked.emulated && a->unpacked.layers == 1 && a->unpacked.entry_rva == 0x1010 && a->unpacked.size > 0x4000);
             QS_CHECK(memcmp(a->unpacked.sha256, in.sha256, 32) != 0 && strcmp(a->unpacked.stop, "UNKNOWN_API") == 0);
             QS_CHECK(a->m.n_hyp == 1 && a->m.hyp[0].algorithm == QS_ALG_RSA);
@@ -416,7 +585,7 @@ static void report(void) {
         const char *why = NULL;
         QS_CHECK(qs_report_check(j.buf, j.len, &v, &why) == 0);
         if (why) printf("why: %s\n", why);
-        QS_CHECK((v.unpacked != 0) == (mode < 2));
+        QS_CHECK((v.unpacked != 0) == (mode < 2 || mode == 3));
         qs_report_view_free(&v);
         if (mode == 0) { /* tampered worker reports */
             static const char *const tam[][2] = {{"\"packer\":\"UNKNOWN\"", "\"packer\":\"UNKNOWM\""}, {"\"method\":\"EMULATION\"", "\"method\":\"EMULATIOM\""},
@@ -451,4 +620,4 @@ static void report(void) {
     qs_sigdb_free(&db);
 }
 
-QS_TEST_MAIN(QS_T(rebuilt), QS_T(stops), QS_T(control_flow), QS_T(report))
+QS_TEST_MAIN(QS_T(rebuilt), QS_T(stops), QS_T(windows), QS_T(control_flow), QS_T(report))

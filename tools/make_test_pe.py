@@ -949,6 +949,12 @@ def main(out):
     case("raw_huge", build([sec(".text", 0x1000, 0x180, 0x400, 0xFFFFFF00)]), "VALID_EMPTY", "NONE",
          "SECTION_RAW_TRUNCATED", "400")
     m("raw_huge", 0x1000, None, "OK", "RVA|SEC|ZERO")
+    # Windows drops the low 9 bits of PointerToRawData (docs/sources.md S43)
+    case("raw_unaligned", build([sec(".text", 0x1000, 0x200, 0x410, 0x200)]), "VALID", "NONE", "-", "610")
+    m("raw_unaligned", 0x1000, 0x400, "OK", "FILE|RVA|SEC")
+    case("raw_unaligned_low", build([sec(".text", 0x1000, 0x200, 0x410, 0x200)], sect_align=0x200), "VALID", "NONE", "-", "610")  # left as it is
+    m("raw_unaligned_low", 0x1000, 0x410, "OK", "FILE|RVA|SEC")
+    m("raw_unaligned", 0x11FF, 0x5FF, "OK", "FILE|RVA|SEC")
     rov = [sec(".a", 0x1000, 0x200, 0x400, 0x200), sec(".b", 0x2000, 0x200, 0x400, 0x200)]
     case("raw_overlap", build(rov), "VALID", "NONE", "SECTION_RAW_OVERLAP", "600")
     om("raw_overlap", 0x400, 0x1000, 0, "OK", "FILE|RVA|SEC|AMB")
@@ -958,13 +964,15 @@ def main(out):
     om("headers_overlap", 0x400, 0x400, None, "OK", "FILE|RVA|HDR|AMB")
 
     # --- hybrid (docs/sources.md section 6) -----------------------------------------
-    case("hybrid_chpe_set", lc_pe(328, 0x140003000), "UNSUPPORTED", "HYBRID")
+    case("hybrid_chpe_set", lc_pe(328, 0x140002100), "UNSUPPORTED", "HYBRID")
     case("hybrid_chpe_zero", lc_pe(328, 0), "VALID", "NONE", "-", "800")
-    case("hybrid_lc_too_old", lc_pe(200, 0x140003000), "VALID", "NONE", "-", "800")  # Size 200 < 208
-    case("hybrid_lc_unmapped", lc_pe(328, 0x140003000, dir_rva=0x9000), "VALID", "NONE",
+    case("hybrid_outside", lc_pe(328, 0x140002200), "VALID", "NONE", "-", "800")  # one past the image: packed bytes, not a pointer
+    case("hybrid_below", lc_pe(328, 0x13FFFFFFF), "VALID", "NONE", "-", "800")
+    case("hybrid_lc_too_old", lc_pe(200, 0x140002100), "VALID", "NONE", "-", "800")  # Size 200 < 208
+    case("hybrid_lc_unmapped", lc_pe(328, 0x140002100, dir_rva=0x9000), "VALID", "NONE",
          "HYBRID_CHECK_INCONCLUSIVE", "800")
     # Size (328) readable at .rdata+0x1F8, but CHPEMetadataPointer would lie past the section
-    case("hybrid_lc_cut", lc_pe(328, 0x140003000, lc_at=0x1F8), "VALID", "NONE",
+    case("hybrid_lc_cut", lc_pe(328, 0x140002100, lc_at=0x1F8), "VALID", "NONE",
          "HYBRID_CHECK_INCONCLUSIVE", "800")
 
     # --- T7 packing (pe_packing.h). Line: pack NAME IMPORTS SIGS OUTCOME INDICATORS TLS ENTROPY0
@@ -997,6 +1005,9 @@ def main(out):
     upx = build([sec(".s0", 0x1000, 0x2000, 0, 0, WX), sec(".s1", 0x3000, 0x200, 0x400, 0x200, WX, rnd)])
     pack("pk_upx_like", patch(upx, 0xA8, "<I", 0x3020), 3, 0, "SUSPECTED",
          "EP_IN_WRITABLE|EP_NOT_FIRST_EXEC|EXEC_NO_RAW|FEW_IMPORTS|HIGH_ENTROPY_EXEC|WX_SECTION", 0, b"")
+    grow = lambda v: build([sec(".t", 0x1000, v, 0x400, 0x200, TEXT, rnd), sec(".d", 0x4000, 0x2000, 0x600, 0x200, DATA, low)])
+    pack("pk_grows", grow(0x1200), 10, 0, "SUSPECTED", "EXEC_GROWS|HIGH_ENTROPY_EXEC", 0, rnd)
+    pack("pk_grows_little", grow(0x11FF), 10, 0, "NOT_INDICATED", "HIGH_ENTROPY_EXEC", 0, rnd)
     pack("pk_opaque", build([sec(".s0", 0x1000, 0x2000, 0, 0, TEXT)]), 10, 0, "OPAQUE", "EXEC_NO_RAW", 0, b"")
     pack("pk_ep_outside", patch(pk_plain, 0xA8, "<I", 0x9000), 10, 0, "NOT_INDICATED", "EP_OUTSIDE_SECTIONS", 0, low)
     # TLS directory at .rdata+0; AddressOfCallBacks (offset 24, a VA) -> .rdata+0x100 holding

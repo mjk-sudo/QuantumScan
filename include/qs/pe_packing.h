@@ -36,6 +36,7 @@ typedef enum qs_pack_ind {
     QS_PI_TLS_CALLBACKS,         /* TLS callback array has >= 1 entry */
     QS_PI_EXEC_NO_RAW,           /* executable section with virtual size but no file bytes */
     QS_PI_PACKER_SIGNATURE,      /* DB packer signature (only source of CONFIRMED) */
+    QS_PI_EXEC_GROWS,            /* executable section with file bytes, but >= 4096 more in memory (S44: 0 of 7,612 ordinary files) */
     QS_PI_COUNT_
 } qs_pack_ind;
 
@@ -53,7 +54,7 @@ typedef struct qs_pack_hit {
 typedef struct qs_pe_packing {
     uint8_t outcome;           /* qs_pack_outcome */
     uint32_t n_indicators;     /* distinct indicator kinds */
-    qs_pack_hit hits[QS_PE_MAX_SECTIONS * 3 + 8];
+    qs_pack_hit hits[QS_PE_MAX_SECTIONS * 4 + 8];
     uint32_t n_hits;
     uint32_t entropy_milli[QS_PE_MAX_SECTIONS]; /* per section over file-backed raw bytes; 0 if none */
     uint32_t tls_callbacks;

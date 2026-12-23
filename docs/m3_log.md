@@ -591,3 +591,30 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - One difference was looked into: msys-gnutls-30.dll holds an EC P-384 private key as PEM on one line. OpenSSL refuses PEM without line breaks and reads the same key once they are added; the checker now adds them.
 - Planted bugs: 46 of 62 caught at first, 61 of 64 after more tests. Two rules came out of these tests: an inner OID may not be empty, and the AuthenticatedSafe must fill its OCTET STRING. Left: two checks that nothing follows an inner element, and a damaged DEK-Info header.
 - 30 minutes of fuzzing on a52715a: fuzz_pe 71,390 inputs, fuzz_worker_proto 18,899,070, 0 crashes.
+
+## Real packers other than UPX (SPEC D49, 2026-12-23)
+
+Data: S44, 12 programs per packer. The first half of each packer's files was used while writing the code ("dev"), the second was not looked at until the emulator was finished ("holdout"). Windows Defender removed some files (all of Amber, some of others); they are left out and nothing was done about it.
+
+Recovery = at least 90 % of the original's code bytes at the right address, emulator alone (`tools/emucheck/unpack_compare.c`), holdout:
+
+| | before D49 | now |
+|---|---|---|
+| all | 60 of 137 | 101 of 137 |
+
+| Packer | holdout now | | Packer | holdout now |
+|---|---|---|---|---|
+| ASPack, BeRoEXEPacker, EXpressor, Eronana, JDPack | 6/6 each | | MEW, MPRESS, Neolite, PECompact, Packman | 6/6 each |
+| RLPack, UPX, Yoda-Crypter | 6/6 each | | WinUpack | 5/5 |
+| FSG, NSPack, PEtite | 5/6 each | | Exe32pack | 3/6 |
+| Enigma Virtual Box | 0/6, its code is in plain view | | Alienyze, Molebox, TELock, Yoda-Protector | 0/6 each |
+
+- Dev half: 96 of 130 now. Before: 62 of 146, counted before Defender removed files, so not directly comparable.
+- Whole scans (`tools/check_packers.py`, both halves, 267 files): opened 230, opened or reported as not COMPLETE 263. Of 80 programs whose original has findings, 76 show all of them. Missed (all RSA): NSPack psshutdown, TELock, Themida and Yoda-Protector openedfilesview. 4 files show an RSA finding that the original has only in its signature: three with other bytes around the old certificate table (Alienyze, Exe32pack, UPX with one byte before it), one Enigma file not looked into.
+- EXEC_GROWS and the leftover-signature rule were made after looking at whole scans of BOTH halves, so the 230, 263 and 4 are not a blind test. Before them: opened 205, 22 false RSA findings.
+- 4 files (Exe32pack) are neither opened nor flagged: such a file can read COMPLETE although it is packed.
+- Ordinary files: 380 from System32, SysWOW64 and Git scanned with the D48 and the new build, 0 differences. UPX without headers: 65 of 65 pairs still match.
+- Interpreter against the real CPU: 857,706 + 512,269 (64-bit) and 904,183 + 542,821 (32-bit) instructions, after the last change 51,188 and 54,360: 0 differences.
+- Planted bugs: a first count of 60 of 65 was wrong, because time-outs of a slow debug build counted as caught. With an optimised build and an unchanged control: 37 of 63 at first, 50 after more tests. Left: 13, mostly limits and repeated checks; the alignment and range check of a handler record, the limit of 16 TLS callbacks and a read that starts past the end of the own file are real gaps in the tests.
+- `test_key_forms` timed out under ASan (300 s): the C scanner needs 4.4 s per file there, MASM 0.5 s, for 260 files. Not new code. The two variants now run side by side with 12 jobs each: 163 s, 0 wrong.
+- Schema check on 63 reports of packed files found that `entry_rva` 0 was not allowed; fixed (0 only together with `layers` 0), 63 of 63 valid, two reports with a broken pair refused.

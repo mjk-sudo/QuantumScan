@@ -14,7 +14,7 @@ const char *qs_pack_outcome_name(uint32_t o) {
 const char *qs_pack_ind_name(uint32_t i) {
     static const char *const t[] = {"UNKNOWN", "HIGH_ENTROPY_EXEC", "WX_SECTION", "EP_NOT_FIRST_EXEC", "EP_IN_WRITABLE",
                                     "EP_OUTSIDE_SECTIONS", "FEW_IMPORTS", "TLS_CALLBACKS", "EXEC_NO_RAW",
-                                    "PACKER_SIGNATURE"};
+                                    "PACKER_SIGNATURE", "EXEC_GROWS"};
     return i < sizeof t / sizeof t[0] ? t[i] : "UNKNOWN";
 }
 
@@ -101,6 +101,10 @@ qs_rc qs_pe_packing_assess(qs_buf f, const qs_pe *pe, uint32_t import_count, uin
         if (!backed && s->vsize) {
             hit(o, QS_PI_EXEC_NO_RAW, (uint16_t)i, s->vsize);
             kinds |= 1u << QS_PI_EXEC_NO_RAW;
+        }
+        if (s->raw_size && s->vsize > s->raw_size && s->vsize - s->raw_size >= 0x1000) {
+            hit(o, QS_PI_EXEC_GROWS, (uint16_t)i, s->vsize - s->raw_size);
+            kinds |= 1u << QS_PI_EXEC_GROWS;
         }
     }
     if (pe->entry_rva) {

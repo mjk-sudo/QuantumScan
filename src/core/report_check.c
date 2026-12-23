@@ -169,7 +169,7 @@ static const char *check_unpacked(const qs_jv *d, uint32_t u, uint32_t canon) {
     uint32_t fv = qs_jv_get(d, u, "format_version"), sz = qs_jv_get(d, u, "size"), h = qs_jv_get(d, u, "sha256");
     if (emu) {
         uint32_t la = qs_jv_get(d, u, "layers"), er = qs_jv_get(d, u, "entry_rva"), cv = qs_jv_get(d, canon, "coverage"), part = 0;
-        if (!is_u(d, la, UINT32_MAX) || d->v[la].u == 0 || !is_u(d, er, UINT32_MAX) || d->v[er].u == 0 ||
+        if (!is_u(d, la, UINT32_MAX) || !is_u(d, er, UINT32_MAX) || (d->v[la].u == 0) != (d->v[er].u == 0) || /* 0 and 0: the program was never reached */
             !is_u(d, qs_jv_get(d, u, "instructions"), UINT64_MAX) || !one_of(d, qs_jv_get(d, u, "stop"), stops, 6))
             return "unpacked emulation";
         for (uint32_t x = cv && d->v[cv].type == QS_JV_ARR ? d->v[cv].first : 0; x; x = d->v[x].next)

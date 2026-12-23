@@ -51,6 +51,12 @@ extern "C" {
 /* Same contract as the other table parsers. max_certs 0 = default (64).
  * Returns QS_RC_CRYPTO if hashing fails (out freed). */
 qs_rc qs_pe_security_parse(qs_buf file, const qs_pe *pe, uint32_t max_certs, qs_pe_security *out);
+/* The bytes are a certificate table and nothing else. */
+int qs_pe_only_certificates(const uint8_t *p, uint64_t n);
+/* A packer that repacks a signed program often keeps the old certificate table as an overlay that no
+ * directory points at. Then this points pe's (parsed) directory at it and returns 1, so that signing data is
+ * not read as program data. */
+int qs_pe_leftover_signature(qs_buf file, qs_pe *pe);
 void qs_pe_security_free(qs_pe_security *s);
 void qs_pe_security_dump(void *fp, const qs_pe_security *s);
 

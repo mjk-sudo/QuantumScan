@@ -773,6 +773,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     memset(&sec, 0, sizeof sec);
     qs_pe_packing *pk = (qs_pe_packing *)calloc(1, sizeof *pk);
     if (pk == NULL) return QS_RC_NO_MEMORY;
+    qs_pe_leftover_signature(f, &a->pe);
     if (rc == QS_RC_OK) rc = qs_pe_tables_parse(f, &a->pe, NULL, &t);
     if (rc == QS_RC_OK) rc = qs_pe_pdata_parse(f, &a->pe, NULL, &pd);
     if (rc == QS_RC_OK) rc = qs_pe_security_parse(f, &a->pe, 0, &sec);
@@ -972,15 +973,16 @@ static qs_rc emulate_layer(const qs_input *in, const qs_sigdb *db, const qs_scan
     memset(&note, 0, sizeof note);
     note.partial = 1;
     snprintf(note.text, sizeof note.text,
-             "unpacked by interpreting the start-up code (%u layer(s), stopped: %s); it may be incomplete; locations are in the unpacked image; "
+             "unpacked by interpreting the start-up code (%u layer(s), stopped: %s%s); it may be incomplete; locations are in the unpacked image; "
              "the packed file's own bytes hold %u finding(s) not listed here",
-             e.layers, qs_emu_stop_name(e.stop), a->m.n_hyp);
+             e.layers, qs_emu_stop_name(e.stop), e.layers ? "" : " before the program started, so its entry point is not known", a->m.n_hyp);
     qs_input img;
     memset(&img, 0, sizeof img);
     img.data = e.image, img.len = e.image_len;
     rc = b ? qs_hash(QS_HASH_SHA256, img.data, img.len, img.sha256, sizeof img.sha256) : QS_RC_NO_MEMORY;
     if (rc == QS_RC_OK) rc = analyze_inner(&img, NULL, db, impl, opts, &note, b);
-    if (rc == QS_RC_OK && b->have_pe && b->pe.outcome == QS_PE_VALID) {
+    /* the program was never reached: do not trade findings in the file itself for an image that shows fewer */
+    if (rc == QS_RC_OK && b->have_pe && b->pe.outcome == QS_PE_VALID && (e.layers || b->m.n_hyp >= a->m.n_hyp)) {
         qs_report_unpacked *u = &b->unpacked;
         u->present = u->emulated = 1;
         u->layers = e.layers, u->entry_rva = e.entry_rva, u->insns = e.insns, u->stop = qs_emu_stop_name(e.stop);

@@ -133,4 +133,7 @@ PARTIAL with the reason.
 
 For other packed files the scanner interprets the start-up code in software (it never runs on the PC) until the
 program has unpacked itself, and analyses the result. This is always reported as PARTIAL. It works for stubs that
-only need the usual loader functions; Themida, VMProtect and stubs that detect an emulator are not unpacked.
+only need the usual loader functions. Tried on 267 files of 24 packers: most ASPack, FSG, MEW, MPRESS, NSPack, Neolite,
+PECompact, PEtite, RLPack, WinUpack and similar files open; Alienyze, Molebox, TELock, Themida, VMProtect,
+Yoda-Protector and other stubs that detect an emulator or carry a whole virtual file system do not
+(numbers in `docs/m3_log.md`).

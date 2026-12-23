@@ -27,6 +27,35 @@ static void overlay_composition(qs_pe_security *s, uint64_t cert_lo, uint64_t ce
     if (b < hi) s->uncovered[1] = (qs_byte_range){b, hi - b};
 }
 
+static uint32_t cert_u32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+/* The bytes are WIN_CERTIFICATE entries (PKCS#7, 8-byte aligned; docs/sources.md section 4) to the end,
+ * apart from zero padding. */
+int qs_pe_only_certificates(const uint8_t *p, uint64_t n) {
+    uint64_t at = 0, found = 0;
+    while (n - at >= 9 && cert_u32(p + at) != 0) {
+        uint32_t len = cert_u32(p + at), rev = (uint32_t)(p[at + 4] | p[at + 5] << 8);
+        if (len < 9 || len > n - at || (rev != 0x200 && rev != 0x100) || p[at + 6] != 2 || p[at + 7] != 0 || p[at + 8] != 0x30) return 0;
+        uint64_t next = at + (((uint64_t)len + 7) & ~UINT64_C(7));
+        for (uint64_t i = at + len; i < next && i < n; i++)
+            if (p[i]) return 0;
+        at = next < n ? next : n;
+        found = 1;
+    }
+    for (; at < n; at++)
+        if (p[at]) return 0;
+    return found != 0;
+}
+
+int qs_pe_leftover_signature(qs_buf f, qs_pe *pe) {
+    if (pe->outcome != QS_PE_VALID || f.len != pe->file_len || pe->num_dirs <= QS_PE_DIR_SECURITY) return 0;
+    qs_pe_dir *d = &pe->dirs[QS_PE_DIR_SECURITY];
+    if (d->va && d->size && (uint64_t)d->va + d->size <= f.len) return 0; /* the file still points at a table */
+    if (pe->overlay_offset >= f.len || f.len > UINT32_MAX || !qs_pe_only_certificates(f.ptr + pe->overlay_offset, f.len - pe->overlay_offset)) return 0;
+    d->va = (uint32_t)pe->overlay_offset, d->size = (uint32_t)(f.len - pe->overlay_offset);
+    return 1;
+}
+
 qs_rc qs_pe_security_parse(qs_buf f, const qs_pe *pe, uint32_t max_certs, qs_pe_security *out) {
     if (out == NULL) return QS_RC_BAD_ARG;
     memset(out, 0, sizeof *out);

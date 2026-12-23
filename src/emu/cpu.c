@@ -52,10 +52,25 @@ static void mark(qs_cpu_region *g, uint64_t o, int n) {
     for (int i = 0; i < n; i++) g->dirty[(o + (uint64_t)i) >> 3] |= (uint8_t)(1u << ((o + (uint64_t)i) & 7));
 }
 
+void qs_cpu_touch(qs_cpu *c, uint64_t a, uint64_t n) {
+    qs_cpu_region *g = find(c, a, n);
+    for (uint64_t i = 0; g && i < n; i++) mark(g, a - g->base + i, 1);
+}
+
+static int raise(qs_cpu *c, int fault, uint32_t code) {
+    c->xcode = code, c->xparams = 0, c->xskip = 0;
+    return c->fault = fault;
+}
+static int bad_access(qs_cpu *c, uint32_t write, uint64_t a) {
+    raise(c, QS_CPU_BAD_MEMORY, 0xC0000005u);
+    c->xparams = 2, c->xinfo[0] = write, c->xinfo[1] = (uint32_t)a;
+    return QS_CPU_BAD_MEMORY;
+}
+
 int qs_cpu_read(qs_cpu *c, uint64_t a, int n, uint64_t *v) {
     const uint8_t *p = qs_cpu_ptr(c, a, (uint64_t)n);
     *v = 0;
-    if (p == NULL) return c->fault = QS_CPU_BAD_MEMORY;
+    if (p == NULL) return bad_access(c, 0, a);
     switch (n) { /* fixed sizes compile to single moves */
     case 1: *v = *p; break;
     case 2: memcpy(v, p, 2); break;
@@ -67,7 +82,7 @@ int qs_cpu_read(qs_cpu *c, uint64_t a, int n, uint64_t *v) {
 
 int qs_cpu_write(qs_cpu *c, uint64_t a, int n, uint64_t v) {
     qs_cpu_region *g = find(c, a, (uint64_t)n);
-    if (g == NULL) return c->fault = QS_CPU_BAD_MEMORY;
+    if (g == NULL) return bad_access(c, 1, a);
     memcpy(g->p + (a - g->base), &v, (size_t)n);
     mark(g, a - g->base, n);
     return QS_CPU_OK;
@@ -105,8 +120,15 @@ static void modrm(qs_cpu *c, insn *d, int imm_len) {
         d->rm |= (d->rex & 1) << 3;
         return;
     }
-    if (!c->is64 && d->p67) { /* 16-bit addressing */
-        d->bad = 1;
+    if (!c->is64 && d->p67) { /* 16-bit addressing: BX or BP, SI or DI, a displacement */
+        static const int8_t b16[8] = {3, 3, 5, 5, -1, -1, 5, 3}, i16[8] = {6, 7, 6, 7, 6, 7, -1, -1};
+        uint64_t o = 0;
+        int abs16 = d->mod == 0 && d->rm == 6;
+        if (b16[d->rm] >= 0 && !abs16) o += c->r[b16[d->rm]];
+        if (i16[d->rm] >= 0) o += c->r[i16[d->rm]];
+        if (d->mod == 1) o += simm(d, 1);
+        else if (d->mod == 2 || abs16) o += imm(d, 2);
+        d->ea = (o & 0xFFFF) + (d->seg ? c->seg_base : 0);
         return;
     }
     uint64_t a = 0;
@@ -376,7 +398,7 @@ static void group3(qs_cpu *c, insn *d, int op, int n) { /* MUL, IMUL, DIV, IDIV 
     }
     return;
 trap:
-    c->fault = QS_CPU_TRAP;
+    raise(c, QS_CPU_TRAP, 0xC0000094u);
 }
 
 /* ---- string instructions ---- */
@@ -483,7 +505,14 @@ static void two_byte(qs_cpu *c, insn *d) {
         return;
     }
     if (b == 0x05 || b == 0x0B || b == 0x34) {
-        c->fault = QS_CPU_TRAP;
+        raise(c, QS_CPU_TRAP, b == 0x0B ? 0xC000001Du : 0);
+        return;
+    }
+    if (b == 0xA2) { /* CPUID: a fixed plain processor, so that a run does not depend on this PC */
+        uint32_t leaf = (uint32_t)c->r[0];
+        c->r[0] = leaf == 0 ? 1 : leaf == 1 ? 0x600 : 0;
+        c->r[3] = leaf == 0 ? 0x756E6547 : 0, c->r[2] = leaf == 0 ? 0x49656E69 : leaf == 1 ? 0x06808111 : 0; /* GenuineIntel; FPU TSC CX8 CMOV MMX SSE SSE2 */
+        c->r[1] = leaf == 0 ? 0x6C65746E : 0;
         return;
     }
     if (b == 0x31) { /* RDTSC: a clock that only counts instructions */
@@ -507,7 +536,7 @@ static void two_byte(qs_cpu *c, insn *d) {
         return;
     }
     if (d->mod != 3 && (d->ea & 15) && (b == 0x28 || b == 0x29 || b == 0x57 || b == 0xEF || ((b == 0x6F || b == 0x7F) && d->p66 && !d->rep))) {
-        c->fault = QS_CPU_TRAP; /* these need 16-byte alignment */
+        raise(c, QS_CPU_TRAP, 0); /* these need 16-byte alignment */
         return;
     }
     switch (b) {
@@ -768,7 +797,7 @@ static void one_byte(qs_cpu *c, insn *d, uint32_t b) {
         if (!c->fault) setr(c, d, d->reg, n, imul_n(c, v, w, n));
         return;
     case 0x80: case 0x81: case 0x82: case 0x83: {
-        if (b == 0x82) { d->bad = 1; return; }
+        if (b == 0x82 && c->is64) { d->bad = 1; return; }
         int k = b == 0x81 ? immz(d) : 1;
         uint32_t keep = c->fl;
         modrm(c, d, k);
@@ -826,7 +855,7 @@ static void one_byte(qs_cpu *c, insn *d, uint32_t b) {
     case 0x9C: push(c, stk, c->fl | 0x202); return;
     case 0x9D:
         v = pop(c, stk);
-        if (!c->fault) c->fl = (uint32_t)v & (QS_FL_CF | QS_FL_PF | QS_FL_AF | QS_FL_ZF | QS_FL_SF | QS_FL_DF | QS_FL_OF);
+        if (!c->fault) c->fl = (uint32_t)v & (QS_FL_CF | QS_FL_PF | QS_FL_AF | QS_FL_ZF | QS_FL_SF | QS_FL_DF | QS_FL_OF | (c->is64 ? 0 : QS_FL_TF));
         return;
     case 0x9E: c->fl = (c->fl & ~0xD5u) | ((uint32_t)(c->r[0] >> 8) & 0xD5u); return;
     case 0x9F: c->r[0] = (c->r[0] & ~UINT64_C(0xFF00)) | (uint64_t)((c->fl & 0xD5u) | 2) << 8; return;
@@ -886,7 +915,76 @@ static void one_byte(qs_cpu *c, insn *d, uint32_t b) {
         else setr(c, d, 5, stk, v);
         return;
     }
-    case 0xCC: case 0xCD: case 0xCE: case 0xF1: case 0xF4: c->fault = QS_CPU_TRAP; return;
+    case 0xCD:
+        v = imm(d, 1);
+        if (d->bad) return;
+        if (v == 3) {
+            raise(c, QS_CPU_TRAP, 0x80000003u);
+            c->xparams = 1, c->xinfo[0] = 0, c->xskip = 1;
+        } else if (v == 0x20) {
+            raise(c, QS_CPU_TRAP, 0xC0000005u);
+            c->xparams = 2, c->xinfo[0] = 0, c->xinfo[1] = 0xFFFFFFFFu;
+        } else {
+            raise(c, QS_CPU_TRAP, 0); /* others: not measured */
+        }
+        return;
+    case 0xCC:
+        raise(c, QS_CPU_TRAP, 0x80000003u);
+        c->xparams = 1, c->xinfo[0] = 0;
+        return;
+    case 0xF1:
+        raise(c, QS_CPU_TRAP, 0x80000004u);
+        c->xskip = 1;
+        return;
+    case 0xF4: raise(c, QS_CPU_TRAP, 0xC0000096u); return;
+    case 0xCE:
+        if (c->is64) d->bad = 1;
+        else if (c->fl & QS_FL_OF) raise(c, QS_CPU_TRAP, 0);
+        return;
+    case 0xC8: { /* ENTER, without nested frames */
+        w = imm(d, 2);
+        if (u8(d) != 0 || d->p66) d->bad = 1;
+        if (d->bad) return;
+        uint64_t top = c->r[4] - (uint64_t)st;
+        push(c, st, c->r[5]);
+        if (c->fault) return;
+        setr(c, d, 5, st, top);
+        c->r[4] = top - w;
+        return;
+    }
+    case 0xD4: case 0xD5: /* AAM, AAD */
+        w = imm(d, 1);
+        if (c->is64) d->bad = 1;
+        if (d->bad) return;
+        v = c->r[0];
+        if (b == 0xD4) {
+            if (w == 0) { raise(c, QS_CPU_TRAP, 0xC0000094u); return; }
+            v = (v & 0xFF) / w << 8 | (v & 0xFF) % w;
+        } else {
+            v = ((v & 0xFF) + (v >> 8 & 0xFF) * w) & 0xFF;
+        }
+        c->r[0] = (c->r[0] & ~UINT64_C(0xFFFF)) | v;
+        flags_szp(c, v & 0xFF, 1);
+        return;
+    case 0x27: case 0x2F: case 0x37: case 0x3F: { /* DAA, DAS, AAA, AAS */
+        if (c->is64) { d->bad = 1; return; }
+        uint32_t ax = (uint32_t)c->r[0] & 0xFFFF, al = ax & 0xFF, sub = b & 8;
+        int af = (al & 15) > 9 || (c->fl & QS_FL_AF), cf;
+        if (b < 0x30) {
+            cf = al > 0x99 || (c->fl & QS_FL_CF);
+            uint32_t k = (af ? 6u : 0u) + (cf ? 0x60u : 0u);
+            if (af && sub && al < 6) cf = 1;
+            al = (sub ? al - k : al + k) & 0xFF, ax = (ax & 0xFF00) | al;
+            flags_szp(c, al, 1);
+        } else {
+            cf = af;
+            if (af) ax = sub ? ax - 0x106 : ax + 0x106;
+            ax &= 0xFF0F;
+        }
+        c->r[0] = (c->r[0] & ~UINT64_C(0xFFFF)) | ax;
+        put(c, QS_FL_AF, af), put(c, QS_FL_CF, cf);
+        return;
+    }
     case 0xD7:
         w = c->r[3] + (c->r[0] & 0xFF);
         if (!c->is64 && d->p67) { d->bad = 1; return; }
@@ -898,9 +996,9 @@ static void one_byte(qs_cpu *c, insn *d, uint32_t b) {
     case 0xE0: case 0xE1: case 0xE2: case 0xE3: {
         uint64_t am = c->is64 && !d->p67 ? ~UINT64_C(0) : 0xFFFFFFFFu;
         v = simm(d, 1);
-        if (!c->is64 && d->p67) d->bad = 1;
+        if (!c->is64 && d->p67) am = 0xFFFF; /* counts in CX and leaves the rest of ECX alone */
         if (d->bad) return;
-        if (b != 0xE3) c->r[1] = (c->r[1] - 1) & am;
+        if (b != 0xE3) c->r[1] = (am == 0xFFFF ? c->r[1] & 0xFFFF0000u : 0) | ((c->r[1] - 1) & am);
         int go = b == 0xE3 ? (c->r[1] & am) == 0 : (c->r[1] & am) != 0;
         if (b < 0xE2 && ((c->fl & QS_FL_ZF) != 0) != (b == 0xE1)) go = 0;
         if (go) c->ip += v;
@@ -965,8 +1063,12 @@ int qs_cpu_step(qs_cpu *c) {
     d.n = d.bad = d.p66 = d.p67 = d.rep = d.repne = d.lock = d.seg = d.rex = d.mod = d.reg = d.rm = 0;
     d.ea = 0;
     qs_cpu_region *g = find(c, c->ip, 1);
-    c->fault = QS_CPU_OK, c->ilen = 0;
-    if (g == NULL) return c->fault = QS_CPU_BAD_MEMORY;
+    c->fault = QS_CPU_OK, c->ilen = 0, c->xcode = 0;
+    if (g == NULL) {
+        bad_access(c, 0, c->ip);
+        c->xinfo[0] = 8; /* DEP: an instruction fetch */
+        return c->fault;
+    }
     uint64_t left = g->size - (c->ip - g->base), ip = c->ip;
     d.p = g->p + (c->ip - g->base), d.avail = left < 15 ? (int)left : 15;
     uint32_t b;

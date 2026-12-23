@@ -2,6 +2,7 @@
 usage: check_key_forms.py QUANTUMSCAN DB   (needs openssl on PATH; the throw-away keys live in a temporary folder)
 Each case is a copy of a small program with the object appended. Also: objects that must NOT be reported."""
 import json, os, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 exe, db = map(os.path.abspath, sys.argv[1:3])
 here = os.path.dirname(os.path.abspath(__file__))
 base = os.path.join(os.path.dirname(exe), "qs-pedump.exe")
@@ -66,10 +67,15 @@ with tempfile.TemporaryDirectory() as d:
     files, bad = [], 0
     for n, (b, _) in cases.items():
         f = os.path.join(d, n + ".exe"); shutil.copy(base, f); open(f, "ab").write(b"\0" * 16 + b + b"\0" * 80); files.append(f)
-    out = os.path.join(d, "rep"); os.mkdir(out)
-    for impl in ("masm", "c"):
-        for f in os.listdir(out): os.remove(os.path.join(out, f))
-        subprocess.run([exe, "--db", db, "--impl", impl, "--jobs", "4", "--json-dir", out, *files], capture_output=True)
+    outs = {i: os.path.join(d, "rep_" + i) for i in ("masm", "c")}
+    def side_by_side(cmds):                     # both variants at once: the slow part under ASan
+        ps = {i: subprocess.Popen(c, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") for i, c in cmds.items()}
+        with ThreadPoolExecutor() as ex: txt = dict(zip(ps, ex.map(lambda p: p.communicate()[0], ps.values())))
+        return {i: (ps[i].returncode, txt[i]) for i in ps}
+    for out in outs.values(): os.mkdir(out)
+    side_by_side({i: [exe, "--db", db, "--impl", i, "--jobs", "12", "--json-dir", out, *files] for i, out in outs.items()})
+    schema = side_by_side({i: [sys.executable, "-I", os.path.join(here, "validate_reports.py"), os.path.join(here, "..", "schemas", "report.schema.json"), out] for i, out in outs.items()})
+    for impl, out in outs.items():
         seen = 0
         for f in os.listdir(out):
             r = json.load(open(os.path.join(out, f), encoding="utf-8")); n = os.path.basename(r["run_metadata"]["input_path"])[:-4]; seen += 1
@@ -79,8 +85,7 @@ with tempfile.TemporaryDirectory() as d:
             if n in CURVE and cv and (cv != {CURVE[n]} or pq != cv): bad += 1; print("CURVE", impl, n, cv, pq)
             fnd = {(x["algorithm"], x["param"]) for x in r["canonical"]["findings"] if x["param"]}
             if got != cases[n][1] or fnd != {g[:2] for g in got if g[1]}: bad += 1; print("WRONG", impl, n, got, "expected", cases[n][1], fnd)
-        v = subprocess.run([sys.executable, "-I", os.path.join(here, "validate_reports.py"), os.path.join(here, "..", "schemas", "report.schema.json"), out], capture_output=True, text=True)
-        if v.returncode: bad += 1; print("SCHEMA", v.stdout[-600:], v.stderr[-300:])
+        if schema[impl][0]: bad += 1; print("SCHEMA", schema[impl][1][-900:])
         if seen != len(cases): bad += 1; print("reports:", seen)
     print(f"check_key_forms: {len(cases)} objects, {sum(bool(c[1]) for c in cases.values())} to report, {bad} wrong")
     sys.exit(bool(bad))

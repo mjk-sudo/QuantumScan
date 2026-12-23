@@ -201,10 +201,11 @@
         "unpacked": { "oneOf": [{
           "type": "object", "additionalProperties": false,
           "required": ["packer", "layers", "method", "instructions", "entry_rva", "stop", "sha256", "size"],
-          "description": "Present when a packed file was unpacked by interpreting its start-up code in software (SPEC D39). The report then describes the rebuilt image, and PACKING coverage is PARTIAL: completeness cannot be shown.",
+          "if": { "properties": { "layers": { "const": 0 } } }, "then": { "properties": { "entry_rva": { "const": 0 } } }, "else": { "properties": { "entry_rva": { "minimum": 1 } } },
+          "description": "Present when a packed file was unpacked by interpreting its start-up code in software (SPEC D39). The report then describes the rebuilt image, and PACKING coverage is PARTIAL: completeness cannot be shown. layers 0 and entry_rva 0: the program itself was not reached, its entry point is not known (SPEC D49).",
           "properties": {
-            "packer": { "const": "UNKNOWN" }, "method": { "const": "EMULATION" }, "layers": { "type": "integer", "minimum": 1 },
-            "instructions": { "$ref": "#/$defs/u64" }, "entry_rva": { "type": "integer", "minimum": 1 },
+            "packer": { "const": "UNKNOWN" }, "method": { "const": "EMULATION" }, "layers": { "type": "integer", "minimum": 0 },
+            "instructions": { "$ref": "#/$defs/u64" }, "entry_rva": { "type": "integer", "minimum": 0 },
             "stop": { "enum": ["UNKNOWN_API", "EXIT", "LIMIT", "UNSUPPORTED_INSTRUCTION", "BAD_MEMORY", "TRAP"] },
             "sha256": { "$ref": "#/$defs/sha256" }, "size": { "$ref": "#/$defs/u64" }
           }

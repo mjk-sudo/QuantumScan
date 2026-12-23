@@ -240,7 +240,7 @@ thing that can differ between them is the walking logic, which is what the tests
   the program has written and entered its own code, and scans that memory. The result is always
   PARTIAL, because nobody can prove that everything was unpacked.
 - *What is not done?* Resolving other indirect calls (virtual calls, function pointers), packers
-  that detect an emulator or use their own virtual machine (VMProtect, Themida), a production signing key for Release builds.
+  that detect an emulator or use their own virtual machine (VMProtect, Themida, TELock, Yoda-Protector), a production signing key for Release builds.
 
 ## 8. Running the demo
 

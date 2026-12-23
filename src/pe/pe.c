@@ -32,11 +32,12 @@ static void parse_sections(qs_buf f, qs_pe *pe, uint64_t tab) {
         sec->raw_ptr = u32_at(f, s + QS_SEC_POINTER_TO_RAW_DATA);
         sec->characteristics = u32_at(f, s + QS_SEC_CHARACTERISTICS);
         sec->vext = sec->vsize ? sec->vsize : sec->raw_size;
-        sec->file_lo = sec->raw_ptr;
+        /* Windows drops the low 9 bits of the pointer (docs/sources.md S43, measured with SEC_IMAGE mappings) */
+        sec->file_lo = pe->section_alignment >= 0x1000 ? sec->raw_ptr & ~0x1FFu : sec->raw_ptr;
 
         uint64_t avail = 0;
-        if (sec->raw_size && sec->raw_ptr < f.len) {
-            uint64_t room = f.len - sec->raw_ptr;
+        if (sec->raw_size && sec->file_lo < f.len) {
+            uint64_t room = f.len - sec->file_lo;
             avail = sec->raw_size < room ? sec->raw_size : room;
         }
         if (sec->raw_size && (uint64_t)sec->raw_ptr + sec->raw_size > f.len)
@@ -112,7 +113,9 @@ static void check_hybrid(qs_pe *pe, qs_buf f) {
         pe->anomalies |= QS_PEA_HYBRID_CHECK_INCONCLUSIVE;
         return;
     }
-    if ((w == 8 ? u64_at(f, off + at) : u32_at(f, off + at)) != 0) set_result(pe, QS_PE_UNSUPPORTED, QS_PER_HYBRID);
+    /* the metadata lies in the image; a packer that compresses the load config leaves arbitrary bytes there */
+    uint64_t meta = (w == 8 ? u64_at(f, off + at) : u32_at(f, off + at)) - pe->image_base;
+    if (meta < pe->size_of_image) set_result(pe, QS_PE_UNSUPPORTED, QS_PER_HYBRID);
 }
 
 qs_rc qs_pe_parse(qs_buf f, qs_pe *pe) {

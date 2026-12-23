@@ -3,6 +3,7 @@
 #include "guardpage.h"
 #include "qs/input.h"
 #include "qs/pe_packing.h"
+#include "qs/pe_security.h"
 
 #ifndef QS_PE_TESTDATA_DIR
 #error "QS_PE_TESTDATA_DIR must be defined by the build"
@@ -74,6 +75,37 @@ static void manifest_cases(void) {
     QS_CHECK(n >= 9);
 }
 
+/* A certificate table that only the overlay holds (SPEC D49). */
+static void leftover_signature(void) {
+    qs_input in;
+    QS_REQUIRE(load("valid_min", &in) == 0); /* 0x600 bytes, no overlay */
+    static uint8_t b[0x640];
+    static qs_pe pe;
+    memcpy(b, in.data, 0x600);
+    qs_input_free(&in);
+    static const uint8_t cert[16] = {13, 0, 0, 0, 0, 2, 2, 0, 0x30, 3, 1, 1, 1};
+    memcpy(b + 0x600, cert, 16), memcpy(b + 0x610, cert, 16);
+    static const uint8_t zero[16] = {0};
+    QS_CHECK(!qs_pe_only_certificates(zero, 16) && qs_pe_only_certificates(cert, 16));
+    static const struct { uint32_t len, at; uint8_t v; uint32_t va, size; int want; } T[] = {
+        {0x620, 0, 'M', 0, 0, 1}, {0x640, 0, 'M', 0, 0, 1}, {0x610, 0, 'M', 0, 0, 1}, {0x60D, 0, 'M', 0, 0, 1}, {0x620, 0, 'M', 0x9000, 0x20, 1}, {0x620, 0, 'M', 0x610, 0x11, 1},
+        {0x620, 0, 'M', 0x610, 0x10, 0}, {0x600, 0, 'M', 0, 0, 0}, {0x608, 0, 'M', 0, 0, 0}, {0x620, 0x60E, 1, 0, 0, 0}, {0x620, 0x608, 0x31, 0, 0, 0}, {0x620, 0x606, 1, 0, 0, 0},
+        {0x620, 0x607, 1, 0, 0, 0}, {0x620, 0x605, 3, 0, 0, 0}, {0x620, 0x610, 17, 0, 0, 0}, {0x620, 0x600, 8, 0, 0, 0}, {0x640, 0x63F, 1, 0, 0, 0}, {0x640, 0x600, 0, 0, 0, 0}};
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
+        uint8_t was = b[T[i].at];
+        b[T[i].at] = T[i].v;
+        qs_buf f = {b, T[i].len};
+        QS_REQUIRE(qs_pe_parse(f, &pe) == QS_RC_OK && pe.outcome == QS_PE_VALID);
+        pe.dirs[QS_PE_DIR_SECURITY].va = T[i].va, pe.dirs[QS_PE_DIR_SECURITY].size = T[i].size;
+        int got = qs_pe_leftover_signature(f, &pe);
+        if (got != T[i].want) fprintf(stdout, "    case %u\n", (unsigned)i);
+        QS_CHECK(got == T[i].want);
+        QS_CHECK_EQ_U64(pe.dirs[QS_PE_DIR_SECURITY].va, got ? 0x600 : T[i].va);
+        QS_CHECK_EQ_U64(pe.dirs[QS_PE_DIR_SECURITY].size, got ? T[i].len - 0x600 : T[i].size);
+        b[T[i].at] = was;
+    }
+}
+
 static void entropy_edges(void) {
     uint8_t b[256];
     QS_CHECK_EQ_U64(qs_entropy_milli(b, 0), 0);
@@ -127,4 +159,4 @@ static void mutations(void) {
     qs_gp_free(&r);
 }
 
-QS_TEST_MAIN(QS_T(manifest_cases), QS_T(entropy_edges), QS_T(mutations))
+QS_TEST_MAIN(QS_T(manifest_cases), QS_T(entropy_edges), QS_T(leftover_signature), QS_T(mutations))
