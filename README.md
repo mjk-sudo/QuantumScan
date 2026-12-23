@@ -40,7 +40,7 @@ quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.dll
 | Option | Adds |
 |---|---|
 | `--report-dir DIR` | everything in one folder: JSON, CBOM, dependency map and `report.html` (no Python needed) |
-| `--recurse` | a folder argument stands for every `.exe`, `.dll` and `.sys` below it |
+| `--recurse` | a folder argument stands for every program file below it (`.exe`, `.dll`, `.sys`, `.pyd`, `.node`, `.ocx`, `.cpl`, `.scr`, `.drv`, `.ax`, `.acm`, `.efi`, `.com`) |
 | `--html FILE` | only the self-contained HTML page |
 | `--jobs N` | files analysed at the same time (default: from CPU count and free memory); same output for any N |
 | `--json-dir DIR` / `--jsonl` | a JSON report per file (always with a coverage **heatmap**) |
@@ -74,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File scripts\report.ps1 C:\Windows\System32\
 powershell -ExecutionPolicy Bypass -File scripts\report.ps1 "C:\Program Files\SomeApp" -Recurse
 ```
 
-A folder stands for its `.exe`, `.dll` and `.sys` files. The HTML page has an **overview**
+A folder stands for its program files. The HTML page has an **overview**
 (which file holds which algorithm, files per algorithm, the NIST timeline), a post-quantum
 assessment per file, and the dependency map drawn as an **import graph**. Hover any mark for
 its numbers; each chart has a table with the same data.

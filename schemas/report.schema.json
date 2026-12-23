@@ -332,7 +332,7 @@
         "id": { "$ref": "#/$defs/u64" },
         "kind": { "enum": ["IMPORT", "DELAY_IMPORT", "BOUND_IMPORT", "EXPORT", "FORWARDER", "STRING_ANSI", "STRING_UTF16",
                            "BYTE_PATTERN", "DER_OBJECT", "AUTHENTICODE", "PDATA_FUNCTION", "KEY_MATERIAL",
-                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF", "CALL_ARGUMENT", "CLR_CALL", "CLR_TYPEDEF", "BUILT_STRING"] },
+                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF", "CALL_ARGUMENT", "CLR_CALL", "CLR_TYPEDEF", "BUILT_STRING", "GO_FUNCTION"] },
         "subtype": { "$ref": "#/$defs/u64" },
         "strength": { "$ref": "#/$defs/strength" },
         "flags": { "type": "array", "items": { "enum": ["CODE_SIGNING_CONTEXT", "WHOLE_STRING", "IN_PACKED_REGION", "TOOL_DERIVED", "DECODED_FROM_ENTRY_ROOT"] } },

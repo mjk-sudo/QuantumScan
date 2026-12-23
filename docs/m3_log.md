@@ -653,3 +653,15 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - `test_analyze` caught a mistake: images without content sections (VALID_EMPTY) made the whole analysis fail. Fixed before commit.
 - Time: 200 System32 files 5.7 s before, 7.8 s after (optimised build, on battery); about 10 ms per file.
 - Planted bugs: 24 of 28 caught; 3 of the rest only cost time, 1 concerns running out of imitated heap.
+
+## Critical review: Go programs, long paths, options (SPEC D54, 2026-12-24)
+
+- Found by scanning installed Go programs: `gh.exe`, `git-lfs.exe`, `azcopy.exe`, `ollama.exe` and `ollama app.exe` contain RSA and ECDSA, but the reports were COMPLETE and named only X25519 and Ed25519 or Curve25519. A silent miss, the worst kind.
+- Now: 109 of 109 names in 5 programs (Go 1.17, 1.25, 1.26), addresses included, compared with a separate Python reader (`tools/check_go.py`, `tools/gotab.py`). Both readers follow the same Go source, so an error in reading that source would show in neither.
+- Source: go1.27.5.src.tar.gz (SHA-256 as published on go.dev) and golang.org/x/crypto v0.62.0 (hash as in sum.golang.org).
+- Planted bugs in the table reader: 25; the first tests caught 16, with guard pages and more cases 21. The other 4 remove a second check of the same thing.
+- Paths of 260 characters and more could not be opened, and folders that deep were only counted in a warning. Now scanned, also on network shares.
+- `--recurse` left out `.pyd`, `.node`, `.ocx`, `.cpl`, `.scr`, `.drv`, `.ax`, `.acm`, `.efi` and `.com`; Python's and Node's crypto modules have such names. Included now.
+- `--timeout-ms 5x` was read as 5. Numbers must now be whole and in range, and the message names the option.
+- Checked and fine: junction loops, file names with `%`, `&`, quotes and Urdu letters, empty files, folders named `.dll`, spreadsheet formulas in the inventory CSV.
+- Rust programs (`uv.exe`, `code-tunnel.exe`): RSA, ECDSA, X25519 and more are found through object identifiers and constants, as UNRESOLVED.

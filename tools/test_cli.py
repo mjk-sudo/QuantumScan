@@ -349,14 +349,27 @@ def main():
         reps = jsonl_reports(out)
         check("jobs 4: crashing workers are all reported FAILED", rc == 3 and len(reps) == 8 and
               all(r["canonical"]["result"] == "FAILED" for r in reps), f"rc={rc} n={len(reps)}")
-        for bad in ("0", "65", "x"):
-            rc, _, _ = run(["--db", DB, "--jobs", bad, plain], state)
-            check(f"jobs {bad} is a usage error", rc == 64, f"rc={rc}")
+        for opt, bad in (("--jobs", "0"), ("--jobs", "65"), ("--jobs", "x"), ("--timeout-ms", "5x"), ("--timeout-ms", "-1"), ("--mem-mb", "1"),
+                         ("--cpu-s", ""), ("--cpu-s", "18446744073709551617")):
+            rc, _, err = run(["--db", DB, opt, bad, plain], state)
+            check(f"{opt} {bad!r} is a usage error that names the option", rc == 64 and opt + " needs" in err, f"rc={rc} {err[:200]}")
+        # --- paths longer than Windows' old limit of 260 characters, and long file names ---
+        deep = os.path.join(work, "long", *["d" * 60] * 5)
+        os.makedirs("\\\\?\\" + deep)
+        longname = "n" * 240 + ".pyd"
+        shutil.copy(found, "\\\\?\\" + os.path.join(deep, longname))
+        rd = os.path.join(work, "out_long")
+        rc, out, err = run(["--db", DB, "--recurse", "--report-dir", rd, os.path.join(work, "long")], state)
+        got = os.listdir(os.path.join(rd, "json")) if os.path.isdir(rd) else []
+        check("long path: found, scanned and reported", rc == 1 and got == ["0001_" + longname[:200] + ".json"], f"rc={rc} {got} {err[-200:]}")
+        rc, _, err = run(["--db", DB, os.path.join(deep, longname)], state)
+        check("long path given directly", rc == 1, f"rc={rc} {err[-200:]}")
+        shutil.rmtree("\\\\?\\" + os.path.join(work, "long"))
         rc, _, err = run(["--db", DB, "--recurse", os.path.join(tree, "sub", "deep", "none")], state)
         check("recurse on a missing folder fails", rc == 3, f"rc={rc}")
         os.mkdir(os.path.join(work, "empty"))
         rc, _, err = run(["--db", DB, "--recurse", os.path.join(work, "empty")], state)
-        check("recurse on an empty folder is not a clean result", rc == 3 and "no .exe" in err, f"rc={rc} {err[-200:]}")
+        check("recurse on an empty folder is not a clean result", rc == 3 and "no program files" in err, f"rc={rc} {err[-200:]}")
         rc, _, err = run(["--db", DB, "--html", os.path.join(work, "no_dir", "x.html"), plain], state)
         check("unwritable --html is refused before scanning", rc == 64 and "cannot write" in err, f"rc={rc}")
 

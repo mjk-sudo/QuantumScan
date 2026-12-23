@@ -403,3 +403,45 @@
 956	clrtype	ED25519	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.Ed25519PrivateKeyParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
 957	clrtype	ED25519	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.Ed25519PublicKeyParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
 958	clrtype	ED25519	MODERATE	-	Org.BouncyCastle.Math.EC.Rfc8032.Ed25519	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+#
+# --- functions of Go programs, by their name in the Go function table (SPEC D54; tools/go_names.py) ---
+1100	symbol	DSA	MODERATE	-	crypto/dsa.GenerateKey	declared in go1.27.5 src/crypto/dsa
+1101	symbol	DSA	MODERATE	-	crypto/dsa.GenerateParameters	declared in go1.27.5 src/crypto/dsa
+1102	symbol	DSA	MODERATE	-	crypto/dsa.Sign	declared in go1.27.5 src/crypto/dsa
+1103	symbol	DSA	MODERATE	-	crypto/dsa.Verify	declared in go1.27.5 src/crypto/dsa
+1104	symbol	ECDH	MODERATE	-	crypto/ecdh.(*nistCurve).GenerateKey	declared in go1.27.5 src/crypto/ecdh
+1105	symbol	ECDH	MODERATE	-	crypto/ecdh.(*nistCurve).ecdh	declared in go1.27.5 src/crypto/ecdh
+1106	symbol	X25519	MODERATE	-	crypto/ecdh.(*x25519Curve).GenerateKey	declared in go1.27.5 src/crypto/ecdh
+1107	symbol	X25519	MODERATE	-	crypto/ecdh.(*x25519Curve).ecdh	declared in go1.27.5 src/crypto/ecdh
+1108	symbol	X25519	MODERATE	-	crypto/ecdh.x25519ScalarMult	declared in go1.27.5 src/crypto/ecdh
+1109	symbol	ECDSA	MODERATE	-	crypto/ecdsa.(*PrivateKey).Sign	declared in go1.27.5 src/crypto/ecdsa
+1110	symbol	ECDSA	MODERATE	-	crypto/ecdsa.GenerateKey	declared in go1.27.5 src/crypto/ecdsa
+1111	symbol	ECDSA	MODERATE	-	crypto/ecdsa.Sign	declared in go1.27.5 src/crypto/ecdsa
+1112	symbol	ECDSA	MODERATE	-	crypto/ecdsa.SignASN1	declared in go1.27.5 src/crypto/ecdsa
+1113	symbol	ECDSA	MODERATE	-	crypto/ecdsa.Verify	declared in go1.27.5 src/crypto/ecdsa
+1114	symbol	ECDSA	MODERATE	-	crypto/ecdsa.VerifyASN1	declared in go1.27.5 src/crypto/ecdsa
+1115	symbol	ED25519	MODERATE	-	crypto/ed25519.GenerateKey	declared in go1.27.5 src/crypto/ed25519
+1116	symbol	ED25519	MODERATE	-	crypto/ed25519.PrivateKey.Sign	declared in go1.27.5 src/crypto/ed25519
+1117	symbol	ED25519	MODERATE	-	crypto/ed25519.Sign	declared in go1.27.5 src/crypto/ed25519
+1118	symbol	ED25519	MODERATE	-	crypto/ed25519.Verify	declared in go1.27.5 src/crypto/ed25519
+1119	symbol	ED25519	MODERATE	-	crypto/ed25519.VerifyWithOptions	declared in go1.27.5 src/crypto/ed25519
+1120	symbol	RSA	MODERATE	-	crypto/rsa.(*PrivateKey).Decrypt	declared in go1.27.5 src/crypto/rsa
+1121	symbol	RSA	MODERATE	-	crypto/rsa.(*PrivateKey).Sign	declared in go1.27.5 src/crypto/rsa
+1122	symbol	RSA	MODERATE	-	crypto/rsa.DecryptOAEP	declared in go1.27.5 src/crypto/rsa
+1123	symbol	RSA	MODERATE	-	crypto/rsa.DecryptPKCS1v15	declared in go1.27.5 src/crypto/rsa
+1124	symbol	RSA	MODERATE	-	crypto/rsa.DecryptPKCS1v15SessionKey	declared in go1.27.5 src/crypto/rsa
+1125	symbol	RSA	MODERATE	-	crypto/rsa.EncryptOAEP	declared in go1.27.5 src/crypto/rsa
+1126	symbol	RSA	MODERATE	-	crypto/rsa.EncryptPKCS1v15	declared in go1.27.5 src/crypto/rsa
+1127	symbol	RSA	MODERATE	-	crypto/rsa.GenerateKey	declared in go1.27.5 src/crypto/rsa
+1128	symbol	RSA	MODERATE	-	crypto/rsa.GenerateMultiPrimeKey	declared in go1.27.5 src/crypto/rsa
+1129	symbol	RSA	MODERATE	-	crypto/rsa.SignPKCS1v15	declared in go1.27.5 src/crypto/rsa
+1130	symbol	RSA	MODERATE	-	crypto/rsa.SignPSS	declared in go1.27.5 src/crypto/rsa
+1131	symbol	RSA	MODERATE	-	crypto/rsa.VerifyPKCS1v15	declared in go1.27.5 src/crypto/rsa
+1132	symbol	RSA	MODERATE	-	crypto/rsa.VerifyPSS	declared in go1.27.5 src/crypto/rsa
+1133	symbol	X25519	MODERATE	-	golang.org/x/crypto/curve25519.ScalarBaseMult	declared in golang.org/x/crypto v0.62.0 curve25519/curve25519.go
+1134	symbol	X25519	MODERATE	-	golang.org/x/crypto/curve25519.ScalarMult	declared in golang.org/x/crypto v0.62.0 curve25519/curve25519.go
+1135	symbol	X25519	MODERATE	-	golang.org/x/crypto/curve25519.X25519	declared in golang.org/x/crypto v0.62.0 curve25519/curve25519.go
+1136	symbol	X25519	MODERATE	-	golang.org/x/crypto/curve25519.x25519	declared in golang.org/x/crypto v0.62.0 curve25519/curve25519.go
+1137	symbol	FFDH	MODERATE	-	golang.org/x/crypto/ssh.(*dhGroup).Client	declared in golang.org/x/crypto v0.62.0 ssh/kex.go
+1138	symbol	FFDH	MODERATE	-	golang.org/x/crypto/ssh.(*dhGroup).Server	declared in golang.org/x/crypto v0.62.0 ssh/kex.go
+1139	symbol	FFDH	MODERATE	-	golang.org/x/crypto/ssh.(*dhGroup).diffieHellman	declared in golang.org/x/crypto v0.62.0 ssh/kex.go

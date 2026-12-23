@@ -10,7 +10,8 @@
  *     --html FILE       also write one self-contained HTML page with every report (offline viewer)
  *     --report-dir DIR  everything in one folder: DIR\json, DIR\cbom, DIR\dependency-map.json and
  *                       DIR\report.html (turns --call-graph on; DIR is created)
- *     --recurse         a folder argument stands for every .exe, .dll and .sys below it (links not followed)
+ *     --recurse         a folder argument stands for every program file below it: .exe .dll .sys .pyd .node .ocx
+ *                       .cpl .scr .drv .ax .acm .efi .com (links not followed)
  *     --dep-map FILE    write the cross-module dependency map of all inputs to FILE (depmap.h, SPEC D26;
  *                       turns --call-graph on)
  *     --impl masm|c     scanner kernel (default masm); never changes the canonical report
@@ -182,7 +183,47 @@ static void list_add(file_list *l, const wchar_t *p) {
 
 static int cmp_name(const void *a, const void *b) { return _wcsicmp(*(wchar_t *const *)a, *(wchar_t *const *)b); }
 
-/* Every .exe/.dll/.sys below dir, in a fixed order. Reparse points (junctions, links) are not
+#define PATH_CAP 4096 /* longer paths are reported as failed */
+/* Windows refuses paths of 260 characters and more unless they are absolute and start with \\?\ . Shorter ones are
+ * returned as they are. NULL: out of memory. The caller frees it. */
+static wchar_t *os_path(const wchar_t *p) {
+    DWORD n = wcsncmp(p, L"\\\\?\\", 4) == 0 ? 0 : GetFullPathNameW(p, 0, NULL, NULL);
+    if (n < 240) return _wcsdup(p);
+    wchar_t *r = (wchar_t *)malloc(((size_t)n + 10) * sizeof *r);
+    if (r == NULL) return NULL;
+    int unc = (p[0] == L'\\' || p[0] == L'/') && (p[1] == L'\\' || p[1] == L'/');
+    wcscpy_s(r, 10, unc ? L"\\\\?\\UNC\\" : L"\\\\?\\");
+    size_t at = unc ? 6 : 4; /* \\server -> \\?\UNC\server: one of its two backslashes is overwritten below */
+    DWORD got = GetFullPathNameW(p, n, r + at, NULL);
+    if (got == 0 || got >= n) { free(r); return _wcsdup(p); }
+    if (unc) memcpy(r, L"\\\\?\\UNC", 7 * sizeof *r);
+    return r;
+}
+static HANDLE open_for(const wchar_t *path, DWORD access, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD how, DWORD flags) {
+    wchar_t *p = os_path(path);
+    HANDLE h = p ? CreateFileW(p, access, share, sa, how, flags, NULL) : INVALID_HANDLE_VALUE;
+    DWORD e = GetLastError();
+    free(p);
+    SetLastError(e);
+    return h;
+}
+static FILE *open_out(const wchar_t *dir, uint32_t index, const wchar_t *name, const wchar_t *ext) { /* DIR\\0001_NAME.EXT */
+    size_t cap = wcslen(dir) + 300;
+    wchar_t *p = (wchar_t *)malloc(cap * sizeof *p), *q = NULL;
+    FILE *f = NULL;
+    if (p && swprintf(p, cap, L"%s\\%04u_%.200s%s", dir, index, name, ext) > 0 && (q = os_path(p)) != NULL && _wfopen_s(&f, q, L"wb") != 0) f = NULL;
+    free(p), free(q);
+    return f;
+}
+
+static int is_program(const wchar_t *ext) {
+    static const wchar_t *const E[] = {L".exe", L".dll", L".sys", L".pyd", L".node", L".ocx", L".cpl", L".scr", L".drv", L".ax", L".acm", L".efi", L".com"};
+    for (size_t i = 0; i < _countof(E); i++)
+        if (_wcsicmp(ext, E[i]) == 0) return 1;
+    return 0;
+}
+
+/* Every file below dir with the extension of a program (is_program), in a fixed order. Reparse points (junctions, links) are not
  * followed, so a link loop cannot trap the walk. */
 static void list_dir(file_list *l, const wchar_t *dir, int depth) {
     size_t n = wcslen(dir);
@@ -193,7 +234,9 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
     if (depth == 0) l->root = (uint32_t)n + 1;
     swprintf(p, cap, L"%.*s\\*", (int)n, dir);
     WIN32_FIND_DATAW fd;
-    HANDLE h = depth > 64 ? INVALID_HANDLE_VALUE : FindFirstFileW(p, &fd);
+    wchar_t *q = os_path(p);
+    HANDLE h = depth > 64 || q == NULL ? INVALID_HANDLE_VALUE : FindFirstFileW(q, &fd);
+    free(q);
     if (h == INVALID_HANDLE_VALUE) {
         l->unread_dirs++;
         free(p);
@@ -208,7 +251,7 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
         } else {
             const wchar_t *e = wcsrchr(fd.cFileName, L'.');
             if (e && (l->reports ? _wcsicmp(e, L".json") == 0
-                                 : _wcsicmp(e, L".exe") == 0 || _wcsicmp(e, L".dll") == 0 || _wcsicmp(e, L".sys") == 0))
+                                 : is_program(e)))
                 list_add(&files, p);
         }
     } while (FindNextFileW(h, &fd));
@@ -236,7 +279,7 @@ static void to_utf8(const wchar_t *w, char *out, int cap) {
 }
 
 static uint8_t *read_small(const wchar_t *path, uint64_t max, uint64_t *len) {
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = open_for(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER sz;
     uint8_t *b = NULL;
@@ -390,8 +433,8 @@ static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *inpu
      * or deleter while it is held), and pass ONLY this handle to the worker, which opens no path
      * itself. If it cannot be opened (missing, directory, device...), the worker gets the path
      * instead and reports the reason, so failure reasons stay in one place. */
-    fh = CreateFileW(input, GENERIC_READ, FILE_SHARE_READ, &sa, OPEN_EXISTING,
-                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    fh = open_for(input, GENERIC_READ, FILE_SHARE_READ, &sa, OPEN_EXISTING,
+                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN);
     if (fh != INVALID_HANDLE_VALUE && GetFileType(fh) != FILE_TYPE_DISK) {
         CloseHandle(fh);
         fh = INVALID_HANDLE_VALUE;
@@ -434,7 +477,7 @@ static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *inpu
     si.StartupInfo.hStdError = nul;
     si.lpAttributeList = al;
 
-    wchar_t cmd[4 * MAX_PATH + 256]; /* not static: several workers start at once */
+    wchar_t cmd[PATH_CAP + 4 * MAX_PATH + 256]; /* not static: several workers start at once */
     cmd[0] = 0;
     wchar_t nows[32];
     swprintf(nows, 32, L"%llu", (unsigned long long)now);
@@ -744,8 +787,8 @@ static uint32_t g_dm_n;
 
 /* One input being analysed. scan_one fills it (on any thread); finish_file reports it (main thread). */
 typedef struct scan_slot {
-    char started[32], finished[32], path8[3 * MAX_PATH];
-    wchar_t full[MAX_PATH];
+    char started[32], finished[32], path8[3 * PATH_CAP];
+    wchar_t full[PATH_CAP];
     int was_trimmed;
     uint64_t ms;
     wres w;
@@ -757,14 +800,14 @@ typedef struct scan_slot {
 } scan_slot;
 
 static void scan_one(const opts *o, const wchar_t *worker, const wchar_t *path_arg, const db_ctx *dc, scan_slot *t) {
-    wchar_t trimmed[4 * MAX_PATH];
+    wchar_t trimmed[PATH_CAP];
     t->was_trimmed = trim_trailing_separator(path_arg, trimmed, _countof(trimmed));
     const wchar_t *path = t->was_trimmed ? trimmed : path_arg;
     utc_now(t->started, sizeof t->started);
     ULONGLONG t0 = GetTickCount64();
     to_utf8(path, t->path8, sizeof t->path8);
-    DWORD fl = GetFullPathNameW(path, MAX_PATH, t->full, NULL);
-    if (fl == 0 || fl >= MAX_PATH) wcsncpy_s(t->full, MAX_PATH, path, _TRUNCATE);
+    DWORD fl = GetFullPathNameW(path, PATH_CAP, t->full, NULL);
+    if (fl == 0 || fl >= PATH_CAP) wcsncpy_s(t->full, PATH_CAP, path, _TRUNCATE);
     run_worker(o, worker, t->full, dc->now, dc->bytes, dc->len, &t->w);
     utc_now(t->finished, sizeof t->finished);
     t->ms = GetTickCount64() - t0;
@@ -893,7 +936,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
     if (o->heatmap) qs_heatmap_print(g_human, json, json_len);
     if (g_gate_on) {
         const wchar_t *base = wcsrchr(full, L'\\');
-        char r8[4 * MAX_PATH];
+        char r8[3 * PATH_CAP];
         to_utf8(rel ? rel : base ? base + 1 : full, r8, sizeof r8);
         for (char *p = r8; *p; p++)
             if (*p == '\\') *p = '/';
@@ -906,9 +949,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
     if (o->json_dir) {
         const wchar_t *base = wcsrchr(full, L'\\');
         base = base ? base + 1 : full;
-        wchar_t out[MAX_PATH];
-        swprintf(out, MAX_PATH, L"%s\\%04u_%s.json", o->json_dir, index, base);
-        FILE *f = _wfopen(out, L"wb");
+        FILE *f = open_out(o->json_dir, index, base, L".json");
         if (f) {
             fwrite(json, 1, json_len, f);
             fclose(f);
@@ -929,9 +970,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
         if (qs_cbom_from_report(json, json_len, have_serial ? serial : NULL, &cb, &why) == 0) {
             const wchar_t *base = wcsrchr(full, L'\\');
             base = base ? base + 1 : full;
-            wchar_t out[MAX_PATH];
-            swprintf(out, MAX_PATH, L"%s\\%04u_%s.cdx.json", o->cbom_dir, index, base);
-            FILE *f = _wfopen(out, L"wb");
+            FILE *f = open_out(o->cbom_dir, index, base, L".cdx.json");
             if (f) {
                 fwrite(cb.buf, 1, cb.len, f);
                 fclose(f);
@@ -1273,6 +1312,19 @@ static int inventory_main(int argc, wchar_t **argv) {
     return code;
 }
 
+/* a whole decimal number in [lo, hi], or a message and 0 */
+static int number(const wchar_t *opt, const wchar_t *s, uint64_t lo, uint64_t hi, uint64_t *v) {
+    uint64_t n = 0;
+    size_t i = 0;
+    for (; s[i] >= L'0' && s[i] <= L'9' && i < 18; i++) n = n * 10 + (uint64_t)(s[i] - L'0');
+    if (i == 0 || s[i] || n < lo || n > hi) {
+        fwprintf(stderr, L"quantumscan: %ls needs a whole number from %llu to %llu, not \"%ls\"\n", opt, lo, hi, s);
+        return 0;
+    }
+    *v = n;
+    return 1;
+}
+
 int wmain(int argc, wchar_t **argv) {
     opts o = {0};
     o.impl = L"masm", o.timeout_ms = 120000, o.mem_mb = 4096, o.cpu_s = 300;
@@ -1321,21 +1373,28 @@ int wmain(int argc, wchar_t **argv) {
         else if (wcscmp(a, L"--worker-fault") == 0) o.fault = val;
         else if (wcscmp(a, L"--state-dir") == 0) o.state_dir = val;
         else if (wcscmp(a, L"--jobs") == 0) {
-            int n = _wtoi(val);
-            if (n < 1 || n > 64) return usage();
+            uint64_t n;
+            if (!number(a, val, 1, 64, &n)) return EXIT_USAGE;
             o.jobs = (uint32_t)n;
         }
-        else if (wcscmp(a, L"--timeout-ms") == 0) o.timeout_ms = (uint32_t)_wtoi(val);
-        else if (wcscmp(a, L"--mem-mb") == 0) o.mem_mb = _wcstoui64(val, NULL, 10);
-        else if (wcscmp(a, L"--cpu-s") == 0) o.cpu_s = _wcstoui64(val, NULL, 10);
+        else if (wcscmp(a, L"--timeout-ms") == 0) {
+            uint64_t n;
+            if (!number(a, val, 1, 86400000, &n)) return EXIT_USAGE;
+            o.timeout_ms = (uint32_t)n;
+        }
+        else if (wcscmp(a, L"--mem-mb") == 0) {
+            if (!number(a, val, 64, 1u << 20, &o.mem_mb)) return EXIT_USAGE;
+        }
+        else if (wcscmp(a, L"--cpu-s") == 0) {
+            if (!number(a, val, 1, 86400, &o.cpu_s)) return EXIT_USAGE;
+        }
         else {
             fwprintf(stderr, L"quantumscan: unknown option %ls\n", a);
             return usage();
         }
         i++;
     }
-    if (nfiles == 0 || (wcscmp(o.impl, L"masm") != 0 && wcscmp(o.impl, L"c") != 0) || o.timeout_ms == 0 ||
-        o.mem_mb < 64 || o.mem_mb > (1u << 20) || o.cpu_s == 0 || o.cpu_s > 86400)
+    if (nfiles == 0 || (wcscmp(o.impl, L"masm") != 0 && wcscmp(o.impl, L"c") != 0))
         return usage();
     if (o.jsonl) g_human = stderr;
     if (o.baseline && !o.policy) {
@@ -1360,7 +1419,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     if (in.unread_dirs) fprintf(g_human, "warning: %u folder(s) could not be listed and are NOT covered\n", in.unread_dirs);
     if (in.n == 0) {
-        fputs("quantumscan: no .exe, .dll or .sys files found\n", stderr);
+        fputs("quantumscan: no program files (.exe, .dll, .sys, .pyd, .node, ...) found\n", stderr);
         return 3;
     }
 

@@ -390,3 +390,8 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 | Public key blobs | VERIFIED with ssh-keygen output, except ssh-dss (this ssh-keygen was not asked to make one) | S46 Sec. 6.6 / 3.1, S47 Sec. 4 |
 | Order of the private fields (RSA: n, e, then four more; ed25519: 64 bytes) | OBSERVED in ssh-keygen output; ssh-dss assumed p, q, g, y, x | |
 | Up to 16 bytes after the private part (authentication tag) | OBSERVED for aes256-gcm and chacha20-poly1305 | |
+
+## 24. Go programs (SPEC D54), sources S48-S49
+
+- **S48** go1.27.5.src.tar.gz from go.dev/dl, SHA-256 72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779 as published there (read 2026-12-24). Used: `src/debug/gosym/pclntab.go`, `src/internal/abi/symtab.go`, `src/runtime/symtab.go` (moduledata), `src/runtime/runtime2.go` (_func) for the layout; `src/crypto/{rsa,ecdsa,ecdh,ed25519,dsa}` for the names. BSD-style licence; nothing is copied into the program except function names.
+- **S49** golang.org/x/crypto v0.62.0 from proxy.golang.org, h1:fnfBGeDTM7ALeYoo88VbAksoKfWscObCOiUvImAbwZo=, equal to sum.golang.org (read 2026-12-24). Used: `ssh/kex.go`, `curve25519/curve25519.go`.

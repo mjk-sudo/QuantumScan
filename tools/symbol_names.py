@@ -67,7 +67,7 @@ def main():
     have = {}
     for line in open(sys.argv[3], encoding="utf-8"):
         p = line.rstrip("\r\n").split("\t")
-        if len(p) > 5 and p[1] == "symbol":
+        if len(p) > 5 and p[1] == "symbol" and "/" not in p[5]:  # names with "/": tools/go_names.py
             have[p[5]] = p[2]
     bad = [n for n in set(have) | set(want) if have.get(n) != (want[n][0] if n in want else None)]
     print(f"symbol_names: {len(have)} names in the DB, {len(bad)} differ from the sources", *bad[:10])

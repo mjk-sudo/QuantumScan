@@ -38,6 +38,7 @@ typedef enum qs_ev_kind {
     QS_EV_CLR_CALL,       /* SPEC D46: a call in a .NET method body to a public-key type of another assembly */
     QS_EV_CLR_TYPEDEF,    /* SPEC D47: a DB type that the .NET file itself defines, with code; param: 1 = code outside the type uses it */
     QS_EV_BUILT_STRING,   /* SPEC D53: a function that, interpreted from its start, writes a DB name the file does not hold */
+    QS_EV_GO_FUNCTION,    /* SPEC D54: a DB function name in the Go function table; located at the function (or at the name) */
     QS_EV_KIND_COUNT_
 } qs_ev_kind;
 

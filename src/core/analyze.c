@@ -1,5 +1,6 @@
 /* T11 analysis pipeline. See analyze.h for the classification rules. */
 #include "qs/analyze.h"
+#include "qs/gotab.h"
 #include "qs/strdec.h"
 #include "qs/emu.h"
 #include "qs/callgraph.h"
@@ -125,7 +126,8 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
             *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
             continue;
         }
-        if (target.kind == QS_EV_CODE_IMMEDIATE || target.kind == QS_EV_CALL_ARGUMENT || target.kind == QS_EV_BUILT_STRING) {
+        if (target.kind == QS_EV_CODE_IMMEDIATE || target.kind == QS_EV_CALL_ARGUMENT || target.kind == QS_EV_BUILT_STRING ||
+            target.kind == QS_EV_GO_FUNCTION) { /* the Go linker keeps only functions that something refers to */
             /* the evidence is an instruction itself (SPEC D23): its own decode root decides */
             if (target.flags & QS_EVF_DECODED_FROM_ENTRY) *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
             else if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
@@ -474,6 +476,33 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (!fwd) exported[e->algorithm] = 1;
     }
 
+    /* SPEC D54: functions of a Go program by name; the first one of each name */
+    qs_go_table go;
+    if (rc == QS_RC_OK && !budget_hit && qs_go_find(f, &a->pe, &go)) {
+        uint8_t *seen = (uint8_t *)calloc((size_t)db->n + 1, 1);
+        if (!seen) rc = QS_RC_NO_MEMORY;
+        char name[QS_GO_MAX_NAME];
+        uint64_t off;
+        uint32_t rva;
+        for (uint32_t i = 0; rc == QS_RC_OK && !budget_hit && i < go.n; i++) {
+            if (!qs_go_func(f, &a->pe, &go, i, name, &off, &rva)) continue;
+            if (strncmp(name, "crypto/", 7) != 0 && strncmp(name, "golang.org/x/crypto/", 20) != 0) continue;
+            size_t len = strlen(name);
+            for (uint32_t k = 0; k < db->n; k++) {
+                const qs_db_entry *e = &db->entries[k];
+                if (e->kind != QS_PK_SYMBOL || e->pattern_len != len || seen[k] || memcmp(e->pattern, name, len) != 0) continue;
+                qs_location loc;
+                int fn = rva && qs_pe_rva_to_loc(&a->pe, rva, &loc) == QS_RC_OK;
+                if (!fn && qs_pe_off_to_loc(&a->pe, off, &loc) != QS_RC_OK) break;
+                seen[k] = 1;
+                rc = add_symbol(a, e, QS_EV_GO_FUNCTION, &loc, fn ? 1u : (uint32_t)len, NULL, &impl_g[e->algorithm], &budget_hit);
+                exported[e->algorithm] = 1;
+                break;
+            }
+        }
+        free(seen);
+    }
+
     /* SPEC D33: .NET types of other assemblies that the metadata names */
     int dotnet = clr->info.status == QS_TBL_ANALYZED;
     uint8_t *type_alg = NULL;
@@ -753,7 +782,8 @@ static qs_rc write_call_graph(qs_analysis *a, const qs_callgraph *g, const qs_co
             const qs_evidence *e = &m->ev[m->hyp_ev[h->first_ev + k]];
             if (!(e->loc.validity & QS_LOC_HAS_RVA)) continue;
             uint32_t first = 0, nr = 0;
-            int is_code = e->kind == QS_EV_CODE_IMMEDIATE || e->kind == QS_EV_CALL_ARGUMENT || e->kind == QS_EV_BUILT_STRING;
+            int is_code = e->kind == QS_EV_CODE_IMMEDIATE || e->kind == QS_EV_CALL_ARGUMENT || e->kind == QS_EV_BUILT_STRING ||
+                          (e->kind == QS_EV_GO_FUNCTION && e->length == 1);
             if (!is_code) nr = qs_code_refs_in(code, e->loc.rva, e->length, &first);
             for (uint32_t r = 0; r < (is_code ? 1u : nr); r++) {
                 if (n == MAX_SINKS) break;

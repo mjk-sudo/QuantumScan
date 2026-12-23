@@ -1011,6 +1011,17 @@ def main(out):
     grow = lambda v: build([sec(".t", 0x1000, v, 0x400, 0x200, TEXT, rnd), sec(".d", 0x4000, 0x2000, 0x600, 0x200, DATA, low)])
     pack("pk_grows", grow(0x1200), 10, 0, "SUSPECTED", "EXEC_GROWS|HIGH_ENTROPY_EXEC", 0, rnd)
     pack("pk_grows_little", grow(0x11FF), 10, 0, "NOT_INDICATED", "HIGH_ENTROPY_EXEC", 0, rnd)
+    # SPEC D54: a Go function table (Go 1.20 layout, text address in the header)
+    go, names = bytearray(0x200), [b"go:buildid", b"crypto/rsa.SignPSS", b"crypto/ecdh.(*nistCurve[go.shape.int]).ecdh"]
+    struct.pack_into("<IBBBBQQQQQQQQ", go, 0, 0xFFFFFFF1, 0, 0, 1, 8, 3, 0, 0x140001000, 0x100, 0, 0, 0, 0x60)
+    at = 0x100
+    for i, s in enumerate(names):
+        struct.pack_into("<II", go, 0x60 + 8 * i, 0x20 * i, 0x40 + 16 * i)
+        struct.pack_into("<Ii", go, 0xA0 + 16 * i, 0x20 * i, at - 0x100)
+        go[at:at + len(s)] = s
+        at += len(s) + 1
+    pack("pk_go", build([sec(".text", 0x1000, 0x200, 0x400, 0x200, TEXT, low), sec(".rdata", 0x2000, 0x200, 0x600, 0x200, RDATA, bytes(go))]), 10, 0,
+         "NOT_INDICATED", "-", 0, low)
     pack("pk_opaque", build([sec(".s0", 0x1000, 0x2000, 0, 0, TEXT)]), 10, 0, "OPAQUE", "EXEC_NO_RAW", 0, b"")
     pack("pk_ep_outside", patch(pk_plain, 0xA8, "<I", 0x9000), 10, 0, "NOT_INDICATED", "EP_OUTSIDE_SECTIONS", 0, low)
     # TLS directory at .rdata+0; AddressOfCallBacks (offset 24, a VA) -> .rdata+0x100 holding

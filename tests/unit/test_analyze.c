@@ -92,9 +92,10 @@ static int setup(void) {
     qs_dbb_free(&b);
     static const struct { const char *name; uint16_t alg; } SYM[] = {
         {"Alpha", QS_ALG_ECDSA}, {"Beta", QS_ALG_DSA}, {"Gamma", QS_ALG_FFDH}, {"CreateFileW", QS_ALG_ED25519},
-        {"BCryptSignHash", QS_ALG_X25519}, {"ExitProces", QS_ALG_RSA}, {"exitprocess", QS_ALG_RSA}};
+        {"BCryptSignHash", QS_ALG_X25519}, {"ExitProces", QS_ALG_RSA}, {"exitprocess", QS_ALG_RSA},
+        {"crypto/rsa.SignPSS", QS_ALG_RSA}, {"crypto/ecdh.(*nistCurve).ecdh", QS_ALG_ECDH}};
     qs_dbb_init(&b, 1, 1000, 5000);
-    for (uint32_t i = 0; i < 7; i++)
+    for (uint32_t i = 0; i < 9; i++)
         qs_dbb_pattern(&b, 100 + i, QS_PK_SYMBOL, QS_STR_MODERATE, (uint8_t)SYM[i].alg, 0, (const uint8_t *)SYM[i].name,
                        (uint16_t)strlen(SYM[i].name), "src-s", 5);
     ok = ok && qs_dbb_seal(&b) == QS_RC_OK;
@@ -819,6 +820,38 @@ static void check_rejects(void) {
     free(p);
 }
 
+/* SPEC D54: a function named in the Go function table is code of the program */
+static void go_functions(void) {
+    size_t n;
+    uint8_t *p = read_corpus("pk_go.bin", &n);
+    QS_REQUIRE(p);
+    qs_analysis a;
+    char *js;
+    size_t jl;
+    g_run_db = &g_db_sym;
+    int ran = run(p, n, QS_IMPL_SCALAR_ASM, &a, &js, &jl);
+    g_run_db = &g_db;
+    QS_REQUIRE(ran);
+    int rsa = 0, ecdh = 0, other = 0;
+    for (uint32_t i = 0; i < a.m.n_ev; i++)
+        if (a.m.ev[i].kind == QS_EV_GO_FUNCTION) {
+            rsa += a.m.ev[i].loc.rva == 0x1020 && a.m.ev[i].length == 1;
+            ecdh += a.m.ev[i].loc.rva == 0x1040 && a.m.ev[i].length == 1;
+            other++;
+        }
+    QS_CHECK(rsa == 1 && ecdh == 1 && other == 2);
+    rsa = ecdh = 0;
+    for (uint32_t i = 0; i < a.m.n_hyp; i++) {
+        const qs_hypothesis *h = &a.m.hyp[i];
+        QS_CHECK(h->asset_class == QS_AC_IMPLEMENTATION && h->outcome == QS_OUT_SUPPORTED && h->reach == QS_REACH_REFERENCED);
+        rsa += h->algorithm == QS_ALG_RSA, ecdh += h->algorithm == QS_ALG_ECDH;
+    }
+    QS_CHECK(rsa == 1 && ecdh == 1 && a.m.n_hyp == 2);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+}
+
 /* SPEC D34: function names in the import and export tables. Exact and case-sensitive; exported data is not
  * a function; a forwarder is a dependency, an exported function an implementation. */
 static void symbol_names(void) {
@@ -1079,7 +1112,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

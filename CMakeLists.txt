@@ -86,6 +86,7 @@ add_library(qs_core STATIC
   src/emu/cpu.c
   src/emu/unpack.c
   src/emu/strdec.c
+  src/pe/gotab.c
   src/pe/pe_dump.c
   src/scan/scan.c
   src/scan/scan_seg.asm     # MASM x64 kernel (product path); scan.c holds its C twin
@@ -174,6 +175,7 @@ qs_add_unit_test(test_pqscan tests/unit/test_pqscan.c)
 qs_add_unit_test(test_upx tests/unit/test_upx.c)
 qs_add_unit_test(test_emu tests/unit/test_emu.c)
 qs_add_unit_test(test_strdec tests/unit/test_strdec.c)
+qs_add_unit_test(test_gotab tests/unit/test_gotab.c)
 # the emulator's arithmetic against this PC's CPU (x64 here; scripts/emucheck.cmd also builds x86)
 add_executable(emucheck tools/emucheck/emucheck.c)
 target_include_directories(emucheck PRIVATE src)

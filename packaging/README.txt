@@ -1,7 +1,7 @@
 QuantumScan @VERSION@@FLAVOUR@
 
 Finds quantum-vulnerable public-key cryptography (RSA, DH, DSA, ECDH, ECDSA, X25519, Ed25519) in
-64-bit, 32-bit and .NET Windows programs (.exe, .dll, .sys). Files are only read, never run. No network access.
+64-bit, 32-bit and .NET Windows programs (.exe, .dll, .sys, .pyd, .node, .ocx and others). Files are only read, never run. No network access.
 Needs 64-bit Windows 10 or 11. Nothing to install: unzip and run.
 
 Easiest: drag files or a folder onto QuantumScan-Report.cmd. The report opens in your browser.
