@@ -626,7 +626,7 @@ static void print_pq(const qs_report_view *v) {
 
 static void print_calls(const qs_report_view *v) {
     const qs_jv *d = &v->doc;
-    struct { char alg[32]; uint64_t bits, n, rva; } row[16];
+    struct { char alg[32]; uint64_t bits, n, rva, path; } row[16];
     uint32_t n = 0, more = 0, l = qs_jv_get(d, v->calls, "listed");
     uint64_t all = d->v[qs_jv_get(d, v->calls, "calls")].u;
     if (!all) return;
@@ -642,14 +642,16 @@ static void print_calls(const qs_report_view *v) {
         if (i == n) {
             if (n == 16) { more++; continue; }
             memcpy(row[n].alg, alg, sizeof alg);
-            row[n].bits = bits, row[n].n = 0, row[n++].rva = d->v[qs_jv_get(d, s, "rva")].u;
+            row[n].bits = bits, row[n].n = 0, row[n].path = 0, row[n++].rva = d->v[qs_jv_get(d, s, "rva")].u;
         }
         row[i].n++;
+        row[i].path += qs_jv_get(d, s, "followed") != 0;
     }
     for (uint32_t i = 0; i < n; i++) {
-        char size[32] = "";
+        char size[32] = "", way[64] = "";
+        if (row[i].path) snprintf(way, sizeof way, " (%llu of them on some path through the code)", (unsigned long long)row[i].path);
         if (row[i].bits) snprintf(size, sizeof size, ", %llu bits", (unsigned long long)row[i].bits);
-        fprintf(g_human, "    passes %s%s in %llu call(s), first at RVA 0x%llX\n", row[i].alg, size, (unsigned long long)row[i].n,
+        fprintf(g_human, "    passes %s%s in %llu call(s)%s, first at RVA 0x%llX\n", row[i].alg, size, (unsigned long long)row[i].n, way,
                 (unsigned long long)row[i].rva);
     }
     if (more) fprintf(g_human, "    ... %u more in the JSON report\n", more);
