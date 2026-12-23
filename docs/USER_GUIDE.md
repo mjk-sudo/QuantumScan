@@ -47,7 +47,8 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
 ## Limits
 
 - Not opened: Themida, VMProtect, TELock, Yoda-Protector, Molebox, Alienyze and other strong protectors. They are usually marked PARTIAL, not always.
-- Encrypted names and constants hide an algorithm. ARM64 programs are not supported.
+- Encrypted names: the scanner interprets each function for a moment and finds names that it decodes by itself
+  (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm. ARM64 programs are not supported.
 - Values that come from variables or other functions are often not determined; the report says so.
 - Not read: Java key stores, one-line OpenSSH public keys, keys on other curves than those listed in `docs/SPEC.md` (D43, D48, D51).
 

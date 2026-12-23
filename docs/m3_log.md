@@ -640,3 +640,16 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - `--help` and `--version`; changelog, security policy, third-party notices and user guide, all in the zip. `package.ps1` refuses a release without `LICENSE.txt`.
 - Debug 46/46, Release 42/42, ASan 46/46, corpus 48/48, UPX 65/65; 380 ordinary files: 1 differs from the D48 build, the P-224 key above. The preview zip was tried from a new folder on this PC only.
 - 30-minute fuzz runs on 929a78e: fuzz_pe 46,235 inputs (25 per second), fuzz_worker_proto 25,419,409 inputs, 0 crashes. One 5,357-byte input took 12 s during the fuzz_pe run and 24 s when replayed alone, which is over the 20 s limit, so it can stop a later fuzz run. Its code section claims address 0xA001000 (160 MB) in the image. The scanner itself needs 0.7 s (preview zip) and 1.0 s (Debug, MASM and C, with and without the call graph). With that address changed to 0x1000 the replay takes 0.08 s. The fuzz build now emulates images up to 16 MB only (the scanner: 256 MB, unchanged).
+
+## Packed files without a warning (SPEC D52, 2026-12-24)
+
+- 4 Exe32pack files neither opened nor carried a warning. An empty first section now is enough: 267 of 267 packed files are opened or flagged (263 before), 0 of their originals. Installed software: 1 of about 38,000 files (`mssrch.dll`).
+
+## Names built by code (SPEC D53, 2026-12-24)
+
+- `corpus/strings/t.c`, 5 names hidden in 5 ways (XOR loop, stored character by character, in place with a 4-byte key, running subtraction, rotated bits), 3 controls; x64 and x86 at /Od /O1 /O2: 30 of 30 names, 0 wrong (`tools/check_strings.py`). These are our own programs and the code was completed with them (29 of 30 before SSE2 was added), so this is not a detection rate for real obfuscated software.
+- False alarms: 0 on 1,504 installed files (600 System32, 500 SysWOW64, 404 other programs), about 1.9 million functions, with the first version; 0 on 700 files with the final one. It also means: no hidden crypto name was found in real software, so usefulness there is unproven.
+- The interpreter learned the SSE2 integer instructions (compilers vectorise decoding loops). `tools/emucheck`: 2.6 million instructions, 64- and 32-bit, 0 differences to the real CPU.
+- `test_analyze` caught a mistake: images without content sections (VALID_EMPTY) made the whole analysis fail. Fixed before commit.
+- Time: 200 System32 files 5.7 s before, 7.8 s after (optimised build, on battery); about 10 ms per file.
+- Planted bugs: 24 of 28 caught; 3 of the rest only cost time, 1 concerns running out of imitated heap.

@@ -4,6 +4,8 @@
 
 First version meant for use outside the project.
 
+**Decodes** names that a program hides with simple encryption, by interpreting its functions in software.
+
 **Reads** 64-bit, 32-bit and .NET Windows programs; UPX and many other packed files, without running them.
 
 **Finds** RSA, DH, DSA, ECDH, ECDSA, X25519 and Ed25519 by Windows API names, function names, object

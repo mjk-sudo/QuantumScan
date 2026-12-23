@@ -113,6 +113,11 @@ def main():
                     or op[:2] in (b"\xFF\x15", b"\xFF\x25") and len(op) == 6):
                 fail(f"evidence {e['id']}: {insn.hex()} is not a call or jump")
             referenced.setdefault(e["id"], set()).add("entry" if "DECODED_FROM_ENTRY_ROOT" in e["flags"] else "other")
+        for e in ev.values():  # SPEC D53: the evidence is a function; a location inside the image is all that can be checked here
+            if e["kind"] == "BUILT_STRING":
+                checked += 1
+                if "rva" not in e["location"]: fail(f"evidence {e['id']}: no function address")
+                referenced.setdefault(e["id"], set()).add("other")
         for e in ev.values():
             if e["kind"] != "CODE_REFERENCE":
                 continue

@@ -37,6 +37,7 @@ typedef enum qs_ev_kind {
     QS_EV_CALL_ARGUMENT,  /* SPEC D42: a decoded call that passes an algorithm to a Windows crypto function */
     QS_EV_CLR_CALL,       /* SPEC D46: a call in a .NET method body to a public-key type of another assembly */
     QS_EV_CLR_TYPEDEF,    /* SPEC D47: a DB type that the .NET file itself defines, with code; param: 1 = code outside the type uses it */
+    QS_EV_BUILT_STRING,   /* SPEC D53: a function that, interpreted from its start, writes a DB name the file does not hold */
     QS_EV_KIND_COUNT_
 } qs_ev_kind;
 

@@ -45,6 +45,8 @@ int qs_cpu_is_dirty(qs_cpu *c, uint64_t a) {
 
 static void mark(qs_cpu_region *g, uint64_t o, int n) {
     if (g->dirty == NULL) return;
+    if (o < g->lo) g->lo = o;
+    if (o + (uint64_t)n > g->hi) g->hi = o + (uint64_t)n;
     if ((o & 7) + (uint64_t)n <= 8) {
         g->dirty[o >> 3] |= (uint8_t)(((1u << n) - 1) << (o & 7));
         return;
@@ -482,6 +484,137 @@ static uint64_t bits_op(qs_cpu *c, insn *d, uint32_t b, int n) { /* TZCNT, LZCNT
     return (uint64_t)(b == 0xBC ? k : bits - 1 - k);
 }
 
+/* SSE2 integer instructions on XMM registers (compilers turn decoding loops into these). Source: Intel SDM vol. 2;
+ * every one is compared with the real CPU by tools/emucheck. */
+static int is_sse2(const insn *d, uint32_t b) {
+    if (d->rep || d->repne) return b == 0x70 && !(d->rep && d->repne);
+    if (!d->p66) return b >= 0x54 && b <= 0x56;
+    return (b >= 0x54 && b <= 0x56) || (b >= 0x60 && b <= 0x6D) || (b >= 0x70 && b <= 0x76) || b == 0xC4 || b == 0xC5 ||
+           (b >= 0xD1 && b <= 0xD5) || (b >= 0xD7 && b <= 0xDF) || b == 0xE1 || b == 0xE2 || b == 0xE4 || b == 0xE5 || b == 0xEB ||
+           (b >= 0xF1 && b <= 0xF4) || (b >= 0xF8 && b <= 0xFE);
+}
+static uint64_t lane(const uint8_t *p, int i, int n) {
+    uint64_t v = 0;
+    memcpy(&v, p + i * n, (size_t)n);
+    return v;
+}
+static int64_t clip(int64_t v, int64_t lo, int64_t hi) { return v < lo ? lo : v > hi ? hi : v; }
+static int64_t slane(const uint8_t *p, int i, int n) { return (int64_t)sx(lane(p, i, n), n); }
+
+static void sse2(qs_cpu *c, insn *d, uint32_t b) {
+    uint8_t a[16], s[16], o[16];
+    if (b == 0xC4) { /* PINSRW: a 16-bit source */
+        uint64_t v = getm(c, d, 2);
+        uint32_t k = u8(d) & 7;
+        if (!c->fault && !d->bad) memcpy(c->x[d->reg] + 2 * k, &v, 2);
+        return;
+    }
+    if (d->mod != 3 && (b == 0xC5 || b == 0xD7 || (b >= 0x71 && b <= 0x73))) {
+        d->bad = 1;
+        return;
+    }
+    if (d->mod == 3) {
+        memcpy(s, c->x[d->rm], 16);
+    } else {
+        if (d->ea & 15) {
+            raise(c, QS_CPU_TRAP, 0);
+            return;
+        }
+        const uint8_t *p = qs_cpu_ptr(c, d->ea, 16);
+        if (p == NULL) {
+            c->fault = QS_CPU_BAD_MEMORY;
+            return;
+        }
+        memcpy(s, p, 16);
+    }
+    memcpy(a, c->x[d->reg], 16);
+    memset(o, 0, 16);
+    uint8_t *dst = c->x[d->reg];
+#define EACH(n, e) for (int i = 0; i < 16 / (n); i++) { uint64_t r_ = (uint64_t)(e); memcpy(o + i * (n), &r_, (n)); }
+#define U(n) lane(a, i, n)
+#define V(n) lane(s, i, n)
+#define SA(n) slane(a, i, n)
+#define SV(n) slane(s, i, n)
+    switch (b) {
+    case 0x54: case 0xDB: EACH(8, U(8) & V(8)) break;
+    case 0x55: case 0xDF: EACH(8, ~U(8) & V(8)) break;
+    case 0x56: case 0xEB: EACH(8, U(8) | V(8)) break;
+    case 0x60: case 0x61: case 0x62: case 0x6C: case 0x68: case 0x69: case 0x6A: case 0x6D: {
+        int n = b >= 0x6C ? 8 : 1 << (b & 3), hi = b >= 0x68 && b != 0x6C ? 8 / n : 0;
+        if (b >= 0x68 && b <= 0x6A) n = 1 << (b - 0x68), hi = 8 / n;
+        EACH(n, lane(i & 1 ? s : a, hi + i / 2, n)) break;
+    }
+    case 0x63: EACH(1, clip(slane(i < 8 ? a : s, i & 7, 2), -128, 127)) break;
+    case 0x67: EACH(1, clip(slane(i < 8 ? a : s, i & 7, 2), 0, 255)) break;
+    case 0x6B: EACH(2, clip(slane(i < 4 ? a : s, i & 3, 4), -32768, 32767)) break;
+    case 0x64: EACH(1, SA(1) > SV(1) ? -1 : 0) break;
+    case 0x65: EACH(2, SA(2) > SV(2) ? -1 : 0) break;
+    case 0x66: EACH(4, SA(4) > SV(4) ? -1 : 0) break;
+    case 0x74: EACH(1, U(1) == V(1) ? -1 : 0) break;
+    case 0x75: EACH(2, U(2) == V(2) ? -1 : 0) break;
+    case 0x76: EACH(4, U(4) == V(4) ? -1 : 0) break;
+    case 0x70: {
+        uint32_t m = u8(d);
+        if (d->bad) return;
+        if (d->p66 && !d->rep && !d->repne) { EACH(4, lane(s, (int)(m >> 2 * i & 3), 4)) }
+        else {
+            int h = d->rep ? 4 : 0;
+            EACH(2, lane(s, (i & 4) == h ? h + (int)(m >> 2 * (i & 3) & 3) : i, 2))
+        }
+        break;
+    }
+    case 0x71: case 0x72: case 0x73: case 0xD1: case 0xD2: case 0xD3: case 0xE1: case 0xE2: case 0xF1: case 0xF2: case 0xF3: {
+        int imm = b <= 0x73, n = 1 << (b & 3), op = b >> 4 == 0xD ? 2 : b >> 4 == 0xE ? 4 : 6;
+        uint64_t k = imm ? u8(d) : lane(s, 0, 8), w = 8u * (uint64_t)n;
+        if (imm) op = (int)(d->reg & 7), dst = c->x[d->rm], memcpy(a, s, 16);
+        if (imm && (op == 0 || op == 1 || op == 5 || ((op & 1) && n != 8) || (op == 4 && n == 8))) d->bad = 1;
+        if (d->bad) return;
+        if (op == 3) { EACH(1, i + k < 16 ? a[i + k] : 0) }
+        else if (op == 7) { EACH(1, (uint64_t)i >= k ? a[i - (int)k] : 0) }
+        else if (op == 2) { EACH(n, k < w ? U(n) >> k : 0) }
+        else if (op == 4) { EACH(n, SA(n) >> (k < w ? k : w - 1)) }
+        else { EACH(n, k < w ? U(n) << k : 0) }
+        break;
+    }
+    case 0xC5: {
+        uint64_t v = lane(s, (int)(u8(d) & 7), 2);
+        if (!d->bad) setr(c, d, d->reg, 4, v);
+        return;
+    }
+    case 0xD7: {
+        uint64_t v = 0;
+        for (int i = 0; i < 16; i++) v |= (uint64_t)(s[i] >> 7) << i;
+        setr(c, d, d->reg, 4, v);
+        return;
+    }
+    case 0xD4: EACH(8, U(8) + V(8)) break;
+    case 0xD5: EACH(2, U(2) * V(2)) break;
+    case 0xE4: EACH(2, U(2) * V(2) >> 16) break;
+    case 0xE5: EACH(2, SA(2) * SV(2) >> 16) break;
+    case 0xF4: EACH(8, (U(8) & 0xFFFFFFFFu) * (V(8) & 0xFFFFFFFFu)) break;
+    case 0xD8: EACH(1, U(1) > V(1) ? U(1) - V(1) : 0) break;
+    case 0xD9: EACH(2, U(2) > V(2) ? U(2) - V(2) : 0) break;
+    case 0xDA: EACH(1, U(1) < V(1) ? U(1) : V(1)) break;
+    case 0xDC: EACH(1, clip((int64_t)(U(1) + V(1)), 0, 255)) break;
+    case 0xDD: EACH(2, clip((int64_t)(U(2) + V(2)), 0, 65535)) break;
+    case 0xDE: EACH(1, U(1) > V(1) ? U(1) : V(1)) break;
+    case 0xF8: EACH(1, U(1) - V(1)) break;
+    case 0xF9: EACH(2, U(2) - V(2)) break;
+    case 0xFA: EACH(4, U(4) - V(4)) break;
+    case 0xFB: EACH(8, U(8) - V(8)) break;
+    case 0xFC: EACH(1, U(1) + V(1)) break;
+    case 0xFD: EACH(2, U(2) + V(2)) break;
+    case 0xFE: EACH(4, U(4) + V(4)) break;
+    default: d->bad = 1; return;
+    }
+#undef EACH
+#undef U
+#undef V
+#undef SA
+#undef SV
+    memcpy(dst, o, 16);
+}
+
 static void two_byte(qs_cpu *c, insn *d) {
     uint32_t b = u8(d);
     int n = d->os;
@@ -519,11 +652,15 @@ static void two_byte(qs_cpu *c, insn *d) {
         c->r[0] = c->insns & 0xFFFFFFFFu, c->r[2] = c->insns >> 32;
         return;
     }
-    modrm(c, d, b == 0xBA || b == 0xA4 || b == 0xAC ? 1 : 0);
+    modrm(c, d, b == 0xBA || b == 0xA4 || b == 0xAC || (b >= 0x70 && b <= 0x73) || b == 0xC4 || b == 0xC5 ? 1 : 0);
     if (d->bad) return;
     if (d->lock && !(d->mod != 3 && (b == 0xB0 || b == 0xB1 || b == 0xC0 || b == 0xC1 || b == 0xAB || b == 0xB3 || b == 0xBB ||
                                      (b == 0xBA && (d->reg & 7) > 4)))) {
         d->bad = 1;
+        return;
+    }
+    if (is_sse2(d, b)) {
+        sse2(c, d, b);
         return;
     }
     if (b >= 0x40 && b < 0x50) {

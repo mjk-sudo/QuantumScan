@@ -1,5 +1,6 @@
 /* T11 analysis pipeline. See analyze.h for the classification rules. */
 #include "qs/analyze.h"
+#include "qs/strdec.h"
 #include "qs/emu.h"
 #include "qs/callgraph.h"
 #include "qs/code.h"
@@ -124,7 +125,7 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
             *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
             continue;
         }
-        if (target.kind == QS_EV_CODE_IMMEDIATE || target.kind == QS_EV_CALL_ARGUMENT) {
+        if (target.kind == QS_EV_CODE_IMMEDIATE || target.kind == QS_EV_CALL_ARGUMENT || target.kind == QS_EV_BUILT_STRING) {
             /* the evidence is an instruction itself (SPEC D23): its own decode root decides */
             if (target.flags & QS_EVF_DECODED_FROM_ENTRY) *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
             else if (*reach == QS_REACH_NO_REFERENCE_FOUND) *reach = (uint8_t)QS_REACH_REFERENCED;
@@ -380,7 +381,7 @@ static uint32_t defined_types(qs_buf f, const qs_pe_clr *clr, const qs_sigdb *db
 
 static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
                                const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code,
-                               const qs_pe_clr *clr, const qs_pe_tables *t) {
+                               const qs_pe_clr *clr, const qs_pe_tables *t, const uint32_t *starts, uint32_t n_starts) {
     qs_model *m = &a->m;
     group api[QS_ALG_COUNT_], impl_g[QS_ALG_COUNT_];
     memset(api, 0, sizeof api);
@@ -635,15 +636,47 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         }
     }
     free(out);
+    /* SPEC D53: names the code builds. Only names that nothing above found are looked for. */
+    char built[200] = "";
+    if (rc == QS_RC_OK && code) {
+        qs_sd_result sd = {0};
+        uint8_t *skip = (uint8_t *)calloc((size_t)db->n + 1, 1);
+        for (uint32_t i = 0; skip && i < db->n; i++) skip[i] = per_rule[i] != 0;
+        for (uint32_t i = 0; skip && i < m->n_ev; i++) {
+            const qs_db_entry *e = entry_by_id(db, m->ev[i].rule_id);
+            if (e) skip[e - db->entries] = 1;
+        }
+        rc = skip ? qs_sd_run(f, &a->pe, t, starts, n_starts, db, skip, 0, &sd) : QS_RC_NO_MEMORY;
+        free(skip);
+        for (uint32_t i = 0; rc == QS_RC_OK && i < sd.n; i++) {
+            const qs_db_entry *e = &db->entries[sd.v[i].entry];
+            qs_evidence ev;
+            memset(&ev, 0, sizeof ev);
+            if (qs_pe_rva_to_loc(&a->pe, sd.v[i].func_rva, &ev.loc) != QS_RC_OK) continue;
+            ev.kind = QS_EV_BUILT_STRING;
+            ev.subtype = e->kind;
+            ev.strength = e->strength;
+            ev.rule_id = e->id;
+            ev.rule_version = QS_RULE_DB_MATCH_VERSION;
+            ev.length = 1;
+            char text[160];
+            label(e, text, sizeof text);
+            uint32_t idx;
+            rc = qs_model_add_evidence(m, &ev, text, &idx);
+            if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
+            if (rc == QS_RC_OK && group_add(&api[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+        }
+        if (rc == QS_RC_OK) snprintf(built, sizeof built, "names built by code: %u of %u functions tried, %u found (%llu instructions interpreted)", sd.started, sd.functions, sd.n, (unsigned long long)sd.insns);
+        if (skip) qs_sd_free(&sd);
+    }
     free(per_rule);
-
 
     if (rc == QS_RC_OK)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                    budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, NULL);
     if (rc == QS_RC_OK)
         rc = qs_model_add_coverage(m, QS_STAGE_STRINGS, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
-                                   budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, NULL);
+                                   budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, built[0] ? built : NULL);
     for (uint32_t alg = 1; alg < QS_ALG_COUNT_ && rc == QS_RC_OK; alg++) {
         for (int fam = 0; fam < 2 && rc == QS_RC_OK; fam++) {
             group *g = fam ? &impl_g[alg] : &api[alg];
@@ -667,6 +700,32 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     }
     for (uint32_t alg = 0; alg < QS_ALG_COUNT_; alg++) free(api[alg].ev), free(impl_g[alg].ev);
     return rc;
+}
+
+static int u32_cmp(const void *x, const void *y) {
+    uint32_t a = *(const uint32_t *)x, b = *(const uint32_t *)y;
+    return a < b ? -1 : a > b;
+}
+/* SPEC D53: where functions start: .pdata (x64), or entry roots, call targets and code pointers (x86); sorted, unique */
+static qs_rc function_starts(const qs_pe *pe, const qs_pe_pdata *pd, const qs_code_result *code, uint32_t **out, uint32_t *n) {
+    size_t cap = (size_t)pd->n + code->n_calls + code->n_code_ptrs + code->n_roots + 2, k = 0;
+    uint32_t *v = (uint32_t *)malloc(cap * sizeof *v);
+    if (!v) return QS_RC_NO_MEMORY;
+    if (pe->entry_rva) v[k++] = pe->entry_rva;
+    for (uint32_t i = 0; i < pd->n; i++)
+        if (pd->v[i].status == QS_TBL_ANALYZED && !(pd->v[i].flags & QS_RF_CHAINED)) v[k++] = pd->v[i].begin;
+    if (qs_pe_is32(pe)) {
+        for (uint32_t i = 0; i < code->n_calls; i++)
+            if (code->calls[i].kind == QS_CCALL_CALL) v[k++] = code->calls[i].target;
+        for (uint32_t i = 0; i < code->n_code_ptrs; i++) v[k++] = code->code_ptrs[i];
+        for (uint32_t i = 0; i < code->n_roots; i++) v[k++] = code->roots[i].rva;
+    }
+    qsort(v, k, sizeof *v, u32_cmp);
+    size_t u = 0;
+    for (size_t i = 0; i < k; i++)
+        if (u == 0 || v[u - 1] != v[i]) v[u++] = v[i];
+    *out = v, *n = (uint32_t)u;
+    return QS_RC_OK;
 }
 
 /* SPEC D25: sinks = where code uses each finding's evidence; then the call graph is written */
@@ -694,7 +753,7 @@ static qs_rc write_call_graph(qs_analysis *a, const qs_callgraph *g, const qs_co
             const qs_evidence *e = &m->ev[m->hyp_ev[h->first_ev + k]];
             if (!(e->loc.validity & QS_LOC_HAS_RVA)) continue;
             uint32_t first = 0, nr = 0;
-            int is_code = e->kind == QS_EV_CODE_IMMEDIATE || e->kind == QS_EV_CALL_ARGUMENT;
+            int is_code = e->kind == QS_EV_CODE_IMMEDIATE || e->kind == QS_EV_CALL_ARGUMENT || e->kind == QS_EV_BUILT_STRING;
             if (!is_code) nr = qs_code_refs_in(code, e->loc.rva, e->length, &first);
             for (uint32_t r = 0; r < (is_code ? 1u : nr); r++) {
                 if (n == MAX_SINKS) break;
@@ -847,7 +906,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         qs_code_limits lim = qs_code_limits_default();
         lim.imm_watch = a->imm_watch;
         lim.n_imm_watch = a->n_imm_watch;
-        lim.record_calls = want_cg;
+        lim.record_calls = want_cg || qs_pe_is32(&a->pe); /* 32-bit: call targets are the function starts */
         qs_df_import *dfi = NULL;
         rc = qs_df_imports(&t, &dfi, &lim.n_df_imports);
         lim.df_imports = dfi;
@@ -917,7 +976,10 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         else
             rc = cov_table(m, QS_STAGE_CLR_METADATA, &clr.info);
     }
-    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL, &clr, &t);
+    uint32_t *starts = NULL, n_starts = 0;
+    if (rc == QS_RC_OK && have_code && clr.info.status != QS_TBL_ANALYZED) rc = function_starts(&a->pe, &pd, &code, &starts, &n_starts);
+    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL, &clr, &t, starts, n_starts);
+    free(starts);
     if (rc == QS_RC_OK && m->truncated)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, QS_COV_PARTIAL, QS_CR_BUDGET_EXHAUSTED, 0, 0, "model budget");
     free(pk);

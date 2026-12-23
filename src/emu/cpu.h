@@ -31,6 +31,7 @@ typedef struct qs_cpu_region {
     uint64_t base, size;
     uint8_t *p;
     uint8_t *dirty; /* one bit per byte, set by guest writes; NULL = not tracked */
+    uint64_t lo, hi; /* all marked bytes are in [lo, hi) if the owner set lo = size, hi = 0 at the start */
 } qs_cpu_region;
 
 typedef struct qs_cpu {

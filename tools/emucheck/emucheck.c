@@ -125,8 +125,31 @@ static const tpl T[] = {
     {0x0FB8, 'm', 0, 0, 0, 0xF3, 0}, {0x0FC0, 'm', 0, 0, 0, 0, 0}, {0x0FC1, 'm', 0, 0, 0, 0, 0}, {0x0FC8, 'r', 0, 0, 0, 0, 0},
     {0x0F10, 'm', 0, 0, 0, 0, 0}, {0x0F11, 'm', 0, 0, 0, 0, 0}, {0x0F6F, 'm', 0, 0, 0, 0xF3, 0}, {0x0F7F, 'm', 0, 0, 0, 0xF3, 0},
     {0x0F6E, 'm', 0, 0, 0, 0x66, 0}, {0x0F7E, 'm', 0, 0, 0, 0x66, 0}, {0x0F7E, 'm', 0, 0, 0, 0xF3, 0}, {0x0FD6, 'm', 0, 0, 0, 0x66, 0},
-    {0x0F57, 'm', 0, 0, 0, 0, 0}, {0x0FEF, 'm', 0, 0, 0, 0x66, 0}};
+    {0x0F57, 'm', 0, 0, 0, 0, 0}, {0x0FEF, 'm', 0, 0, 0, 0x66, 0},
+    {0x0F54, 'm', 0, 0, 0, 0x66, 0}, {0x0F55, 'm', 0, 0, 0, 0x66, 0}, {0x0F56, 'm', 0, 0, 0, 0x66, 0}, {0x0F60, 'm', 0, 0, 0, 0x66, 0},
+    {0x0F61, 'm', 0, 0, 0, 0x66, 0}, {0x0F62, 'm', 0, 0, 0, 0x66, 0}, {0x0F63, 'm', 0, 0, 0, 0x66, 0}, {0x0F64, 'm', 0, 0, 0, 0x66, 0},
+    {0x0F65, 'm', 0, 0, 0, 0x66, 0}, {0x0F66, 'm', 0, 0, 0, 0x66, 0}, {0x0F67, 'm', 0, 0, 0, 0x66, 0}, {0x0F68, 'm', 0, 0, 0, 0x66, 0},
+    {0x0F69, 'm', 0, 0, 0, 0x66, 0}, {0x0F6A, 'm', 0, 0, 0, 0x66, 0}, {0x0F6B, 'm', 0, 0, 0, 0x66, 0}, {0x0F6C, 'm', 0, 0, 0, 0x66, 0},
+    {0x0F6D, 'm', 0, 0, 0, 0x66, 0}, {0x0F74, 'm', 0, 0, 0, 0x66, 0}, {0x0F75, 'm', 0, 0, 0, 0x66, 0}, {0x0F76, 'm', 0, 0, 0, 0x66, 0},
+    {0x0FD1, 'm', 0, 0, 0, 0x66, 0}, {0x0FD2, 'm', 0, 0, 0, 0x66, 0}, {0x0FD3, 'm', 0, 0, 0, 0x66, 0}, {0x0FD4, 'm', 0, 0, 0, 0x66, 0},
+    {0x0FD5, 'm', 0, 0, 0, 0x66, 0}, {0x0FD8, 'm', 0, 0, 0, 0x66, 0}, {0x0FD9, 'm', 0, 0, 0, 0x66, 0}, {0x0FDA, 'm', 0, 0, 0, 0x66, 0},
+    {0x0FDB, 'm', 0, 0, 0, 0x66, 0}, {0x0FDC, 'm', 0, 0, 0, 0x66, 0}, {0x0FDD, 'm', 0, 0, 0, 0x66, 0}, {0x0FDE, 'm', 0, 0, 0, 0x66, 0},
+    {0x0FDF, 'm', 0, 0, 0, 0x66, 0}, {0x0FD7, 'm', 0, 0, 0, 0x66, 0}, {0x0FE1, 'm', 0, 0, 0, 0x66, 0}, {0x0FE2, 'm', 0, 0, 0, 0x66, 0},
+    {0x0FE4, 'm', 0, 0, 0, 0x66, 0}, {0x0FE5, 'm', 0, 0, 0, 0x66, 0}, {0x0FEB, 'm', 0, 0, 0, 0x66, 0}, {0x0FF1, 'm', 0, 0, 0, 0x66, 0},
+    {0x0FF2, 'm', 0, 0, 0, 0x66, 0}, {0x0FF3, 'm', 0, 0, 0, 0x66, 0}, {0x0FF4, 'm', 0, 0, 0, 0x66, 0}, {0x0FF8, 'm', 0, 0, 0, 0x66, 0},
+    {0x0FF9, 'm', 0, 0, 0, 0x66, 0}, {0x0FFA, 'm', 0, 0, 0, 0x66, 0}, {0x0FFB, 'm', 0, 0, 0, 0x66, 0}, {0x0FFC, 'm', 0, 0, 0, 0x66, 0},
+    {0x0FFD, 'm', 0, 0, 0, 0x66, 0}, {0x0FFE, 'm', 0, 0, 0, 0x66, 0}, {0x0F54, 'm', 0, 0, 0, 0, 0}, {0x0F55, 'm', 0, 0, 0, 0, 0},
+    {0x0F56, 'm', 0, 0, 0, 0, 0}, {0x0F70, 'm', 1, 0, 0, 0x66, 0}, {0x0F70, 'm', 1, 0, 0, 0xF2, 0}, {0x0F70, 'm', 1, 0, 0, 0xF3, 0},
+    {0x0F71, 'm', 1, 0x54, 0, 0x66, 0}, {0x0F72, 'm', 1, 0x54, 0, 0x66, 0}, {0x0F73, 'm', 1, 0xCC, 0, 0x66, 0}, {0x0FC4, 'm', 1, 0, 0, 0x66, 0},
+    {0x0FC5, 'm', 1, 0, 0, 0x66, 0}};
 #define NT ((int)(sizeof T / sizeof T[0]))
+
+static int is_simd(int op) { /* the SSE2 integer instructions: memory operands need 16-byte alignment */
+    int b = op & 0xFF;
+    return op >> 8 == 0x0F && b != 0xC4 && ((b >= 0x54 && b <= 0x57) || (b >= 0x60 && b <= 0x6D) || (b >= 0x70 && b <= 0x76) ||
+                               (b >= 0xD1 && b <= 0xD5) || b >= 0xD7);
+}
+static int reg_only(int op) { return op == 0x0FD7 || op == 0x0FC5 || (op >= 0x0F71 && op <= 0x0F73); }
 
 int main(int argc, char **argv) {
     g_s = argc > 1 ? strtoull(argv[1], NULL, 0) * 2654435761u + 88172645463325252ull : 88172645463325252ull;
@@ -154,7 +177,7 @@ int main(int argc, char **argv) {
         if (t.only && t.only != W * 8) continue;
         op = t.op, two = op >> 8 == 0x0F;
         int sse = two && ((op & 0xFF) < 0x18 || (op & 0xFF) == 0x57 || (op & 0xFF) == 0x6F || (op & 0xFF) == 0x7F || (op & 0xFF) == 0x6E ||
-                          (op & 0xFF) == 0x7E || (op & 0xFF) == 0xD6 || (op & 0xFF) == 0xEF);
+                          (op & 0xFF) == 0x7E || (op & 0xFF) == 0xD6 || (op & 0xFF) == 0xC4 || (op & 0xFF) == 0xC5 || is_simd(op));
         int str = !two && op >= 0xA4 && op <= 0xAF && op != 0xA8 && op != 0xA9;
         if (!t.pfx && !sse && rnd() % 4 == 0 && op != 0x60 && op != 0x61) i[n++] = 0x66, p66 = 1;
         if (t.pfx) i[n++] = (uint8_t)t.pfx, p66 = t.pfx == 0x66;
@@ -177,7 +200,7 @@ int main(int argc, char **argv) {
             int reg;
             do reg = (int)(rnd() & 7);
             while (t.ext && !(t.ext >> reg & 1));
-            if ((op == 0x8D || rnd() % 2)) { /* memory: [base + disp8], [base + index*s + disp32], disp only */
+            if (!reg_only(op) && (op == 0x8D || rnd() % 2)) { /* memory: [base + disp8], [base + index*s + disp32], disp only */
                 static const int bases[] = {3, 5, 6, 7};
                 breg = bases[rnd() % 4];
                 int form = (int)(rnd() % 3), bx = breg | (rex & 1) << 3;
@@ -191,7 +214,7 @@ int main(int argc, char **argv) {
                     int32_t dv = (int32_t)(rnd() % 512) - 256;
                     memcpy(i + n, &dv, 4), n += 4;
                 } else i[n++] = (uint8_t)(reg << 3 | (breg == 5 ? 0x45 : breg)), (breg == 5 ? (void)(i[n++] = 0) : (void)0);
-                if (op == 0x0F57 || op == 0x0FEF) g_in->r[bx] -= (g_in->r[bx] + (form == 0 ? (uint64_t)(int64_t)(int8_t)i[n - 1] : 0)) & 15;
+                if (is_simd(op)) g_in->r[bx] -= (g_in->r[bx] + (form == 0 ? (uint64_t)(int64_t)(int8_t)i[n - 1] : 0)) & 15;
                 if (two && ((op & 0xFF) == 0xA3 || (op & 0xFF) == 0xAB || (op & 0xFF) == 0xB3 || (op & 0xFF) == 0xBB)) {
                     int rr = reg | (rex & 4) << 1; /* keep the bit offset inside the buffer */
                     if (rr != bx && rr != 4) g_in->r[rr] = (uint64_t)((int64_t)(rnd() % 4096) - 2048) & (W == 8 ? ~0ull : 0xFFFFFFFFull);

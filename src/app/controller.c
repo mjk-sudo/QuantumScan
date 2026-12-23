@@ -591,7 +591,8 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
                 }
                 qs_jv_str_copy(d, qs_jv_get(d, x, "kind"), kind, sizeof kind);
                 uint32_t loc = qs_jv_get(d, x, "location"), fo = qs_jv_get(d, loc, "file_offset");
-                fprintf(g_human, "        %-13s \"%s\" at file offset 0x%llX\n", kind, text,
+                fprintf(g_human, strcmp(kind, "BUILT_STRING") == 0 ? "        %-13s \"%s\" written by the function at file offset 0x%llX (not stored as text)\n"
+                                                                     : "        %-13s \"%s\" at file offset 0x%llX\n", kind, text,
                         fo && d->v[fo].type == QS_JV_INT ? (unsigned long long)d->v[fo].u : 0ull);
                 break;
             }

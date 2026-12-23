@@ -629,7 +629,7 @@ function findings(c, evById, read) {
       const e = evById.get(id); if (!e) continue;
       const off = e.location && typeof e.location.file_offset === "number" ? hex(e.location.file_offset) : "file-level";
       ev.append(el("li", null, el("span", { class: "off" }, off),
-        el("span", null, e.kind + "  " + (e.key_form ? keyText(e) + " (" + e.key_encoding + ")" : JSON.stringify(e.text ?? "")) + "  (" + e.strength + ", rule " + (e.rule && e.rule.id) + ")")));
+        el("span", null, e.kind + "  " + (e.key_form ? keyText(e) + " (" + e.key_encoding + ")" : JSON.stringify(e.text ?? "") + (e.kind === "BUILT_STRING" ? " written by the function at this address, not stored as text" : "")) + "  (" + e.strength + ", rule " + (e.rule && e.rule.id) + ")")));
     }
     sec.append(el("div", { class: "finding" },
       el("div", null, el("div", { class: "alg" }, f.algorithm + (f.param ? "-" + f.param : "")), el("div", { class: "outcome " + f.outcome }, f.outcome + ", " + f.strength)),
