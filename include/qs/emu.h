@@ -22,7 +22,11 @@
 #include "qs/status.h"
 
 #define QS_EMU_MAX_IMAGE (UINT32_C(256) << 20)        /* policy: largest SizeOfImage */
+#ifdef QS_FUZZING
+#define QS_EMU_MAX_INSNS UINT64_C(2000000) /* an endless loop must end within the fuzzer's 20 s */
+#else
 #define QS_EMU_MAX_INSNS UINT64_C(300000000)          /* policy: instruction limit (tens of seconds) */
+#endif
 
 typedef enum qs_emu_stop {
     QS_EMU_NOT_RUN = 0,       /* no entry point, image too large, or managed code */
