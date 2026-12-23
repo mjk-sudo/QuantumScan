@@ -575,7 +575,7 @@ void qs_inv_print(const qs_inventory *v, FILE *f) {
             many |= v->rec[v->key[e].rec].host_i != v->rec[v->key[i].rec].host_i;
         shared += (uint32_t)many;
     }
-    if (keys) fprintf(f, "  private RSA keys stored in files: %u, of which %u on more than one computer\n", keys, shared);
+    if (keys) fprintf(f, "  private keys stored in files: %u, of which %u on more than one computer\n", keys, shared);
     for (uint32_t i = 0; i < v->n_bad && i < PRINT_MAX; i++) {
         fputs("  NOT USED ", f);
         show(v, v->bad[i], f, 0);

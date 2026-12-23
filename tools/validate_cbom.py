@@ -80,10 +80,17 @@ def own_rules(bom):
         if c.get("type") != "cryptographic-asset":
             errs.append(f"component {c.get('bom-ref')} is not a cryptographic-asset")
         props = {p["name"]: p["value"] for p in c.get("properties", [])}
-        if "quantumscan:outcome" not in props:
+        pq = str(c.get("bom-ref")).startswith("qs-pq-")  # SPEC D44
+        if "quantumscan:outcome" not in props and not pq:
             errs.append(f"component {c.get('bom-ref')} has no quantumscan:outcome")
         ap = c.get("cryptoProperties", {}).get("algorithmProperties", {})
-        if "nistQuantumSecurityLevel" in ap:
+        if pq:
+            name = c["name"]
+            cat = {"ML-KEM-512": 1, "ML-KEM-768": 3, "ML-KEM-1024": 5, "ML-DSA-44": 2, "ML-DSA-65": 3, "ML-DSA-87": 5}.get(
+                name, {"128": 1, "192": 3, "256": 5}.get(name[-4:-1]) if name.startswith("SLH-DSA-") else None)
+            if ap.get("nistQuantumSecurityLevel") != cat or not c.get("evidence", {}).get("occurrences"):
+                errs.append(f"component {name}: category {ap.get('nistQuantumSecurityLevel')}, expected {cat}, or no occurrence")
+        elif "nistQuantumSecurityLevel" in ap:
             if ap["nistQuantumSecurityLevel"] != 0:
                 errs.append(f"component {c.get('bom-ref')}: level is not 0")
             if not props.get("quantumscan:quantum_vulnerable_source", "").startswith("NIST IR 8547"):

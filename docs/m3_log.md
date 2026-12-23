@@ -535,3 +535,20 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Planted bugs: 60 of 63 caught. Left: two that cannot change a result or are repeated by another check, and the 32-bit tail-jump wiring in `one_call` (the argument offset itself is tested).
 - `tools/check_refs.py` failed at first: it did not know the new evidence kind; it now checks that its bytes are a call or jump.
 - Debug 42/42, Release 40/40, ASan 42/42, corpus 48/48. The post-quantum table of the page made narrow windows scroll sideways; fixed.
+
+- 30 minutes on `5569fa7`: fuzz_pe 48,570 inputs (26/s, weak evidence), fuzz_worker_proto 33,570,706; 0 crashes in both.
+
+## Keys other than RSA (SPEC D43, 2026-12-23)
+
+- `tools/check_key_forms.py` (test `test_key_forms`): 84 objects made by OpenSSL while the test runs, 57 to report, 27 that must not be; MASM and C, 0 wrong.
+- Real files, every object read again by OpenSSL (`tools/check_keys.py`): Git 134 files, Node.js 1, System32\drivers 474, .NET 1,209: 0 wrong.
+- Planted bugs: 24 of 38 caught by the unit test before its last three cases were added; not measured again. Some of the rest (algorithms swapped) are only covered by `test_key_forms`.
+- Found late: the schema did not know key form SEC1_PRIVATE, so a report of msys-gnutls-30.dll was invalid against it. Fixed; `test_key_forms` now validates its reports.
+
+## Post-quantum algorithms (SPEC D44, 2026-12-23)
+
+- `src/core/pqscan.c`, report section `post_quantum`, CBOM components, readiness table on the overview page.
+- `tools/check_pq.py` (own search, tables read from the text of FIPS 203/204): 640 files of System32 and Git, 0 differences. 22 have post-quantum evidence; all 22 are crypto, TLS, SSH or WebAuthn files. msys-gcrypt-20.dll is found by its ML-KEM table alone.
+- Planted bugs: 28 of 33 caught at first (one did not compile), 33 of 33 after more tests.
+- Debug 44/44, Release 41/41, ASan 44/44, corpus 48/48, 252 post-quantum assessments recomputed with 0 mismatches.
+- Not covered: tables in another order or made at run time, SLH-DSA code without a name or OID, use of the algorithm.

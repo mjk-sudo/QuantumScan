@@ -1,4 +1,5 @@
-/* RSA keys and certificates stored in a file, and their modulus size (SPEC D36).
+/* Public keys, private keys and certificates stored in a file, and their size (RSA: SPEC D36; EC P-256, P-384,
+ * P-521, Ed25519, X25519, DSA and DH: SPEC D43).
  *
  * Every form is accepted only when all of its length fields agree with each other, the modulus is
  * odd and its bit length is QS_RSA_MIN_BITS..QS_RSA_MAX_BITS, and the exponent is odd and >= 3.
@@ -9,6 +10,10 @@
  *   PEM labels                           RFC 7468 Sec. 5, 10, 13; "RSA ..." labels: OpenSSL PEM names
  *   CryptoAPI and CNG blobs              wincrypt.h (PUBLICKEYSTRUC, RSAPUBKEY), bcrypt.h (BCRYPT_RSAKEY_BLOB)
  *   strong-name PublicKeyBlob            StrongName.h
+ * EC, DSA, DH (docs/sources.md S34): RFC 5480, 5915, 8410, 3279; bcrypt.h key blobs; SP 800-186 curves.
+ *   An uncompressed point must lie on its curve and DH/DSA numbers must be below the modulus. Ed25519/X25519
+ *   keys, compressed points and EC private keys without their public key are read from PEM only: as raw bytes
+ *   nothing but a fixed prefix, which programs also carry as a constant, would be checked.
  * The caller gets offsets, sizes and a SHA-256 of the decoded object; never key bytes. */
 #ifndef QS_RSAKEY_H
 #define QS_RSAKEY_H
@@ -35,14 +40,19 @@ typedef enum qs_key_form {
     QS_KEY_CAPI_PRIVATE,
     QS_KEY_CNG_PUBLIC,
     QS_KEY_CNG_PRIVATE,
+    QS_KEY_SEC1_PRIVATE, /* RFC 5915 */
     QS_KEY_FORM_COUNT_
 } qs_key_form;
 
 #define QS_KEY_PEM 0x100u /* or-ed into the evidence subtype: the object was PEM text */
+#define QS_KEY_FORM_MASK 0xFFu
+#define QS_KEY_ALG_SHIFT 9    /* evidence subtype: qs_algorithm - 1 (0 = RSA) above the PEM bit */
+#define QS_KEY_MAX_POINTS 65536u /* curve checks per file; bounds the time a hostile file can take */
 
 typedef struct qs_rsa_key {
     uint64_t off, len;  /* the bytes in the file (PEM: the whole text block) */
-    uint32_t bits;      /* bit length of the modulus */
+    uint32_t bits;      /* bit length of the modulus or of the curve's field */
+    uint8_t alg;        /* qs_algorithm: RSA, EC_UNSPECIFIED, ECDSA, ECDH, X25519, ED25519, DSA, FFDH */
     uint8_t form;       /* qs_key_form */
     uint8_t pem;
     uint8_t signing;    /* inside an Authenticode SignedData, or a .NET strong-name key */
@@ -51,6 +61,7 @@ typedef struct qs_rsa_key {
 
 typedef struct qs_rsa_cursor {
     uint64_t pos, auth_end;
+    uint32_t points, limited; /* limited: QS_KEY_MAX_POINTS was reached, EC keys may be missing */
 } qs_rsa_cursor;
 
 /* Next key at or after c->pos (start with a zeroed cursor). QS_RC_OK and *found = 1 with a key, or

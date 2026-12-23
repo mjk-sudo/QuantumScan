@@ -600,6 +600,30 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
 }
 
 /* SPEC D42: what the code passes to Windows key functions, one line per (algorithm, size) */
+/* SPEC D44 */
+static void print_pq(const qs_report_view *v) {
+    const qs_jv *d = &v->doc;
+    uint32_t l = qs_jv_get(d, v->pq, "items");
+    if (!d->v[l].count) return;
+    fputs("  post-quantum algorithms in the file (present, not shown to be used):\n", g_human);
+    for (uint32_t s = d->v[l].first; s;) {
+        char alg[16], ev[16], a2[16], e2[16], set[32];
+        qs_jv_str_copy(d, qs_jv_get(d, s, "algorithm"), alg, sizeof alg);
+        qs_jv_str_copy(d, qs_jv_get(d, s, "evidence"), ev, sizeof ev);
+        const char *what = strcmp(ev, "NTT_TABLE") == 0 ? "library code (its number table)" : strcmp(ev, "OID") == 0 ? "object identifier"
+                           : strcmp(ev, "NAME") == 0 ? "name" : "hybrid key exchange name";
+        fprintf(g_human, "    %-8s %s", alg, what);
+        int k = 0;
+        do { /* the parameter sets of one kind of evidence on one line */
+            uint32_t p = qs_jv_get(d, s, "parameter_set");
+            if (p) qs_jv_str_copy(d, p, set, sizeof set), fprintf(g_human, "%s %s", k++ ? "," : ":", set);
+            s = d->v[s].next;
+            if (s) qs_jv_str_copy(d, qs_jv_get(d, s, "algorithm"), a2, sizeof a2), qs_jv_str_copy(d, qs_jv_get(d, s, "evidence"), e2, sizeof e2);
+        } while (s && strcmp(alg, a2) == 0 && strcmp(ev, e2) == 0);
+        fputc('\n', g_human);
+    }
+}
+
 static void print_calls(const qs_report_view *v) {
     const qs_jv *d = &v->doc;
     struct { char alg[32]; uint64_t bits, n, rva; } row[16];
@@ -794,6 +818,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
                     "        in the unpacked image, not in the file on disk.\n", um, (unsigned long long)v.doc.v[us].u);
         }
         print_human(&v, rr[0] ? rr : NULL);
+        if (v.pq) print_pq(&v);
         if (v.calls) print_calls(&v);
         if (v.bn_regions)
             fprintf(g_human, "  note: big-number multiplication code in %u place(s) (%u reachable). RSA, DH and elliptic-curve code has this\n"
@@ -1416,7 +1441,7 @@ int wmain(int argc, wchar_t **argv) {
         "analysis failed or input unsupported for at least one input"};
     fprintf(g_human, "%s %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
                      "data flow beyond the constants passed to Windows crypto functions, "
-                     "keys other than RSA, .NET IL (only type references are read), runtime observation, non-ASCII strings, signature validity\n"
+                     "keys on other curves and encrypted keys, .NET IL (only type references are read), runtime observation, non-ASCII strings, signature validity\n"
                      "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n"
                      "runtime: not tested by design: QuantumScan never runs a scanned file (it may be hostile); "
                      "every finding is static evidence\n",

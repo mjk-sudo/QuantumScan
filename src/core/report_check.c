@@ -8,6 +8,7 @@
 #include "qs/heatmap.h"
 #include "qs/upx.h"
 #include "qs/pqc.h"
+#include "qs/pqscan.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +58,25 @@ static const char *check_bignum(const qs_jv *d, uint32_t b, qs_report_view *v) {
 }
 
 /* SPEC D42: the counts add up and agree with the list; each listed call with an algorithm has its evidence */
+/* SPEC D44: known items in table order, and the status that follows from them and the findings */
+static const char *check_pq(const qs_jv *d, uint32_t b, uint32_t findings, qs_report_view *v) {
+    uint32_t l = qs_jv_get(d, b, "items"), i = 0;
+    if (d->v[b].type != QS_JV_OBJ || d->v[b].count != 2 || !l || d->v[l].type != QS_JV_ARR) return "post_quantum members";
+    for (uint32_t s = d->v[l].first; s; s = d->v[s].next, i++) {
+        uint32_t a = qs_jv_get(d, s, "algorithm"), e = qs_jv_get(d, s, "evidence"), p = qs_jv_get(d, s, "parameter_set"), n = qs_jv_get(d, s, "count");
+        const qs_pq_item *t;
+        while ((t = qs_pq_item_at(i)) != NULL &&
+               !(a && e && qs_jv_str_is(d, a, t->algorithm) && qs_jv_str_is(d, e, t->evidence) && (t->set ? p && qs_jv_str_is(d, p, t->set) : !p)))
+            i++;
+        if (!t || d->v[s].count != 4u + (p != 0)) return "post_quantum item";
+        if (!is_u(d, n, UINT64_MAX) || d->v[n].u == 0 || !is_u(d, qs_jv_get(d, s, "first_file_offset"), UINT64_MAX)) return "post_quantum value";
+    }
+    uint32_t st = qs_jv_get(d, b, "status");
+    if (!st || !qs_jv_str_is(d, st, qs_pq_status(d->v[findings].count != 0, d->v[l].count != 0))) return "post_quantum status";
+    v->pq = b;
+    return NULL;
+}
+
 static const char *check_calls(const qs_jv *d, uint32_t b, uint32_t ev, qs_report_view *v) {
     static const char *const names[] = {"calls", "public_key", "key_size_only", "other_algorithm", "undetermined"};
     uint64_t n[5], got[3] = {0};
@@ -392,6 +412,11 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
         const char *w = check_unpacked(d, unn, c);
         if (w) FAIL(w);
         v->unpacked = unn;
+    }
+    uint32_t pqs = qs_jv_get(d, c, "post_quantum");
+    if (pqs) {
+        const char *w = check_pq(d, pqs, qs_jv_get(d, c, "findings"), v);
+        if (w) FAIL(w);
     }
     uint32_t dcn = qs_jv_get(d, c, "crypto_calls");
     if (dcn) {

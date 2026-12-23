@@ -33,16 +33,20 @@ for d in sys.argv[1:]:
                 if x in RULE_PARAM: cnt[RULE_PARAM[x]] = cnt.get(RULE_PARAM[x], 0) + 1
             want_p = [(k, P[k], cnt[k]) for k in ORDER if k in cnt]
             k = fd['param']
-            if k: # SPEC D36, SP 800-57 Pt1 r5 Table 2
+            CURVE = {('ED25519', 255): 'edwards25519', ('X25519', 255): 'Curve25519', **{(g, b): f'P-{b}' for g in ('EC_UNSPECIFIED', 'ECDSA', 'ECDH') for b in (256, 384, 521)}}
+            if (fd['algorithm'], k) in CURVE: # SPEC D43
+                want_p.append((CURVE[fd['algorithm'], k], P[CURVE[fd['algorithm'], k]], len(fd['evidence'])))
+                if {ev[i]['key_bits'] for i in fd['evidence']} != {k}: print('KEY BITS', f, fd['id']); bad += 1
+            elif k: # SPEC D36, SP 800-57 Pt1 r5 Table 2
                 rows = {1024: 80, 2048: 112, 3072: 128, 7680: 192, 15360: 256}
                 low = [v for r, v in rows.items() if r <= k]
-                want_p.append((f'RSA-{k}', low[-1] if low else 80, len(fd['evidence'])))
+                want_p.append(({'FFDH': 'DH'}.get(fd['algorithm'], fd['algorithm']) + f'-{k}', low[-1] if low else 80, len(fd['evidence'])))
                 rel = None if k in rows else 'at least' if low else 'at most'
                 if a['parameters'][-1].get('strength_relation') != rel: print('RELATION', f, fd['id']); bad += 1
                 if {ev[i]['key_bits'] for i in fd['evidence']} != {k}: print('KEY BITS', f, fd['id']); bad += 1
             have_p = [(p['name'], p['classical_security_bits'], p['evidence_items']) for p in a['parameters']]
             nist = a['nist_ir_8547']
-            low_key = 0 < k < 2048 # below 112 bits: SP 800-57 Pt1 r5 Table 4, not in IR 8547 Tables 2/4
+            low_key = fd['algorithm'] in ('RSA', 'DSA', 'FFDH') and 0 < k < 2048 # below 112 bits: SP 800-57 Pt1 r5 Table 4, not in IR 8547 Tables 2/4
             want_years = (2030, 2035) if al[1] and not low_key else (None, None)
             errs = []
             if a['roles'] != roles(al[0]): errs.append('roles')

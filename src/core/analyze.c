@@ -225,9 +225,9 @@ static qs_rc add_symbol(qs_analysis *a, const qs_db_entry *e, qs_ev_kind kind, c
     return rc;
 }
 
-/* SPEC D36: RSA keys and certificates in the file. One finding per (kind of asset, private or not,
- * modulus size). Keys that only serve code signing stay evidence (principle 8). */
-typedef struct key_group { uint32_t bits; uint8_t cert, priv; group g; } key_group;
+/* SPEC D36, D43: keys and certificates in the file. One finding per (algorithm, kind of asset, private or not,
+ * size). Keys that only serve code signing stay evidence (principle 8). */
+typedef struct key_group { uint32_t bits; uint8_t alg, cert, priv; group g; } key_group;
 
 static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const qs_pe_security *sec, const qs_code_result *code,
                        int *budget_hit) {
@@ -235,7 +235,7 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
     int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0;
     key_group *kg = NULL;
     uint32_t n_kg = 0, n_keys = 0;
-    qs_rsa_cursor cur = {0, 0};
+    qs_rsa_cursor cur = {0};
     qs_rc rc = QS_RC_OK;
     while (rc == QS_RC_OK) {
         qs_rsa_key k;
@@ -254,7 +254,7 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
             if (k.off >= sec->v[c].file_offset && k.off - sec->v[c].file_offset < sec->v[c].length) k.signing = 1;
         uint8_t priv = (uint8_t)qs_key_is_private(k.form), cert = k.form == QS_KEY_X509_CERTIFICATE;
         ev.kind = QS_EV_KEY_MATERIAL;
-        ev.subtype = (uint16_t)(k.form | (k.pem ? QS_KEY_PEM : 0));
+        ev.subtype = (uint16_t)(k.form | (k.pem ? QS_KEY_PEM : 0) | (k.alg - 1u) << QS_KEY_ALG_SHIFT);
         ev.strength = QS_STR_STRONG;
         ev.rule_id = priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
         ev.rule_version = 1;
@@ -268,24 +268,25 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
         if (rc == QS_RC_TOO_LARGE) { *budget_hit = 1; rc = QS_RC_OK; break; }
         if (rc != QS_RC_OK || k.signing) continue;
         uint32_t i = 0;
-        while (i < n_kg && !(kg[i].bits == k.bits && kg[i].cert == cert && kg[i].priv == priv)) i++;
+        while (i < n_kg && !(kg[i].alg == k.alg && kg[i].bits == k.bits && kg[i].cert == cert && kg[i].priv == priv)) i++;
         if (i == n_kg) {
             key_group *q = (key_group *)realloc(kg, ((size_t)n_kg + 1) * sizeof *q);
             if (!q) { rc = QS_RC_NO_MEMORY; break; }
             kg = q;
             memset(&kg[n_kg], 0, sizeof kg[0]);
-            kg[n_kg].bits = k.bits, kg[n_kg].cert = cert, kg[n_kg++].priv = priv;
+            kg[n_kg].alg = k.alg, kg[n_kg].bits = k.bits, kg[n_kg].cert = cert, kg[n_kg++].priv = priv;
         }
         if (group_add(&kg[i].g, idx, QS_STR_STRONG) != 0) rc = QS_RC_NO_MEMORY;
     }
+    if (cur.limited) *budget_hit = 1;
     for (uint32_t i = 0; i < n_kg && rc == QS_RC_OK; i++) {
         qs_hypothesis h;
         memset(&h, 0, sizeof h);
-        h.algorithm = QS_ALG_RSA;
+        h.algorithm = kg[i].alg;
         h.asset_class = (uint16_t)(kg[i].cert ? QS_AC_CERTIFICATE : QS_AC_KEY_MATERIAL);
         h.param = kg[i].bits;
         h.strength = QS_STR_STRONG;
-        h.outcome = QS_OUT_SUPPORTED; /* the claim: the file holds an RSA key of this size, not that it is used */
+        h.outcome = QS_OUT_SUPPORTED; /* the claim: the file holds a key of this size, not that it is used */
         rc = reach_of(a, code, kg[i].g.ev, kg[i].g.n, &h.reach);
         if (rc != QS_RC_OK) break;
         h.runtime = QS_RT_NOT_TESTED;
@@ -482,6 +483,16 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         }
     }
     if (code && code->imm_budget_hit) budget_hit = 1;
+    if (rc == QS_RC_OK) { /* SPEC D44; a code signature's algorithms are the signer's, not the program's */
+        uint64_t lo = UINT64_MAX, hi = 0;
+        for (uint32_t c = 0; c < sec->n; c++) {
+            uint64_t at = sec->v[c].file_offset, to = at + sec->v[c].length;
+            if (at < lo) lo = at;
+            if (to > hi) hi = to;
+        }
+        rc = qs_pq_scan(f, lo, hi, &a->pq);
+        a->have_pq = rc == QS_RC_OK;
+    }
     if (rc == QS_RC_OK && !budget_hit) rc = find_keys(a, f, impl, sec, code, &budget_hit);
 
     if (rc == QS_RC_OK)
@@ -912,6 +923,7 @@ void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *
     info->call_graph_json = a->call_graph_json;
     info->call_graph_len = a->call_graph_len;
     info->unpacked = a->unpacked;
+    info->pq = a->have_pq ? &a->pq : NULL;
     info->calls_json = a->calls_json;
     info->calls_len = a->calls_len;
     info->bignum_json = a->bignum_json;

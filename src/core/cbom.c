@@ -268,6 +268,63 @@ static void component(ctx *c, uint32_t f, uint32_t ev_arr, const char *file_name
     qs_json_obj_end(c->j);
 }
 
+/* SPEC D44: one component per post-quantum parameter set named in the file, or one for the algorithm when none is.
+ * Security categories: FIPS 203 Sec. 8, FIPS 204 Table 1, FIPS 205 Table 2. */
+static void pq_component(ctx *c, uint32_t items, uint32_t s, uint32_t n, const char *file_name) {
+    const qs_jv *d = c->d;
+    char a[16], set[32] = "", x[32], ref[24], desc[300];
+    uint32_t p = qs_jv_get(d, s, "parameter_set");
+    qs_jv_str_copy(d, qs_jv_get(d, s, "algorithm"), a, sizeof a);
+    if (p) qs_jv_str_copy(d, p, set, sizeof set);
+    for (uint32_t t = d->v[items].first; t; t = d->v[t].next) {
+        uint32_t q = qs_jv_get(d, t, "parameter_set");
+        if (!qs_jv_str_is(d, qs_jv_get(d, t, "algorithm"), a)) continue;
+        if (!p && q) return;
+        if (t == s) { if (p) break; else continue; }
+        if (q ? p && qs_jv_str_is(d, q, set) : !p && t < s) return; /* written already */
+    }
+    snprintf(ref, sizeof ref, "qs-pq-%u", n);
+    snprintf(desc, sizeof desc, "Evidence of the post-quantum algorithm %s in the file. It is present; that the program uses it is not shown.", p ? set : a);
+    qs_json_obj_begin(c->j);
+    qs_json_kstr(c->j, "type", "cryptographic-asset");
+    qs_json_kstr(c->j, "bom-ref", ref);
+    qs_json_kstr(c->j, "name", p ? set : a);
+    qs_json_kstr(c->j, "description", desc);
+    qs_json_key(c->j, "cryptoProperties");
+    qs_json_obj_begin(c->j);
+    qs_json_kstr(c->j, "assetType", "algorithm");
+    qs_json_key(c->j, "algorithmProperties");
+    qs_json_obj_begin(c->j);
+    qs_json_kstr(c->j, "primitive", strcmp(a, "ML-KEM") == 0 ? "kem" : "signature");
+    if (p) {
+        const char *num = set + strlen(a) + 1;
+        if (strncmp(num, "SH", 2) == 0) num = strchr(num, '-') + 1;
+        qs_json_kstr(c->j, "parameterSetIdentifier", set + strlen(a) + 1);
+        static const struct { const char *n; int level; } L[] = {{"512", 1}, {"768", 3}, {"1024", 5}, {"44", 2}, {"65", 3}, {"87", 5}, {"128", 1}, {"192", 3}, {"256", 5}};
+        for (size_t i = 0; i < sizeof L / sizeof L[0]; i++)
+            if (strncmp(num, L[i].n, strlen(L[i].n)) == 0) { qs_json_ku64(c->j, "nistQuantumSecurityLevel", (uint64_t)L[i].level); break; }
+    }
+    qs_json_obj_end(c->j);
+    qs_json_obj_end(c->j);
+    qs_json_key(c->j, "evidence");
+    qs_json_obj_begin(c->j);
+    qs_json_key(c->j, "occurrences");
+    qs_json_arr_begin(c->j);
+    for (uint32_t t = s; t; t = d->v[t].next) {
+        uint32_t q = qs_jv_get(d, t, "parameter_set"), o = qs_jv_get(d, t, "first_file_offset");
+        if (!qs_jv_str_is(d, qs_jv_get(d, t, "algorithm"), a) || (p ? !q || !qs_jv_str_is(d, q, set) : q != 0)) continue;
+        qs_json_obj_begin(c->j);
+        qs_json_kstr(c->j, "location", file_name);
+        if (is_type(d, o, QS_JV_INT) && !d->v[o].neg) qs_json_ku64(c->j, "offset", d->v[o].u);
+        qs_jv_str_copy(d, qs_jv_get(d, t, "evidence"), x, sizeof x);
+        qs_json_kstr(c->j, "additionalContext", x);
+        qs_json_obj_end(c->j);
+    }
+    qs_json_arr_end(c->j);
+    qs_json_obj_end(c->j);
+    qs_json_obj_end(c->j);
+}
+
 int qs_cbom_from_report(const char *report, size_t len, const char *serial, qs_json *out, const char **why) {
     static const char *dummy;
     if (why == NULL) why = &dummy;
@@ -395,6 +452,8 @@ int qs_cbom_from_report(const char *report, size_t len, const char *serial, qs_j
     for (uint32_t f = d->v[fi].first; f; f = d->v[f].next)
         if (is_type(d, f, QS_JV_OBJ) && is_type(d, qs_jv_get(d, f, "algorithm"), QS_JV_STR))
             component(&c, f, ev, name);
+    uint32_t pqn = qs_jv_get(d, qs_jv_get(d, 0, "canonical"), "post_quantum"), pi = pqn ? qs_jv_get(d, pqn, "items") : 0, np = 0;
+    for (uint32_t s = pi ? d->v[pi].first : 0; s; s = d->v[s].next) pq_component(&c, pi, s, np++, name);
     qs_json_arr_end(out);
 
     /* best effort: whether the inventory is complete is not known (SPEC principle: absence of a

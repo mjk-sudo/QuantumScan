@@ -3,8 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <windows.h>
+#include <bcrypt.h>
+
 #include "guardpage.h"
 #include "qs/hash.h"
+#include "qs/model.h"
 #include "qs/rsakey.h"
 #include "qs_test.h"
 
@@ -376,6 +380,152 @@ static void strict(void) {
     }
 }
 
+/* ---- EC, DSA and DH keys (SPEC D43). Windows makes them here, so no key is stored in the repository. ---- */
+static size_t make(const wchar_t *alg, ULONG bits, const wchar_t *type, uint8_t *b, ULONG cap) {
+    BCRYPT_ALG_HANDLE a = NULL;
+    BCRYPT_KEY_HANDLE h = NULL;
+    ULONG n = 0;
+    QS_CHECK(BCryptOpenAlgorithmProvider(&a, alg, NULL, 0) == 0);
+    QS_CHECK(BCryptGenerateKeyPair(a, &h, bits, 0) == 0 && BCryptFinalizeKeyPair(h, 0) == 0);
+    QS_CHECK(BCryptExportKey(h, NULL, type, b, cap, &n, 0) == 0);
+    if (h) BCryptDestroyKey(h);
+    if (a) BCryptCloseAlgorithmProvider(a, 0);
+    return n;
+}
+static int only(const uint8_t *b, size_t n, uint8_t alg, uint32_t bits, uint8_t form) {
+    qs_rsa_key r[4];
+    int c = scan(b, n, r, 4);
+    return c == 1 && r[0].alg == alg && r[0].bits == bits && r[0].form == form && !r[0].signing;
+}
+static void blobs(void) {
+    static const struct { const wchar_t *alg, *pub, *priv; ULONG bits; uint8_t id; } K[] = {
+        {L"ECDSA_P256", L"ECCPUBLICBLOB", L"ECCPRIVATEBLOB", 256, QS_ALG_ECDSA}, {L"ECDSA_P384", L"ECCPUBLICBLOB", L"ECCPRIVATEBLOB", 384, QS_ALG_ECDSA},
+        {L"ECDSA_P521", L"ECCPUBLICBLOB", L"ECCPRIVATEBLOB", 521, QS_ALG_ECDSA}, {L"ECDH_P256", L"ECCPUBLICBLOB", L"ECCPRIVATEBLOB", 256, QS_ALG_ECDH},
+        {L"ECDH_P384", L"ECCPUBLICBLOB", L"ECCPRIVATEBLOB", 384, QS_ALG_ECDH},   {L"ECDH_P521", L"ECCPUBLICBLOB", L"ECCPRIVATEBLOB", 521, QS_ALG_ECDH},
+        {L"DSA", L"DSAPUBLICBLOB", L"DSAPRIVATEBLOB", 1024, QS_ALG_DSA},         {L"DSA", L"DSAPUBLICBLOB", L"DSAPRIVATEBLOB", 2048, QS_ALG_DSA}};
+    static uint8_t b[4096];
+    for (size_t i = 0; i < sizeof K / sizeof K[0]; i++)
+        for (int priv = 0; priv < 2; priv++) {
+            memset(b, 0xCC, sizeof b);
+            size_t n = make(K[i].alg, K[i].bits, priv ? K[i].priv : K[i].pub, b + 5, sizeof b - 5);
+            uint8_t form = priv ? QS_KEY_CNG_PRIVATE : QS_KEY_CNG_PUBLIC;
+            QS_CHECK(only(b, sizeof b, K[i].id, K[i].bits, form));
+            QS_CHECK(only(b, 5 + n, K[i].id, K[i].bits, form)); /* ends with the file */
+            QS_CHECK(!only(b, 4 + n, K[i].id, K[i].bits, form)); /* one byte short */
+            b[9]++;                                              /* cbKey */
+            QS_CHECK(!only(b, sizeof b, K[i].id, K[i].bits, form));
+            b[9]--;
+            if (K[i].bits == 2048) { /* DPB2: hashAlgorithm, standardVersion */
+                b[5 + 8] += 3; QS_CHECK(!only(b, sizeof b, K[i].id, K[i].bits, form)); b[5 + 8] -= 3;
+                b[5 + 12] += 2; QS_CHECK(!only(b, sizeof b, K[i].id, K[i].bits, form)); b[5 + 12] -= 2;
+            }
+            if (K[i].bits > 600) continue;
+            b[5 + 8 + 3] ^= 1; /* the point leaves the curve */
+            QS_CHECK(!only(b, sizeof b, K[i].id, K[i].bits, form));
+            b[5 + 8 + 3] ^= 1;
+            memset(b + 5 + 8, 0xFF, (K[i].bits + 7) / 8); /* x >= p */
+            QS_CHECK(!only(b, sizeof b, K[i].id, K[i].bits, form));
+        }
+}
+/* DH and DSA numbers by hand: p has the top bit set and is odd, the others are small */
+static void dh_blob(void) {
+    static uint8_t b[8 + 4 * 128 + 8];
+    for (int priv = 0; priv < 2; priv++) {
+        memset(b, 0, sizeof b);
+        memcpy(b, priv ? "DHPV" : "DHPB", 4), b[4] = 128;
+        memset(b + 8, 0xA5, 128);
+        b[8 + 255] = 2, b[8 + 383] = 9;
+        uint8_t form = priv ? QS_KEY_CNG_PRIVATE : QS_KEY_CNG_PUBLIC;
+        QS_CHECK(only(b, sizeof b, QS_ALG_FFDH, 1024, form));
+        QS_CHECK(only(b, 8 + (3 + (size_t)priv) * 128, QS_ALG_FFDH, 1024, form));
+        QS_CHECK(!only(b, 7 + (3 + (size_t)priv) * 128, QS_ALG_FFDH, 1024, form));
+        b[8 + 255] = 1; /* g = 1 */
+        QS_CHECK(!only(b, sizeof b, QS_ALG_FFDH, 1024, form));
+        b[8 + 255] = 2, b[8 + 383] = 0; /* y = 0 */
+        QS_CHECK(!only(b, sizeof b, QS_ALG_FFDH, 1024, form));
+        memset(b + 8 + 256, 0xA5, 128); /* y = p */
+        QS_CHECK(!only(b, sizeof b, QS_ALG_FFDH, 1024, form));
+        b[8 + 383]--;
+        QS_CHECK(only(b, sizeof b, QS_ALG_FFDH, 1024, form));
+        b[8 + 127] = 0xA4; /* p even */
+        QS_CHECK(!only(b, sizeof b, QS_ALG_FFDH, 1024, form));
+        b[8 + 127] = 0xA5, b[3] = 'M'; /* DHPM: parameters, not a key */
+        QS_CHECK(!only(b, sizeof b, QS_ALG_FFDH, 1024, form));
+    }
+}
+static const uint8_t EC_ALG[] = {0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07};
+static uint8_t g_ec[8 + 96]; /* a P-256 key: header, X, Y, d */
+/* parts: 1 = [0] curve, 2 = [1] public key */
+static void mk_sec1(buf *out, int parts, uint8_t version, size_t dlen) {
+    static buf t, u, v;
+    t.n = u.n = v.n = 0;
+    const uint8_t ver[] = {2, 1, version};
+    put(&t, ver, 3);
+    u.n = 0, put(&u, g_ec + 72, dlen), wrap(&t, 0x04, &u);
+    if (parts & 1) u.n = 0, put(&u, EC_ALG + 11, 10), wrap(&t, 0xA0, &u);
+    if (parts & 2) u.n = 0, v.n = 0, put(&u, "\0\4", 2), put(&u, g_ec + 8, 64), wrap(&v, 0x03, &u), wrap(&t, 0xA1, &v);
+    wrap(out, 0x30, &t);
+}
+static void mk_ec_p8(buf *out, int parts) {
+    static buf t, u;
+    t.n = u.n = 0;
+    put(&t, "\x02\x01\x00", 3), put(&t, EC_ALG, sizeof EC_ALG);
+    mk_sec1(&u, parts, 1, 32), wrap(&t, 0x04, &u), wrap(out, 0x30, &t);
+}
+static void mk_ec_spki(buf *out, uint8_t lead, size_t n) {
+    static buf t, u;
+    t.n = u.n = 0;
+    put(&t, EC_ALG, sizeof EC_ALG);
+    put(&u, "\0", 1), put(&u, &lead, 1), put(&u, g_ec + 8, n), wrap(&t, 0x03, &u), wrap(out, 0x30, &t);
+}
+static int der_and_pem(const char *label, uint8_t form) { /* 1 = found as DER, 2 = found as PEM */
+    static buf t;
+    static uint8_t pad[24000];
+    memset(pad, 0, sizeof pad);
+    memcpy(pad, d.b, d.n);
+    int r = only(pad, d.n + 80, QS_ALG_EC_UNSPECIFIED, 256, form);
+    t.n = 0;
+    pem(&t, label, &d, "\n");
+    return r | only(t.b, t.n, QS_ALG_EC_UNSPECIFIED, 256, form) << 1;
+}
+static void ec_der(void) {
+    make(L"ECDSA_P256", 256, L"ECCPRIVATEBLOB", g_ec, sizeof g_ec);
+    d.n = 0, mk_ec_spki(&d, 4, 64); QS_CHECK(der_and_pem("PUBLIC KEY", QS_KEY_SPKI) == 3);
+    d.n = 0, mk_ec_spki(&d, 2, 32); QS_CHECK(der_and_pem("PUBLIC KEY", QS_KEY_SPKI) == 2);
+    d.n = 0, mk_ec_spki(&d, 5, 32); QS_CHECK(der_and_pem("PUBLIC KEY", QS_KEY_SPKI) == 0);
+    d.n = 0, mk_ec_spki(&d, 5, 64); QS_CHECK(der_and_pem("PUBLIC KEY", QS_KEY_SPKI) == 0);
+    d.n = 0, mk_ec_spki(&d, 4, 63); QS_CHECK(der_and_pem("PUBLIC KEY", QS_KEY_SPKI) == 0);
+    d.n = 0, mk_sec1(&d, 3, 1, 32); QS_CHECK(der_and_pem("EC PRIVATE KEY", QS_KEY_SEC1_PRIVATE) == 3);
+    d.n = 0, mk_sec1(&d, 1, 1, 32); QS_CHECK(der_and_pem("EC PRIVATE KEY", QS_KEY_SEC1_PRIVATE) == 2);
+    d.n = 0, mk_sec1(&d, 2, 1, 32); QS_CHECK(der_and_pem("EC PRIVATE KEY", QS_KEY_SEC1_PRIVATE) == 0); /* no curve */
+    d.n = 0, mk_sec1(&d, 3, 0, 32); QS_CHECK(der_and_pem("EC PRIVATE KEY", QS_KEY_SEC1_PRIVATE) == 0);
+    d.n = 0, mk_sec1(&d, 3, 1, 31); QS_CHECK(der_and_pem("EC PRIVATE KEY", QS_KEY_SEC1_PRIVATE) == 0);
+    d.b[1]++, put(&d, "\5", 1); /* one more byte inside the SEQUENCE */
+    QS_CHECK(der_and_pem("EC PRIVATE KEY", QS_KEY_SEC1_PRIVATE) == 0);
+    d.n = 0, mk_ec_p8(&d, 2); QS_CHECK(der_and_pem("PRIVATE KEY", QS_KEY_PKCS8_PRIVATE) == 3);
+    d.n = 0, mk_ec_p8(&d, 3); QS_CHECK(der_and_pem("PRIVATE KEY", QS_KEY_PKCS8_PRIVATE) == 3);
+    d.n = 0, mk_ec_p8(&d, 0); QS_CHECK(der_and_pem("PRIVATE KEY", QS_KEY_PKCS8_PRIVATE) == 2);
+    QS_CHECK(qs_key_is_private(QS_KEY_SEC1_PRIVATE) && !qs_key_is_private(QS_KEY_CNG_PUBLIC));
+    g_ec[8 + 40] ^= 4; /* off the curve */
+    d.n = 0, mk_ec_spki(&d, 4, 64); QS_CHECK(der_and_pem("PUBLIC KEY", QS_KEY_SPKI) == 0);
+    d.n = 0, mk_ec_p8(&d, 2); QS_CHECK(der_and_pem("PRIVATE KEY", QS_KEY_PKCS8_PRIVATE) == 0);
+}
+/* a file full of false points: the checks stop at the limit, and say so */
+static void point_limit(void) {
+    size_t n = ((size_t)QS_KEY_MAX_POINTS + 1) * 72;
+    uint8_t *b = (uint8_t *)calloc(1, n);
+    if (!b) { QS_CHECK(!"memory"); return; }
+    for (size_t i = 0; i < n; i += 72) memcpy(b + i, "ECS1\x20", 5), b[i + 39] = 1;
+    for (int extra = 0; extra < 2; extra++) {
+        qs_rsa_cursor c = {0};
+        qs_rsa_key r;
+        int found = 1;
+        QS_CHECK(qs_rsa_next((qs_buf){b, n - (extra ? 0 : 72)}, 0, &c, &r, &found) == QS_RC_OK && !found);
+        QS_CHECK(c.points == QS_KEY_MAX_POINTS && c.limited == (uint32_t)extra);
+    }
+    free(b);
+}
+
 static void names(void) {
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_CNG_PRIVATE), "CNG_PRIVATE") == 0 && strcmp(qs_key_form_name(99), "?") == 0);
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_X509_CERTIFICATE), "X509_CERTIFICATE") == 0);
@@ -383,4 +533,4 @@ static void names(void) {
     for (uint32_t i = 0; i < 10; i++) QS_CHECK(qs_key_is_private(i) == priv[i]);
 }
 
-QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(names))
+QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(blobs), QS_T(dh_blob), QS_T(ec_der), QS_T(point_limit), QS_T(names))

@@ -20,6 +20,7 @@
 
 #include <stdint.h>
 
+#include "qs/pqscan.h"
 #include "qs/input.h"
 #include "qs/json.h"
 #include "qs/model.h"
@@ -63,6 +64,8 @@ typedef struct qs_analysis {
     int heat_code;            /* code analysis ran, heat_dec is meaningful */
     char *calls_json;         /* SPEC D42: canonical "crypto_calls", when the module imports a watched function */
     size_t calls_len;
+    qs_pq_result pq;          /* SPEC D44: post-quantum evidence, valid when have_pq */
+    int have_pq;
     char *bignum_json;        /* SPEC D37: canonical "bignum_code", when code analysis ran */
     size_t bignum_len;
     qs_report_unpacked unpacked; /* SPEC D38: the model describes the image rebuilt from a packed file */

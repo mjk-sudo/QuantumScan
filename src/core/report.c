@@ -31,7 +31,7 @@ static const char *const k_performed[] = {
     "DIRECT_CONTROL_FLOW_FROM_ENTRY_EXPORTS_TLS_PDATA", "MSVC_SWITCH_JUMP_TABLES", "RIP_RELATIVE_REFERENCES",
     "BASE_RELOCATION_POINTERS", "CONSTANT_ARGUMENTS_OF_WINDOWS_CRYPTO_CALLS", "RSA_KEY_AND_CERTIFICATE_SIZES", "STATIC_UPX_UNPACKING", "EMULATED_UNPACKING_OF_OTHER_PACKED_FILES"};
 static const char *const k_not_performed[] = {
-    "INDIRECT_CONTROL_FLOW_RESOLUTION_OTHER_THAN_SWITCH_TABLES", "DATA_FLOW_BEYOND_CRYPTO_CALL_ARGUMENTS", "NON_RSA_KEY_MATERIAL", "DOTNET_IL",
+    "INDIRECT_CONTROL_FLOW_RESOLUTION_OTHER_THAN_SWITCH_TABLES", "DATA_FLOW_BEYOND_CRYPTO_CALL_ARGUMENTS", "KEYS_OF_OTHER_CURVES_AND_ENCRYPTED_KEYS", "DOTNET_IL",
     "RUNTIME_OBSERVATION", "NON_ASCII_STRINGS", "SIGNATURE_VALIDITY"};
 
 static void location(qs_json *j, const qs_location *l) {
@@ -201,9 +201,10 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
         /* principle 10: key material is never described by content, only by hash */
         if (e->kind != QS_EV_KEY_MATERIAL && e->text != QS_NO_TEXT) qs_json_kstr(j, "text", qs_model_text(m, e->text));
         if (e->kind == QS_EV_KEY_MATERIAL && e->param) { /* SPEC D36 */
-            uint32_t form = e->subtype & ~QS_KEY_PEM;
+            uint32_t form = e->subtype & QS_KEY_FORM_MASK;
+            qs_json_kstr(j, "key_algorithm", qs_algorithm_name((e->subtype >> QS_KEY_ALG_SHIFT) + 1u));
             qs_json_kstr(j, "key_form", qs_key_form_name(form));
-            qs_json_kstr(j, "key_encoding", e->subtype & QS_KEY_PEM ? "PEM" : form >= QS_KEY_CAPI_PUBLIC ? "BLOB" : "DER");
+            qs_json_kstr(j, "key_encoding", e->subtype & QS_KEY_PEM ? "PEM" : form >= QS_KEY_CAPI_PUBLIC && form <= QS_KEY_CNG_PRIVATE ? "BLOB" : "DER");
             qs_json_ku64(j, "key_bits", e->param);
         }
         if (e->has_sha256) qs_json_khex(j, "sha256", e->sha256, 32);
@@ -272,6 +273,10 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     if (in->calls_json) {
         qs_json_key(j, "crypto_calls");
         qs_json_raw(j, in->calls_json, in->calls_len);
+    }
+    if (in->pq) {
+        qs_json_key(j, "post_quantum");
+        qs_pq_write(j, in->pq, m->n_hyp != 0);
     }
     qs_json_key(j, "summary");
     qs_json_obj_begin(j);

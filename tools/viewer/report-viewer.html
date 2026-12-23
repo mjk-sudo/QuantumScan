@@ -147,6 +147,7 @@
            font-size: 14px; font-weight: 600; border: 1px solid var(--rule); box-sizing: border-box; }
   .ovbtn[aria-current="true"] { background: var(--ink); color: var(--paper); }
   .ovbtn:focus-visible { outline: 2px solid var(--focus); }
+button.linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; text-align: left; }
 </style>
 </head>
 <body>
@@ -366,7 +367,7 @@ function showInventory(d) {
       " different signature databases. The same file can have different findings for that reason; scan again with one database to compare.") : null);
   const shared = arr(d.private_keys).filter(k => k.hosts > 1);
   const stats = el("div", { class: "stats" }, ...[[hosts.length, "computers"], [total("files_supported"), "files with SUPPORTED findings"],
-      [arr(d.programs).length, "different files with a finding"], [arr(d.private_keys).length, "private RSA keys stored in files"],
+      [arr(d.programs).length, "different files with a finding"], [arr(d.private_keys).length, "private keys stored in files"],
       [shared.length, "of them on more than one computer"], [arr(d.incomplete).length, "files not fully analysed"]]
     .map(([n, l]) => el("div", { class: "stat" }, el("b", null, Number(n).toLocaleString()), el("span", null, l))));
 
@@ -406,10 +407,10 @@ function showInventory(d) {
       cols.map(c => arr(d.algorithms).find(a => a.algorithm === c)).map(a => [a.algorithm, a.hosts_supported, a.hosts_not_established,
         a.files_supported, a.files_not_established])))) : null;
   const keys = arr(d.private_keys).slice().sort((a, b) => b.hosts - a.hosts);
-  const ks = keys.length ? el("section", null, el("h3", null, "Private RSA keys stored in files"),
+  const ks = keys.length ? el("section", null, el("h3", null, "Private keys stored in files"),
     el("p", { class: "note" }, "Anyone who has the file has the key. A key on several computers is one secret shared by all of them. Some are test keys that ship with a library."),
     cut(keys, "keys"), el("div", { class: "scroll" }, table(["Computers", "Size", "Key SHA-256", "Where"],
-      keys.slice(0, MAX).map(k => [k.hosts, "RSA-" + k.key_bits, el("span", { class: "mono" }, String(k.sha256).slice(0, 16) + "…"), where(k.seen)])))) : null;
+      keys.slice(0, MAX).map(k => [k.hosts, k.key_bits + "-bit", el("span", { class: "mono" }, String(k.sha256).slice(0, 16) + "…"), where(k.seen)])))) : null;
   const rank = p => arr(p.findings).some(f => f.outcome === "SUPPORTED") ? 1 : 0;
   const pr = arr(d.programs).slice().sort((a, b) => rank(b) - rank(a) || b.hosts - a.hosts);
   const ps = pr.length ? el("section", null, el("h3", null, "Files to look at first"),
@@ -474,7 +475,7 @@ function byteMap(c) {
     if (sign) signing++;
     const cls = sign ? "signing" : (outcomeOf.get(e.id) || "other").toLowerCase();
     const t = el("div", { class: "tick " + cls, style: `left:${pct(off)}%` });
-    t.title = hex(off) + "  " + e.kind + "  " + (e.text || (e.key_form ? "RSA " + e.key_bits + "-bit " + e.key_form : ""));
+    t.title = hex(off) + "  " + e.kind + "  " + (e.text || (e.key_form ? (e.key_algorithm || "RSA") + " " + e.key_bits + "-bit " + e.key_form : ""));
     map.append(t);
   }
   map.setAttribute("aria-label", `File map: ${secs.length} sections, ${located} located evidence items, ${signing} of them in the code-signing signature.`);
@@ -575,6 +576,13 @@ function findings(c, evById, read) {
     sec.append(el("p", { class: "note" }, `Big-number multiplication code in ${Number(bn.regions).toLocaleString()} place(s), first at RVA ` +
       arr(bn.listed).slice(0, 3).map(r => hex(r.rva)).join(", ") + ". RSA, DH and elliptic-curve code has this shape; so do Poly1305, Argon2, " +
       "big-integer libraries and some other code. This is not a finding: it does not show an algorithm."));
+  const pqs = c.post_quantum, PQE = { NTT_TABLE: "library code (its number table)", OID: "object identifier", NAME: "name", HYBRID_NAME: "hybrid key exchange name" };
+  if (pqs && arr(pqs.items).length)
+    sec.append(el("p", { class: "note" }, "Post-quantum algorithms in this file. They are present; that the program uses them is not shown."),
+      el("div", { style: "overflow-x:auto" }, el("table", null,
+        el("thead", null, el("tr", null, ...["Algorithm", "Evidence", "Places", "First file offset"].map(h => el("th", null, h)))),
+        el("tbody", null, ...arr(pqs.items).map(r => el("tr", null, el("td", null, r.parameter_set || r.algorithm), el("td", null, PQE[r.evidence] || r.evidence),
+          el("td", null, Number(r.count).toLocaleString()), el("td", { class: "mono" }, hex(r.first_file_offset))))))));
   const cc = c.crypto_calls;
   if (cc && cc.calls > 0) {
     const MAXC = 40, rows = arr(cc.listed).filter(r => r.algorithm || r.key_bits);
@@ -599,12 +607,12 @@ function findings(c, evById, read) {
       const e = evById.get(id); if (!e) continue;
       const off = e.location && typeof e.location.file_offset === "number" ? hex(e.location.file_offset) : "file-level";
       ev.append(el("li", null, el("span", { class: "off" }, off),
-        el("span", null, e.kind + "  " + (e.key_form ? "RSA " + e.key_bits + "-bit " + e.key_form + " (" + e.key_encoding + ")" : JSON.stringify(e.text ?? "")) + "  (" + e.strength + ", rule " + (e.rule && e.rule.id) + ")")));
+        el("span", null, e.kind + "  " + (e.key_form ? (e.key_algorithm || "RSA") + " " + e.key_bits + "-bit " + e.key_form + " (" + e.key_encoding + ")" : JSON.stringify(e.text ?? "")) + "  (" + e.strength + ", rule " + (e.rule && e.rule.id) + ")")));
     }
     sec.append(el("div", { class: "finding" },
       el("div", null, el("div", { class: "alg" }, f.algorithm + (f.param ? "-" + f.param : "")), el("div", { class: "outcome " + f.outcome }, f.outcome + ", " + f.strength)),
       el("div", { class: "fdesc" },
-        el("div", null, f.param && f.rule && f.rule.id === 1005 ? "The file contains an RSA-" + f.param + " private key. Anyone who has the file has the key." : f.param ? "The file contains " + (f.asset_class === "CERTIFICATE" ? "a certificate with an RSA-" : "an RSA-") + f.param + " public key. This does not show what the key is used for." : "The file " + (ASSET[f.asset_class] || f.asset_class) + " for " + f.algorithm + "."),
+        el("div", null, f.param && f.rule && f.rule.id === 1005 ? "The file contains " + aKey(f) + " private key. Anyone who has the file has the key." : f.param ? "The file contains " + (f.asset_class === "CERTIFICATE" ? "a certificate with " : "") + aKey(f) + " public key. This does not show what the key is used for." : "The file " + (ASSET[f.asset_class] || f.asset_class) + " for " + f.algorithm + "."),
         el("div", { class: "dims" }, (REACH[f.reachability] || f.reachability) + "; static evidence (the file is never run); rule " + (f.rule && f.rule.id) + " v" + (f.rule && f.rule.version)),
         ev)));
   }
@@ -634,6 +642,7 @@ function scope(c) {
     el("p", null, "None of the findings above cover these analyses:"), ul);
 }
 /* ---- charts (SPEC D30). Outcome colors are the page's own; identity is always a text label too. ---- */
+const aKey = f => (/^[AEFRX]/.test(f.algorithm) ? "an " : "a ") + f.algorithm + "-" + f.param;
 const ALG_ORDER = ["RSA", "FFDH", "DSA", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "CURVE25519_UNSPECIFIED"];
 const ALG_SHORT = { EC_UNSPECIFIED: "EC (curve)", CURVE25519_UNSPECIFIED: "Curve25519", ED25519: "Ed25519" };
 const tip = el("div", { class: "tip", role: "tooltip" });
@@ -764,7 +773,28 @@ function showOverview() {
   }
   const tv = el("section", null, el("details", null, el("summary", null, "Show the data as a table"),
     table(["File", "Algorithm", "Outcome", "Evidence", "Parameters", "NIST deprecated / disallowed"], rows)));
-  finish(head, stats, matrix, bars, tl, tv);
+  finish(head, stats, matrix, pqReady(reps), bars, tl, tv);
+}
+
+/* SPEC D44: which files also hold post-quantum algorithms */
+function pqReady(reps) {
+  const has = reps.filter(({ r }) => isObj(r.doc.canonical.post_quantum));
+  if (!has.length) return null;
+  const n = { VULNERABLE_ONLY: 0, BOTH: 0, POST_QUANTUM_ONLY: 0, NO_EVIDENCE: 0 };
+  for (const { r } of has) n[r.doc.canonical.post_quantum.status]++;
+  const rows = has.filter(({ r }) => arr(r.doc.canonical.post_quantum.items).length).map(({ r, i }) => {
+    const it = arr(r.doc.canonical.post_quantum.items), of = a => {
+      const x = it.filter(y => y.algorithm === a);
+      return !x.length ? "-" : x.some(y => y.evidence === "NTT_TABLE") ? "library code" : x.some(y => y.evidence === "HYBRID_NAME") ? "hybrid name" : x.some(y => y.evidence === "OID") ? "identifier" : "name";
+    };
+    const link = el("button", { type: "button", class: "linkish" }, fileLabel(r));
+    link.addEventListener("click", () => show(i));
+    return [link, of("ML-KEM"), of("ML-DSA"), of("SLH-DSA"), r.doc.canonical.findings.length ? "yes" : "no evidence"];
+  });
+  return el("section", null, el("h3", null, "Post-quantum readiness"),
+    el("p", null, `Files with only quantum-vulnerable algorithms: ${n.VULNERABLE_ONLY}. With both kinds: ${n.BOTH}. With only post-quantum ones: ${n.POST_QUANTUM_ONLY}. With neither: ${n.NO_EVIDENCE}.`),
+    el("p", { class: "note" }, "A file with both kinds can use either one: this scan does not show which. Files in the first group are where a migration has not started, as far as this evidence goes."),
+    rows.length ? el("div", { style: "overflow-x:auto" }, table(["File", "ML-KEM", "ML-DSA", "SLH-DSA", "Quantum-vulnerable too"], rows)) : null);
 }
 
 function legendOutcome() {
@@ -840,7 +870,7 @@ function pqcSection(doc) {
   }
   return el("section", null, el("h3", null, "Post-quantum assessment"),
     el("p", { class: "note" }, pa.statement),
-    chart ? el("p", { class: "note" }, "Classical security strength of the curves and RSA key sizes in the evidence (bits; SP 800-57 Table 2, RFC 7748, RFC 8032). " +
+    chart ? el("p", { class: "note" }, "Classical security strength of the curves and key sizes in the evidence (bits; SP 800-57 Table 2, RFC 7748, RFC 8032). " +
       "Size does not help against a quantum computer: Shor's algorithm breaks all of them.") : null, chart,
     el("div", { style: "overflow-x:auto" }, table(["Algorithm", "Outcome", "Role", "Parameters", "NIST status", "Harvest now, decrypt later", "Replace with"], rows)),
     el("p", { class: "note" }, "Sources: " + arr(pa.sources).join("; ")));

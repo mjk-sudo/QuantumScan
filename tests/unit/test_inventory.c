@@ -144,7 +144,7 @@ static void private_keys(void) {
     rewind(f);
     buf[fread(buf, 1, sizeof buf - 1, f)] = 0;
     fclose(f);
-    QS_CHECK(has(buf, "private RSA keys stored in files: 2, of which 1 on more than one computer"));
+    QS_CHECK(has(buf, "private keys stored in files: 2, of which 1 on more than one computer"));
     qs_inv_free(&v);
     free(a);
 }

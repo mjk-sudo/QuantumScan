@@ -68,6 +68,7 @@ add_library(qs_core STATIC
   src/core/der.c
   src/core/rsakey.c
   src/core/dataflow.c        # constant arguments of Windows crypto calls (SPEC D42)
+  src/core/pqscan.c          # evidence of ML-KEM, ML-DSA, SLH-DSA (SPEC D44)
   src/core/bignum.c          # RSA keys and certificates in the file (SPEC D36)
   src/core/der_header.asm    # MASM x64: DER TLV header decoder (DER walker)
   src/core/model.c
@@ -166,6 +167,7 @@ qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_rsakey tests/unit/test_rsakey.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)
 qs_add_unit_test(test_dataflow tests/unit/test_dataflow.c)
+qs_add_unit_test(test_pqscan tests/unit/test_pqscan.c)
 qs_add_unit_test(test_upx tests/unit/test_upx.c)
 qs_add_unit_test(test_emu tests/unit/test_emu.c)
 # the emulator's arithmetic against this PC's CPU (x64 here; scripts/emucheck.cmd also builds x86)
@@ -310,6 +312,13 @@ if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
               "${QS_PE_TESTDATA_DIR}" "${CMAKE_SOURCE_DIR}/schemas/report.schema.json"
               "${CMAKE_SOURCE_DIR}/tools/validate_reports.py")
     set_tests_properties(test_cli PROPERTIES TIMEOUT 600)
+    # SPEC D43: keys of every kind and form, made by OpenSSL while the test runs (skipped without openssl).
+    find_program(QS_OPENSSL openssl)
+    if(QS_OPENSSL)
+      add_test(NAME test_key_forms COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_key_forms.py"
+               "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb")
+      set_tests_properties(test_key_forms PROPERTIES TIMEOUT 300)
+    endif()
     # M3: every CODE_REFERENCE in the reports of these System32 files (read as data, never loaded)
     # re-derived from raw bytes without the decoder, and reachability consistent with the references.
     set(_sys "$ENV{SystemRoot}/System32")

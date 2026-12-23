@@ -300,3 +300,28 @@ Source: UPX 5.3.1, official release `upx-5.3.1-src.tar.xz` (github.com/upx/upx, 
 | ALG_ID values (computed from the class, type and id macros) | VERIFIED | um/wincrypt.h:156-350 |
 | Key size in the upper 16 bits of CryptGenKey's dwFlags | VERIFIED | um/wincrypt.h KEY_LENGTH_MASK 0xFFFF0000, RSA1024BIT_KEY 0x04000000 |
 | Key length properties "Length" (NCrypt), "KeyLength" (BCrypt) | VERIFIED | um/ncrypt.h:804, shared/bcrypt.h:296 |
+
+## 17. Keys other than RSA (SPEC D43), source S34
+
+| Fact | Status | Source |
+|---|---|---|
+| id-ecPublicKey, named curves P-256/384/521 | VERIFIED | RFC 5480 Sec. 2.1.1 |
+| ECPrivateKey, PEM label EC PRIVATE KEY | VERIFIED | RFC 5915 Sec. 3, 4 |
+| id-X25519, id-Ed25519, CurvePrivateKey | VERIFIED | RFC 8410 Sec. 3, 7 |
+| id-dsa with p, q, g; dhpublicnumber with p, g, q | VERIFIED | RFC 3279 Sec. 2.3.2, 2.3.3 |
+| dhKeyAgreement 1.2.840.113549.1.3.1 with p, g | CHECKED | PKCS #3; confirmed with keys written by OpenSSL 3.5.4 |
+| p and b of the curves | VERIFIED | NIST SP 800-186 Sec. 3.2.1.3-5 (values compared with the PDF text) |
+| ECC, DH, DSA key blobs and magics | VERIFIED | Windows SDK 10.0.26100.0 shared/bcrypt.h:513-541, 600-607, 632-672 |
+
+## 18. Post-quantum algorithms (SPEC D44), source S35
+
+| Fact | Status | Source |
+|---|---|---|
+| zeta = 17, q = 3329, table of 17^BitRev7(i) | VERIFIED | FIPS 203 Sec. 4.3, App. A (sha256 fe1f12f3...) |
+| zeta = 1753, q = 8380417, table of 1753^BitRev8(i) | VERIFIED | FIPS 204 App. B (sha256 57239b9f...) |
+| ML-KEM OIDs 2.16.840.1.101.3.4.4.1-3 | VERIFIED | RFC 9935 |
+| ML-DSA OIDs 2.16.840.1.101.3.4.3.17-19 | VERIFIED | RFC 9881 |
+| SLH-DSA OIDs 2.16.840.1.101.3.4.3.20-31 | VERIFIED | RFC 9909 |
+| Security categories of ML-KEM | VERIFIED | FIPS 203 Sec. 8 |
+| Security categories of ML-DSA (44: 2, 65: 3, 87: 5) and SLH-DSA (128: 1, 192: 3, 256: 5) | VERIFIED | FIPS 204 Table 1, FIPS 205 Table 2 |
+| Names of hybrid groups | OBSERVED | libssl-3-x64.dll (OpenSSL 3.5.4), ncryptsslp.dll, ssh.exe |

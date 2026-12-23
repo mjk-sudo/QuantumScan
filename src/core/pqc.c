@@ -92,13 +92,13 @@ static uint64_t rule_id(const qs_jv *d, uint32_t e) {
     return id && d->v[id].type == QS_JV_INT ? d->v[id].u : 0;
 }
 
-/* SP 800-57 Pt1 r5 Table 2, IFC column: k = 1024 -> 80, 2048 -> 112, 3072 -> 128,
+/* SP 800-57 Pt1 r5 Table 2, IFC column (RSA) and FFC column (DSA, DH; L has the same rows): k = 1024 -> 80, 2048 -> 112, 3072 -> 128,
  * 7680 -> 192, 15360 -> 256. A size between two rows gets the lower row and "at least" (our reading: strength grows with k). */
-static void rsa_param(uint32_t bits, qs_pqc_param *p) {
+static void size_param(const char *alg, uint32_t bits, qs_pqc_param *p) {
     static const uint32_t T[][2] = {{1024, 80}, {2048, 112}, {3072, 128}, {7680, 192}, {15360, 256}};
     memset(p, 0, sizeof *p);
-    snprintf(p->name, sizeof p->name, "RSA-%u", bits);
-    p->source = "SP 800-57 Pt1 r5 Table 2 (IFC, k = modulus bits)";
+    snprintf(p->name, sizeof p->name, "%s-%u", alg, bits);
+    p->source = strcmp(alg, "RSA") == 0 ? "SP 800-57 Pt1 r5 Table 2 (IFC, k = modulus bits)" : "SP 800-57 Pt1 r5 Table 2 (FFC, L = modulus bits)";
     p->bits = 80, p->relation = "at most";
     for (int i = 0; i < 5; i++)
         if (bits >= T[i][0]) p->bits = T[i][1], p->relation = bits == T[i][0] ? NULL : "at least";
@@ -127,10 +127,18 @@ static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_para
             out[n++] = *order[k];
         }
     uint32_t pn = qs_jv_get(d, f, "param"); /* SPEC D36: the finding is a key of this size */
-    if (n < max && qs_jv_str_is(d, qs_jv_get(d, f, "algorithm"), "RSA") && pn && d->v[pn].type == QS_JV_INT && !d->v[pn].neg &&
-        d->v[pn].u && d->v[pn].u <= 0xFFFFFFFFu) {
-        if (counts) counts[n] = fe ? d->v[fe].count : 0;
-        rsa_param((uint32_t)d->v[pn].u, &out[n++]);
+    if (n < max && pn && d->v[pn].type == QS_JV_INT && !d->v[pn].neg && d->v[pn].u && d->v[pn].u <= 0xFFFFFFFFu) {
+        uint32_t bits = (uint32_t)d->v[pn].u, al = qs_jv_get(d, f, "algorithm");
+        const qs_pqc_param *cv = NULL;
+        const char *ff = qs_jv_str_is(d, al, "RSA") ? "RSA" : qs_jv_str_is(d, al, "DSA") ? "DSA" : qs_jv_str_is(d, al, "FFDH") ? "DH" : NULL;
+        if (qs_jv_str_is(d, al, "ED25519")) cv = &ED25519P; /* SPEC D43: the size names the curve */
+        else if (qs_jv_str_is(d, al, "X25519")) cv = &C25519;
+        else if (!ff) cv = bits == 256 ? &P256 : bits == 384 ? &P384 : bits == 521 ? &P521 : NULL;
+        if (ff || cv) {
+            if (counts) counts[n] = fe ? d->v[fe].count : 0;
+            if (cv) out[n++] = *cv;
+            else size_param(ff, bits, &out[n++]);
+        }
     }
     return n;
 }

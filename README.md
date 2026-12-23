@@ -114,9 +114,10 @@ made, and what it does not cover, is in `docs/m3_log.md` ("Phase 2").
 Static analysis only. Calls through function pointers are counted, not followed. Data flow is followed only
 for the constants passed to eight Windows key functions, inside the straight run of code before the call: a
 value that comes from a caller, a variable or two joining paths is reported as not determined. For .NET files the types they name are read, their code (IL) is not, so they
-always count as partial. Key sizes are reported only for RSA keys and
-certificates stored in the file (DER, PEM, CryptoAPI and CNG blobs), not for elliptic-curve or DH keys, nor for keys
-made or loaded at run time. Imports by ordinal and functions looked up at run time are not named. A finding means the evidence is present in the file, not that the
+always count as partial. Key sizes are reported for RSA, elliptic-curve (P-256, P-384,
+P-521), DSA and DH keys and certificates stored in the file, and for Ed25519/X25519 keys in PEM text; not for keys on
+other curves, encrypted keys, or keys made or loaded at run time. ML-KEM, ML-DSA and SLH-DSA are reported as present,
+which does not show that the program uses them. Imports by ordinal and functions looked up at run time are not named. A finding means the evidence is present in the file, not that the
 program uses that algorithm at run time.
 
 If names and constants are encrypted, a report can still note "big-number multiplication code": RSA, DH and
