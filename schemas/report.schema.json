@@ -259,7 +259,7 @@
               "type": "object", "additionalProperties": false, "required": ["rva", "calls", "algorithm"],
               "properties": { "rva": { "$ref": "#/$defs/u64" }, "calls": { "type": "string", "pattern": "^[ -~]{1,255}$" },
                 "method": { "type": "string", "pattern": "^[ -~]{1,255}$" },
-                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED"] },
+                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED", "X25519", "ED25519"] },
                 "key_bits": { "type": "integer", "minimum": 128, "maximum": 65535 } } } }
           }
         },

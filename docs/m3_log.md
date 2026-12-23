@@ -579,3 +579,4 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Known answers (`corpus/dotnet/bc1.cs`, `bc2.cs`, .NET 9 compiler, with and without optimisation): 386 of 386, among them all 367 names of the library's signer map.
 - `VS.Renci.SshNet.dll` (Visual Studio) carries a copy of parts of BouncyCastle under `Renci.SshNet.Security.Org.BouncyCastle`: the reason for the prefix rule.
 - Planted bugs: 31 of 46 caught at first, 41 after more tests. Left: two that cannot change a result, one bound that hostile tables alone reach, one for mixed native methods, one for a namespace that no DB row has.
+- The schema check on these reports found an error in the schema of feeb574: `managed_code` did not allow X25519 and ED25519 (7 of 30 reports refused). Fixed; 830 reports valid. 800 Visual Studio and .NET SDK files rescanned: 1,309 calls, 0 differences, one file with other findings than before (the SSH.NET copy, as intended).
