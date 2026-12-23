@@ -510,3 +510,4 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Planted bugs in gate.c: 33 of 33 caught in the last run. Earlier runs had survivors: one was dead code and was removed, the others got tests. The first count was unreliable (mutants shared one output folder), so it was redone with a folder each.
 - fuzz_gate 30 s: 213,769 inputs, 0 crashes; fuzz_cbom 30 s: 399,090, 0 crashes. Debug 40/40, Release 38/38, ASan 40/40.
 - Not tried: a SARIF viewer, a real CI server. GitHub code scanning needs line numbers, which programs do not have.
+- The fuzzer's memory use showed a leak: `qs_gate_add` kept the nodes of a report that does not parse. Fixed; 20,000 repeats stay at 2 MB (before: 404 MB). The scanner itself only passes reports it has just written.

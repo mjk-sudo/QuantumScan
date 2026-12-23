@@ -415,6 +415,7 @@ void qs_gate_add(qs_gate *g, const char *file, const char *report, size_t len, F
     memset(&d, 0, sizeof d);
     if (qs_json_finish(&nm) != QS_RC_OK || nm.len < 2 || qs_jv_parse(&d, report, len, 0) != 0) {
         g->bad = 1;
+        qs_jv_free(&d); /* a failed parse keeps its nodes */
         qs_json_free(&nm);
         return;
     }
