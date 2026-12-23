@@ -21,7 +21,11 @@
 #include "qs/pe.h"
 #include "qs/status.h"
 
+#ifdef QS_FUZZING /* ASan and two passes: 160 MB took 24 s */
+#define QS_EMU_MAX_IMAGE (UINT32_C(16) << 20)
+#else
 #define QS_EMU_MAX_IMAGE (UINT32_C(256) << 20)        /* policy: largest SizeOfImage */
+#endif
 #ifdef QS_FUZZING
 #define QS_EMU_MAX_INSNS UINT64_C(2000000) /* an endless loop must end within the fuzzer's 20 s */
 #else
