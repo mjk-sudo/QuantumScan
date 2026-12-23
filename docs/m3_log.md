@@ -673,3 +673,4 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - PE fuzzing: numbers were written with snprintf, which took 80 % of the time under ASan; and every input was analysed twice. 161 inputs of a grown corpus: 12.7 s before, 4.8 s now.
 - ASan suite: 46 of 47; `test_strdec` read one byte behind its own test string. Fixed; that test and `test_analyze` pass.
 - Also fixed: `--json-dir` with a missing folder lost all reports at the end of the scan; direction marks in file names reached the terminal.
+- 30 minutes of fuzzing per harness on f03d66b (D53 to D55): fuzz_pe 65,729 inputs (36/s, other work running at the same time), fuzz_emu 102,088, fuzz_worker_proto 16,497,392; 0 crashes, 0 timeouts. The 10 lines added to `analyze.c` afterwards (name-only findings) are not covered.
