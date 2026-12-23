@@ -1,5 +1,6 @@
 /* T11/T10: the strict JSON reader for untrusted worker output (src/core/jsonv.c). */
 #include "qs_test.h"
+#include "qs/json.h"
 #include "qs/jsonv.h"
 
 #include <string.h>
@@ -98,4 +99,19 @@ static void truncations(void) {
     QS_CHECK(ok(s));
 }
 
-QS_TEST_MAIN(QS_T(integer_bounds), QS_T(strictness), QS_T(depth_and_width), QS_T(truncations))
+/* the writer's own number conversion, against the C library's */
+static void written_numbers(void) {
+    static const uint64_t V[] = {0, 1, 9, 10, 99, 100, 4294967295u, 4294967296u, 9999999999999999999u, 10000000000000000000u, UINT64_MAX};
+    for (size_t i = 0; i < sizeof V / sizeof V[0]; i++) {
+        qs_json j;
+        char want[24];
+        qs_json_init(&j, 0, 0);
+        qs_json_u64(&j, V[i]);
+        QS_CHECK(qs_json_finish(&j) == QS_RC_OK);
+        int n = snprintf(want, sizeof want, "%llu", (unsigned long long)V[i]);
+        QS_CHECK(j.len == (size_t)n && memcmp(j.buf, want, (size_t)n) == 0);
+        qs_json_free(&j);
+    }
+}
+
+QS_TEST_MAIN(QS_T(written_numbers), QS_T(integer_bounds), QS_T(strictness), QS_T(depth_and_width), QS_T(truncations))

@@ -156,10 +156,11 @@ void qs_json_str(qs_json *j, const char *s) {
 }
 
 void qs_json_u64(qs_json *j, uint64_t v) {
-    char b[24];
-    int n = snprintf(b, sizeof b, "%llu", (unsigned long long)v);
+    char b[20]; /* a report holds thousands of numbers: snprintf took most of the fuzzer's time */
+    size_t at = sizeof b;
+    do b[--at] = (char)('0' + v % 10); while (v /= 10);
     pre_value(j);
-    put(j, b, (size_t)n);
+    put(j, b + at, sizeof b - at);
 }
 
 void qs_json_i64(qs_json *j, int64_t v) {

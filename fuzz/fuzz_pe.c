@@ -5,7 +5,8 @@
  *
  * Besides "no crash, no ASan report", every input checks three invariants and abort()s
  * (a libFuzzer crash) when one breaks:
- *   1. the MASM scanner and its C twin give byte-identical canonical reports;
+ *   1. the MASM scanner and its C twin give byte-identical canonical reports (one input in four,
+ *      chosen by its content so that a crash repeats: the second analysis doubles the time);
  *   2. our own report passes the controller's hostile-report check (qs_report_check);
  *   3. the check's recomputed exit class equals qs_report_exit_class of the model.
  * The DB is built and signed in memory once, with a fresh test key: no file, no dev key.
@@ -96,11 +97,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     char *j1 = NULL, *j2 = NULL;
     size_t l1 = 0, l2 = 0;
     int c1 = -1, c2 = -1;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < size; i++) h = (h ^ data[i]) * 16777619u;
+    int twice = (h >> 24 & 3) == 0;
     int r1 = report(&in, g_asm, &j1, &l1, &c1);
-    int r2 = report(&in, g_c, &j2, &l2, &c2);
+    int r2 = twice ? report(&in, g_c, &j2, &l2, &c2) : 0;
     qs_input_free(&in);
     if (r1 == 0 && r2 == 0) {
-        if (l1 != l2 || memcmp(j1, j2, l1) != 0) die("masm and c canonical reports differ");
+        if (twice && (l1 != l2 || memcmp(j1, j2, l1) != 0)) die("masm and c canonical reports differ");
         qs_report_view v;
         const char *why = NULL;
         if (qs_report_check(j1, l1, &v, &why) != 0) {
