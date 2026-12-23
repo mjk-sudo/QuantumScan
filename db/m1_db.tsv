@@ -445,3 +445,21 @@
 1137	symbol	FFDH	MODERATE	-	golang.org/x/crypto/ssh.(*dhGroup).Client	declared in golang.org/x/crypto v0.62.0 ssh/kex.go
 1138	symbol	FFDH	MODERATE	-	golang.org/x/crypto/ssh.(*dhGroup).Server	declared in golang.org/x/crypto v0.62.0 ssh/kex.go
 1139	symbol	FFDH	MODERATE	-	golang.org/x/crypto/ssh.(*dhGroup).diffieHellman	declared in golang.org/x/crypto v0.62.0 ssh/kex.go
+# --- protocol names of SSH and TLS (SPEC D55), as ASCII. All WEAK: the program knows the name; a list of names is not use. ---
+1200	ansi	RSA	WEAK	-	ssh-rsa	RFC 4253 line 739: name in the SSH or TLS registry
+1201	ansi	RSA	WEAK	-	rsa-sha2-256	RFC 8332 line 182: name in the SSH or TLS registry
+1202	ansi	RSA	WEAK	-	rsa-sha2-512	RFC 8332 line 183: name in the SSH or TLS registry
+1203	ansi	DSA	WEAK	-	ssh-dss	RFC 4253 line 738: name in the SSH or TLS registry
+1204	ansi	FFDH	WEAK	-	diffie-hellman-group	RFC 4253 line 87: name in the SSH or TLS registry
+1205	ansi	ECDSA	WEAK	-	ecdsa-sha2-	RFC 5656 line 80: name in the SSH or TLS registry
+1206	ansi	ECDH	WEAK	-	ecdh-sha2-	RFC 5656 line 82: name in the SSH or TLS registry
+1207	ansi	ED25519	WEAK	-	ssh-ed25519	RFC 8709 line 79: name in the SSH or TLS registry
+1208	ansi	X25519	WEAK	-	curve25519-sha256	RFC 8731 line 79: name in the SSH or TLS registry
+1209	ansi	RSA	WEAK	-	TLS_RSA_WITH_	RFC 5246 line 292: name in the SSH or TLS registry
+1210	ansi	FFDH	WEAK	-	TLS_DHE_RSA_WITH_	RFC 5246 line 4210: name in the SSH or TLS registry
+1211	ansi	ECDH	WEAK	-	TLS_ECDHE_RSA_WITH_	RFC 8422 line 1440: name in the SSH or TLS registry
+1212	ansi	ECDSA	WEAK	-	TLS_ECDHE_ECDSA_WITH_	RFC 8422 line 1433: name in the SSH or TLS registry
+1213	ansi	ECDH	WEAK	-	ECDHE-RSA-AES	OpenSSL 1.0.2u ssl/tls1.h line 617: name of a TLS cipher suite
+1214	ansi	RSA	WEAK	-	-RSA-AES	OpenSSL 1.0.2u ssl/tls1.h line 583: name of a TLS cipher suite
+1215	ansi	ECDSA	WEAK	-	ECDHE-ECDSA-AES	OpenSSL 1.0.2u ssl/tls1.h line 605: name of a TLS cipher suite
+1216	ansi	FFDH	WEAK	-	DHE-DSS-AES	OpenSSL 1.0.2u ssl/tls1.h line 584: name of a TLS cipher suite

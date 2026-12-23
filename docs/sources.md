@@ -395,3 +395,8 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 
 - **S48** go1.27.5.src.tar.gz from go.dev/dl, SHA-256 72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779 as published there (read 2026-12-24). Used: `src/debug/gosym/pclntab.go`, `src/internal/abi/symtab.go`, `src/runtime/symtab.go` (moduledata), `src/runtime/runtime2.go` (_func) for the layout; `src/crypto/{rsa,ecdsa,ecdh,ed25519,dsa}` for the names. BSD-style licence; nothing is copied into the program except function names.
 - **S49** golang.org/x/crypto v0.62.0 from proxy.golang.org, h1:fnfBGeDTM7ALeYoo88VbAksoKfWscObCOiUvImAbwZo=, equal to sum.golang.org (read 2026-12-24). Used: `ssh/kex.go`, `curve25519/curve25519.go`.
+
+## 25. Protocol names (SPEC D55), sources S50-S51
+
+- **S50** RFC 4253, 5246, 5656, 8332, 8422, 8709, 8731 from rfc-editor.org (read 2026-12-24); the line of each name is in `db/m1_db.tsv`. SHA-256 of the new ones: 5246 2ebe1b8e..., 8332 b194d8da..., 8422 cac45754..., 8731 26dcf1e8...
+- **S51** OpenSSL 1.0.2u ssl/tls1.h from github.com/openssl/openssl (tag OpenSSL_1_0_2u), SHA-256 0f950bcbde92dcde6eddefe9d31b3f338e8c5e4991c6eacf0aa9b56361fc928c. Names only.

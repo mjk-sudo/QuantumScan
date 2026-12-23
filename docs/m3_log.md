@@ -665,3 +665,5 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - `--timeout-ms 5x` was read as 5. Numbers must now be whole and in range, and the message names the option.
 - Checked and fine: junction loops, file names with `%`, `&`, quotes and Urdu letters, empty files, folders named `.dll`, spreadsheet formulas in the inventory CSV.
 - Rust programs (`uv.exe`, `code-tunnel.exe`): RSA, ECDSA, X25519 and more are found through object identifiers and constants, as UNRESOLVED.
+- Search for silent misses: 2,984 installed files; 1,746 different ones contain public-key words, 1,687 of these had no finding. Nearly all hold only the "RSA" of a .NET strong-name key or a code signing certificate. 23 had other words; read by hand, two were real misses: `ssleay32.dll` (OpenSSL 1.0's TLS part, imports by number only) and `SirepClient.dll` (SSH names). Protocol names added (SPEC D55).
+- Effect of the names on 2,500 installed files, old DB against new: nothing lost, 5 files gained 6 algorithms (ssh.exe and two SSH helpers Ed25519, libssl ECDH and ECDSA, cpprestsdk ECDH). No file without findings got one.
