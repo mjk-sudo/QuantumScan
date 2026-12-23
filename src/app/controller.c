@@ -181,6 +181,24 @@ static void list_add(file_list *l, const wchar_t *p) {
     l->v[l->n++] = c;
 }
 
+/* A file name for the terminal: UTF-8 control characters and the marks that reorder or hide text become '?'
+ * (a name can end in "exe.png" on screen and in ".exe" on disk). Reports keep the real name. */
+static const char *shown_name(const char *s, char *out, size_t cap) {
+    size_t n = 0;
+    while (*s && n + 1 < cap) {
+        const unsigned char *u = (const unsigned char *)s;
+        size_t k = (u[0] == 0xC2 && u[1] >= 0x80 && u[1] < 0xA0) ? 2
+                   : (u[0] == 0xE2 && u[1] == 0x80 && ((u[2] >= 0x8B && u[2] <= 0x8F) || (u[2] >= 0xA8 && u[2] <= 0xAE))) ||
+                             (u[0] == 0xE2 && u[1] == 0x81 && u[2] >= 0xA0 && u[2] <= 0xAF) || (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF)
+                       ? 3
+                       : 0;
+        out[n++] = k || u[0] < 0x20 || u[0] == 0x7F ? '?' : *s;
+        s += k ? k : 1;
+    }
+    out[n] = 0;
+    return out;
+}
+
 static int cmp_name(const void *a, const void *b) { return _wcsicmp(*(wchar_t *const *)a, *(wchar_t *const *)b); }
 
 #define PATH_CAP 4096 /* longer paths are reported as failed */
@@ -860,7 +878,8 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
     char *json = NULL;
     size_t json_len = 0;
     int cls;
-    fprintf(g_human, "[%u/%u] %s\n", index, total, path8);
+    char shown[3 * PATH_CAP];
+    fprintf(g_human, "[%u/%u] %s\n", index, total, shown_name(path8, shown, sizeof shown));
     if (t->was_trimmed) fputs("  note: trailing path separator removed (the path names a file, not a folder)\n", g_human);
     if (fail) {
         json = failed_report(dc, fail, t->cr, &run, &json_len);
@@ -1312,6 +1331,16 @@ static int inventory_main(int argc, wchar_t **argv) {
     return code;
 }
 
+/* DIR exists or can be made (one level) */
+static int folder(const wchar_t *opt, const wchar_t *dir) {
+    wchar_t *p = os_path(dir);
+    DWORD a = p ? (CreateDirectoryW(p, NULL), GetFileAttributesW(p)) : INVALID_FILE_ATTRIBUTES;
+    free(p);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return 1;
+    fwprintf(stderr, L"quantumscan: %ls: cannot create the folder %ls\n", opt, dir);
+    return 0;
+}
+
 /* a whole decimal number in [lo, hi], or a message and 0 */
 static int number(const wchar_t *opt, const wchar_t *s, uint64_t lo, uint64_t hi, uint64_t *v) {
     uint64_t n = 0;
@@ -1424,6 +1453,7 @@ int wmain(int argc, wchar_t **argv) {
     }
 
     static wchar_t rd_json[MAX_PATH], rd_cbom[MAX_PATH], rd_dep[MAX_PATH], rd_html[MAX_PATH];
+    if ((o.json_dir && !folder(L"--json-dir", o.json_dir)) || (o.cbom_dir && !folder(L"--cbom-dir", o.cbom_dir))) return EXIT_USAGE;
     if (report_dir) {
         if (wcslen(report_dir) > MAX_PATH - 32) {
             fputs("quantumscan: the --report-dir path is too long\n", stderr);

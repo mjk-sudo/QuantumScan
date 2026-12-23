@@ -353,6 +353,19 @@ def main():
                          ("--cpu-s", ""), ("--cpu-s", "18446744073709551617")):
             rc, _, err = run(["--db", DB, opt, bad, plain], state)
             check(f"{opt} {bad!r} is a usage error that names the option", rc == 64 and opt + " needs" in err, f"rc={rc} {err[:200]}")
+        # --- output folders are made, or refused before the scan; names cannot disguise themselves on screen ---
+        nd = os.path.join(work, "made_here")
+        rc, _, err = run(["--db", DB, "--json-dir", nd, plain], state)
+        check("--json-dir makes the folder", rc == 0 and len(os.listdir(nd)) == 1, f"rc={rc} {err[-200:]}")
+        for opt in ("--json-dir", "--cbom-dir"):
+            rc, out, err = run(["--db", DB, opt, plain, plain], state)
+            check(f"{opt} that is a file is refused before scanning", rc == 64 and "[1/1]" not in out + err, f"rc={rc}")
+        bidi = os.path.join(work, "a\u202egnp.exe")
+        shutil.copy(plain, bidi)
+        rc, out, err = run(["--db", DB, bidi], state)
+        check("direction marks in a name are not printed", rc == 0 and "\u202e" not in out + err and "a?gnp.exe" in out + err, f"rc={rc}")
+        rc, out, err = run(["--db", DB, "--jsonl", bidi], state)
+        check("the report keeps the real name", jsonl_reports(out)[0]["run_metadata"]["input_path"] == bidi)
         # --- paths longer than Windows' old limit of 260 characters, and long file names ---
         deep = os.path.join(work, "long", *["d" * 60] * 5)
         os.makedirs("\\\\?\\" + deep)

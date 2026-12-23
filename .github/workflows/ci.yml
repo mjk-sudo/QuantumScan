@@ -1,0 +1,76 @@
+# Build and test on a clean Windows machine. The steps were run by hand on a fresh clone; the file
+# itself has not run on GitHub yet.
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+  CTEST_PARALLEL_LEVEL: 4
+jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [msvc-debug, msvc-release, msvc-asan, msvc-dist]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python -m pip install jsonschema==4.26.0
+      # Without a signing key the build has no signature DB and leaves out the end-to-end tests.
+      # This key exists only on this machine and is trusted only by this build.
+      - name: Make a throwaway developer key
+        shell: cmd
+        run: |
+          call scripts\build.cmd msvc-debug build || exit /b 1
+          mkdir "%LOCALAPPDATA%\QuantumScan\keys"
+          build\msvc-debug\qsdb-tool.exe keygen qsdb-signing-DEV-ONLY --out "%LOCALAPPDATA%\QuantumScan\keys" || exit /b 1
+      - name: Build and test
+        shell: cmd
+        run: call scripts\build.cmd ${{ matrix.preset }} test
+      - name: The signature DB must be there
+        if: matrix.preset == 'msvc-debug'
+        shell: cmd
+        run: if not exist build\msvc-debug\m1.qsdb exit /b 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: log-${{ matrix.preset }}
+          path: build/${{ matrix.preset }}/Testing/Temporary/LastTest.log
+  fuzz:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python -m pip install jsonschema==4.26.0
+      - name: Seeds come from the tests of the Debug build
+        shell: cmd
+        run: |
+          call scripts\build.cmd msvc-debug test || exit /b 1
+          call scripts\build.cmd msvc-fuzz || exit /b 1
+          python -I tools\fuzz_seeds.py build\msvc-debug build\msvc-fuzz\seeds
+      - name: Fuzz every harness for 60 seconds
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\fuzz.ps1 -Seconds 60 -Work smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crashes
+          path: build/msvc-fuzz/smoke/artifacts
