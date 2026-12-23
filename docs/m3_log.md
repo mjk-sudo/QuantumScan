@@ -582,6 +582,7 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - The schema check on these reports found an error in the schema of feeb574: `managed_code` did not allow X25519 and ED25519 (7 of 30 reports refused). Fixed; 830 reports valid. 800 Visual Studio and .NET SDK files rescanned: 1,309 calls, 0 differences, one file with other findings than before (the SSH.NET copy, as intended).
 
 - 30 minutes of fuzzing on 87dfe6c (.NET code, D46): fuzz_pe 71,715 inputs, fuzz_worker_proto 35,573,459, 0 crashes.
+- 30 minutes of fuzzing on feeb574 (BouncyCastle, D47): fuzz_pe 75,046 inputs, fuzz_worker_proto 46,267,292, 0 crashes.
 
 ## More curves and encrypted keys (SPEC D48, 2026-12-23)
 
