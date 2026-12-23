@@ -918,6 +918,41 @@ static void keys(void) {
     free(p);
 }
 
+/* SPEC D48: the curve comes from the key; an encrypted key and a key store are evidence, never a finding */
+static void locked_keys(void) {
+    static const uint8_t spki[] = { /* secp256k1 base point (SEC 2 v2 Sec. 2.4.1) as a public key */
+        0x30, 0x56, 0x30, 0x10, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, 0x06, 0x05, 0x2B, 0x81, 0x04, 0x00, 0x0A, 0x03, 0x42, 0x00, 0x04,
+        0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE, 0x87, 0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9,
+        0x59, 0xF2, 0x81, 0x5B, 0x16, 0xF8, 0x17, 0x98, 0x48, 0x3A, 0xDA, 0x77, 0x26, 0xA3, 0xC4, 0x65, 0x5D, 0xA4, 0xFB, 0xFC, 0x0E, 0x11, 0x08, 0xA8,
+        0xFD, 0x17, 0xB4, 0x48, 0xA6, 0x85, 0x54, 0x19, 0x9C, 0x47, 0xD0, 0x8F, 0xFB, 0x10, 0xD4, 0xB8};
+    static const uint8_t enc[80] = {0x30, 0x4E, 0x30, 0x1A, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x05, 0x03, 0x30, 0x0D, 0x04, 0x08,
+        1, 2, 3, 4, 5, 6, 7, 8, 0x02, 0x01, 0x05, 0x04, 0x30, 0x77, 0x77};
+    static const char pem[] = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: DES-CBC,0011223344556677\n\n"
+        "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3\n-----END RSA PRIVATE KEY-----\n";
+    QS_REQUIRE(setup());
+    size_t n = 0, jl = 0;
+    uint8_t *p = read_corpus("key_rsa.bin", &n);
+    QS_REQUIRE(p != NULL && n > 0x800);
+    memset(p + 0x400, 0, 0x400);
+    memcpy(p + 0x400, spki, sizeof spki), memcpy(p + 0x480, enc, sizeof enc), memcpy(p + 0x500, pem, sizeof pem - 1);
+    qs_analysis a;
+    char *js = NULL;
+    QS_REQUIRE(run(p, 0x700, QS_IMPL_AUTO, &a, &js, &jl));
+    QS_CHECK_EQ_U64(a.m.n_hyp, 1);
+    QS_CHECK(a.m.hyp[0].algorithm == QS_ALG_EC_UNSPECIFIED && a.m.hyp[0].param == 256 && a.m.hyp[0].n_ev == 1);
+    uint32_t enc_n = 0;
+    for (uint32_t i = 0; i < a.m.n_ev; i++) enc_n += a.m.ev[i].kind == QS_EV_KEY_MATERIAL && a.m.ev[i].rule_id == QS_RULE_ENCRYPTED_KEY &&
+        (a.m.ev[i].subtype == QS_KEY_PKCS8_ENCRYPTED || a.m.ev[i].subtype == (QS_KEY_PEM_ENCRYPTED | QS_KEY_PEM));
+    QS_CHECK_EQ_U64(enc_n, 2);
+    QS_CHECK(strstr(js, "\"key_algorithm\":\"EC_UNSPECIFIED\",\"key_form\":\"SPKI\",\"key_encoding\":\"DER\",\"key_bits\":256,\"key_curve\":\"secp256k1\"") != NULL);
+    QS_CHECK(strstr(js, "\"length\":80,\"key_form\":\"PKCS8_ENCRYPTED\",\"key_encoding\":\"DER\",\"sha256\"") != NULL);
+    QS_CHECK(strstr(js, "\"key_algorithm\":\"RSA\",\"key_form\":\"PEM_ENCRYPTED\",\"key_encoding\":\"PEM\",\"sha256\"") != NULL);
+    QS_CHECK(strstr(js, "d3d3d3d3") == NULL);
+    free(js);
+    qs_analysis_free(&a);
+    free(p);
+}
+
 /* QS_ANALYZE_MAX_KEYS keys: complete; one more: all kept so far, and the byte scan says PARTIAL */
 static void key_budget(void) {
     QS_REQUIRE(setup());
@@ -1039,7 +1074,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

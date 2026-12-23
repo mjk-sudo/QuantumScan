@@ -2,7 +2,8 @@
 IR 8547 listing and dates from each report's canonical part with its own tables, and compare.
 Usage: python -I tools/check_pqc.py REPORT_DIR..."""
 import json, sys, glob, os
-P = {'P-256': 128, 'P-384': 192, 'P-521': 256, 'Curve25519': 128, 'edwards25519': 128}
+BP = {f'brainpoolP{b}{k}': s for b, s in ((256, 128), (320, 128), (384, 192), (512, 256)) for k in ('r1', 't1')} # SPEC D48
+P = {'secp256k1': 128, **BP, 'P-256': 128, 'P-384': 192, 'P-521': 256, 'Curve25519': 128, 'edwards25519': 128}
 RULE_PARAM = {**{r: 'P-256' for r in (105, 108, 212, 312)}, **{r: 'P-384' for r in (106, 109, 213, 313)},
               **{r: 'P-521' for r in (107, 110, 214, 314)}, **{r: 'Curve25519' for r in (240, 400, 401, 402, 403, 404, 405, 410, 411)},
               241: 'edwards25519', 420: 'edwards25519'}
@@ -10,7 +11,7 @@ SIG = {111, 202, 203, 302, 303, 105, 106, 107, 220, 221, 222, 320, 321, 322, 241
 KE = {201, 301, 108, 109, 110, 211, 311, 230, 330, 240, 410, 411}
 ALG = {'RSA': ('SK', 1), 'FFDH': ('K', 1), 'DSA': ('S', 0), 'ECDSA': ('S', 1), 'ECDH': ('K', 1),
        'EC_UNSPECIFIED': ('SK', 1), 'X25519': ('K', 0), 'ED25519': ('S', 1), 'CURVE25519_UNSPECIFIED': ('SK', 0)}
-ORDER = ['P-256', 'P-384', 'P-521', 'Curve25519', 'edwards25519']
+ORDER = ['P-256', 'P-384', 'P-521', 'Curve25519', 'edwards25519', 'secp256k1', *BP]
 def roles(s): return [x for c, x in (('S', 'digital signature'), ('K', 'key establishment')) if c in s]
 bad = n = 0
 for d in sys.argv[1:]:
@@ -31,10 +32,15 @@ for d in sys.argv[1:]:
             cnt = {}
             for x in rules:
                 if x in RULE_PARAM: cnt[RULE_PARAM[x]] = cnt.get(RULE_PARAM[x], 0) + 1
+            for i in fd['evidence']:
+                x = ev.get(i, {}).get('key_curve')
+                if x: cnt[x] = cnt.get(x, 0) + 1
             want_p = [(k, P[k], cnt[k]) for k in ORDER if k in cnt]
             k = fd['param']
-            CURVE = {('ED25519', 255): 'edwards25519', ('X25519', 255): 'Curve25519', **{(g, b): f'P-{b}' for g in ('EC_UNSPECIFIED', 'ECDSA', 'ECDH') for b in (256, 384, 521)}}
-            if (fd['algorithm'], k) in CURVE: # SPEC D43
+            CURVE = {('ED25519', 255): 'edwards25519', ('X25519', 255): 'Curve25519', }
+            if k and fd['algorithm'] in ('EC_UNSPECIFIED', 'ECDSA', 'ECDH'):
+                if {ev[i]['key_bits'] for i in fd['evidence']} != {k} or not all('key_curve' in ev[i] for i in fd['evidence']): print('KEY CURVE', f, fd['id']); bad += 1
+            elif (fd['algorithm'], k) in CURVE: # SPEC D43
                 want_p.append((CURVE[fd['algorithm'], k], P[CURVE[fd['algorithm'], k]], len(fd['evidence'])))
                 if {ev[i]['key_bits'] for i in fd['evidence']} != {k}: print('KEY BITS', f, fd['id']); bad += 1
             elif k: # SPEC D36, SP 800-57 Pt1 r5 Table 2

@@ -14,6 +14,9 @@
  *   An uncompressed point must lie on its curve and DH/DSA numbers must be below the modulus. Ed25519/X25519
  *   keys, compressed points and EC private keys without their public key are read from PEM only: as raw bytes
  *   nothing but a fixed prefix, which programs also carry as a constant, would be checked.
+ * secp256k1: SEC 2 v2; Brainpool P256 to P512, r1 and t1: RFC 5639 (SPEC D48, S38-S42). Encrypted private keys
+ *   (RFC 5958 Sec. 3, OpenSSL's "Proc-Type: 4,ENCRYPTED" PEM) and PKCS#12 stores (RFC 7292) are reported as such:
+ *   bits = 0, and alg = 0 unless the PEM label names the algorithm.
  * The caller gets offsets, sizes and a SHA-256 of the decoded object; never key bytes. */
 #ifndef QS_RSAKEY_H
 #define QS_RSAKEY_H
@@ -41,21 +44,24 @@ typedef enum qs_key_form {
     QS_KEY_CNG_PUBLIC,
     QS_KEY_CNG_PRIVATE,
     QS_KEY_SEC1_PRIVATE, /* RFC 5915 */
+    QS_KEY_PKCS8_ENCRYPTED, QS_KEY_PEM_ENCRYPTED, QS_KEY_PKCS12, /* SPEC D48: bits = 0 */
     QS_KEY_FORM_COUNT_
 } qs_key_form;
 
 #define QS_KEY_PEM 0x100u /* or-ed into the evidence subtype: the object was PEM text */
 #define QS_KEY_FORM_MASK 0xFFu
 #define QS_KEY_ALG_SHIFT 9    /* evidence subtype: qs_algorithm - 1 (0 = RSA) above the PEM bit */
+#define QS_KEY_CURVE_SHIFT 16 /* evidence param: size, and above it the curve */
 #define QS_KEY_MAX_POINTS 65536u /* curve checks per file; bounds the time a hostile file can take */
 
 typedef struct qs_rsa_key {
     uint64_t off, len;  /* the bytes in the file (PEM: the whole text block) */
-    uint32_t bits;      /* bit length of the modulus or of the curve's field */
-    uint8_t alg;        /* qs_algorithm: RSA, EC_UNSPECIFIED, ECDSA, ECDH, X25519, ED25519, DSA, FFDH */
+    uint32_t bits;      /* bit length of the modulus or of the curve's field; 0 = encrypted */
+    uint8_t alg;        /* qs_algorithm: RSA, EC_UNSPECIFIED, ECDSA, ECDH, X25519, ED25519, DSA, FFDH; 0 = not known */
     uint8_t form;       /* qs_key_form */
     uint8_t pem;
     uint8_t signing;    /* inside an Authenticode SignedData, or a .NET strong-name key */
+    uint8_t curve;      /* EC keys: for qs_key_curve_name; else 0 */
     uint8_t sha256[32]; /* of the DER object or the blob */
 } qs_rsa_key;
 
@@ -68,7 +74,8 @@ typedef struct qs_rsa_cursor {
  * *found = 0 at the end. Linear in f.len: accepted objects never overlap. */
 qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *found);
 
-int qs_key_is_private(uint32_t form);
+int qs_key_is_private(uint32_t form); /* readable private key: not the encrypted forms */
+const char *qs_key_curve_name(uint32_t curve); /* "P-256", "secp256k1", ...; "?" when unknown */
 const char *qs_key_form_name(uint32_t form); /* "?" when unknown */
 
 #ifdef __cplusplus

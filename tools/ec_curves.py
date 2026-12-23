@@ -1,0 +1,34 @@
+"""SPEC D48: curve constants of src/core/rsakey.c, taken from the text of SEC 2 v2 (secp256k1) and RFC 5639 (Brainpool).
+usage: ec_curves.py SEC2_TEXT RFC5639_TEXT [rsakey.c]
+Prints the C rows. Each curve is checked: the published base point lies on it and a wrong constant would not pass.
+With rsakey.c: every row must be in that file, else exit 1."""
+import re, sys
+sec2, rfc = (open(p, encoding="utf-8", errors="replace").read() for p in sys.argv[1:3])
+def hexes(s): return int(re.sub(r"\s", "", s), 16)
+rows = []
+def add(name, bits, oid, p, a, b, x, y):
+    assert p.bit_length() == bits and p % 4 == 3 and (4 * a**3 + 27 * b * b) % p and a < p and b < p
+    assert (y * y - x**3 - a * x - b) % p == 0, name
+    def w(v): return ", ".join(f"0x{v >> 32 * i & 0xFFFFFFFF:08X}u" for i in range(max(1, (v.bit_length() + 31) // 32)))
+    rows.append(f'    {{{bits}, {bits // 8}, {len(oid)}, {{{", ".join(f"0x{c:02X}" for c in oid)}}}, "{name}",\n     {{{w(p)}}},\n     {{{w(a)}}},\n     {{{w(b)}}}}},')
+i = sec2.rindex("2.4.1 Recommended Parameters secp256k1"); t = sec2[i:sec2.index("2.4.2 Recommended", i)]
+H = r"((?:[0-9A-F]{8}\s+)+)"
+g = re.search(r"uncompressed form is:\s+G=\s+04\s+((?:[0-9A-F]+\s+)+)", t)[1]; g = re.sub(r"\s", "", g)
+assert re.search(r"secp256k1 OBJECT IDENTIFIER ::= \{ ellipticCurve 10 \}", sec2) and len(g) == 128
+add("secp256k1", 256, b"\x2B\x81\x04\x00\x0A", hexes(re.search(r"p = " + H, t)[1]), hexes(re.search(r"\ba = " + H, t)[1]),
+    hexes(re.search(r"\bb = " + H, t)[1]), int(g[:64], 16), int(g[64:], 16))
+rfc = re.sub(r"\n\n+[^\n]*\[Page \d+\]\n\f?\n?RFC 5639[^\n]*\n", "\n", rfc)                 # page breaks
+def field(s, n):
+    m = re.search(r"^ +" + n + r" =\s+([0-9A-F]+(?:\s+[0-9A-F]{8,})*)\s", s, re.M); return hexes(m[1])
+for size in (256, 320, 384, 512):
+    sect = {k: rfc[rfc.index(f"Curve-ID: brainpoolP{size}{k}"):] for k in "r1 t1".split()}
+    p = field(sect["r1"], "p")
+    for k in ("r1", "t1"):
+        s, n = sect[k], f"brainpoolP{size}{k}"
+        arc = int(re.search(n + r" OBJECT IDENTIFIER ::= \{versionOne (\d+)\}", rfc)[1])      # 1.3.36.3.3.2.8.1.1.arc
+        add(n, size, bytes([0x2B, 0x24, 3, 3, 2, 8, 1, 1, arc]), p, field(s, "A"), field(s, "B"), field(s, "x"), field(s, "y"))
+if len(sys.argv) > 3:
+    src = open(sys.argv[3], encoding="utf-8").read().replace("\r\n", "\n")
+    miss = [r.split('"')[1] for r in rows if r not in src]
+    print(f"ec_curves: {len(rows)} curves, {len(miss)} differ from the source", *miss); sys.exit(bool(miss))
+print("\n".join(rows))

@@ -260,19 +260,19 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
             if (k.off >= sec->v[c].file_offset && k.off - sec->v[c].file_offset < sec->v[c].length) k.signing = 1;
         uint8_t priv = (uint8_t)qs_key_is_private(k.form), cert = k.form == QS_KEY_X509_CERTIFICATE;
         ev.kind = QS_EV_KEY_MATERIAL;
-        ev.subtype = (uint16_t)(k.form | (k.pem ? QS_KEY_PEM : 0) | (k.alg - 1u) << QS_KEY_ALG_SHIFT);
+        ev.subtype = (uint16_t)(k.form | (k.pem ? QS_KEY_PEM : 0) | (k.alg ? k.alg - 1u : 0u) << QS_KEY_ALG_SHIFT);
         ev.strength = QS_STR_STRONG;
-        ev.rule_id = priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
+        ev.rule_id = !k.bits ? QS_RULE_ENCRYPTED_KEY : priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
         ev.rule_version = 1;
         ev.length = k.len;
-        ev.param = k.bits;
+        ev.param = k.bits | (uint32_t)k.curve << QS_KEY_CURVE_SHIFT;
         ev.has_sha256 = 1;
         memcpy(ev.sha256, k.sha256, 32);
         if (k.signing) ev.flags |= QS_EVF_CODE_SIGNING_CONTEXT;
         uint32_t idx;
         rc = qs_model_add_evidence(m, &ev, NULL, &idx);
         if (rc == QS_RC_TOO_LARGE) { *budget_hit = 1; rc = QS_RC_OK; break; }
-        if (rc != QS_RC_OK || k.signing) continue;
+        if (rc != QS_RC_OK || k.signing || !k.bits) continue; /* D48: an encrypted key shows no algorithm and size */
         uint32_t i = 0;
         while (i < n_kg && !(kg[i].alg == k.alg && kg[i].bits == k.bits && kg[i].cert == cert && kg[i].priv == priv)) i++;
         if (i == n_kg) {

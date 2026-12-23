@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 
+#include "ec_points.h"
 #include "guardpage.h"
 #include "qs/hash.h"
 #include "qs/model.h"
@@ -526,11 +527,171 @@ static void point_limit(void) {
     free(b);
 }
 
+/* SPEC D48: every added curve, in every form; one wrong bit in the point and it is no key */
+static void more_curves(void) {
+    static buf t, u, v, alg;
+    QS_CHECK_EQ_U64(sizeof EC_BASE_POINTS / sizeof EC_BASE_POINTS[0], 9);
+    for (size_t i = 0; i < sizeof EC_BASE_POINTS / sizeof EC_BASE_POINTS[0]; i++) {
+        const ec_pt *c = &EC_BASE_POINTS[i];
+        uint32_t w = c->bits / 8;
+        uint8_t xy[128], filler[64];
+        memset(filler, 0x11, sizeof filler);
+        for (uint32_t q = 0; q < 2 * w; q++) { char h[3] = {c->xy[2 * q], c->xy[2 * q + 1], 0}; xy[q] = (uint8_t)strtoul(h, NULL, 16); }
+        for (int bad = 0; bad < 3; bad++) {
+            if (bad == 1) xy[2 * w - 1] ^= 1;
+            if (bad == 2) xy[2 * w - 1] ^= 1, xy[w - 1] ^= 1;
+            alg.n = u.n = t.n = 0;
+            put(&t, EC_ALG + 2, 9), put(&u, c->oid, c->on), wrap(&t, 6, &u), wrap(&alg, 0x30, &t);
+            t.n = u.n = o.n = 0; /* SubjectPublicKeyInfo */
+            put(&t, alg.b, alg.n), put(&u, "\0\4", 2), put(&u, xy, 2 * w), wrap(&t, 3, &u), wrap(&o, 0x30, &t);
+            int n = scan(o.b, o.n, k, 4);
+            QS_CHECK(n == !bad);
+            if (n) QS_CHECK(k[0].bits == c->bits && k[0].alg == QS_ALG_EC_UNSPECIFIED && strcmp(qs_key_curve_name(k[0].curve), c->name) == 0);
+            t.n = u.n = v.n = o.n = 0; /* RFC 5915 */
+            put(&t, "\2\1\1", 3), put(&u, filler, w), wrap(&t, 4, &u);
+            u.n = 0, put(&v, c->oid, c->on), wrap(&u, 6, &v), wrap(&t, 0xA0, &u);
+            u.n = v.n = 0, put(&v, "\0\4", 2), put(&v, xy, 2 * w), wrap(&u, 3, &v), wrap(&t, 0xA1, &u), wrap(&o, 0x30, &t);
+            n = scan(o.b, o.n, k, 4);
+            QS_CHECK(n == !bad);
+            if (n) QS_CHECK(k[0].form == QS_KEY_SEC1_PRIVATE && strcmp(qs_key_curve_name(k[0].curve), c->name) == 0);
+        }
+    }
+    d.n = o.n = t.n = u.n = 0; /* alg is still that of the last curve; its point is off the curve now */
+    put(&t, alg.b, alg.n), put(&u, "\0\4", 2), put(&u, k[0].sha256, 32);
+    for (int q = 0; q < 96; q++) put(&u, "\1", 1);
+    wrap(&t, 3, &u), wrap(&o, 0x30, &t), mk_cng(&o, 2048, '1');
+    QS_REQUIRE(scan(o.b, o.n, k, 4) == 1);
+    QS_CHECK(k[0].alg == QS_ALG_RSA && k[0].curve == 0); /* nothing of the refused key is left */
+    make(L"ECDSA_P256", 256, L"ECCPRIVATEBLOB", g_ec, sizeof g_ec);
+    d.n = o.n = 0, mk_ec_p8(&d, 2), pem(&o, "PRIVATE KEY", &d, "\n");
+    QS_REQUIRE(scan(o.b, o.n, k, 4) == 1);
+    QS_CHECK(strcmp(qs_key_curve_name(k[0].curve), "P-256") == 0);
+    make(L"ECDH_P384", 384, L"ECCPUBLICBLOB", o.b, sizeof o.b);
+    o.n = 8 + 96;
+    mk_pub(&o, 2048); /* the curve of one key does not stay for the next */
+    QS_REQUIRE(scan(o.b, o.n, k, 4) == 2);
+    QS_CHECK(strcmp(qs_key_curve_name(k[0].curve), "P-384") == 0 && k[1].curve == 0 && k[1].alg == QS_ALG_RSA);
+    QS_CHECK(strcmp(qs_key_curve_name(0), "?") == 0 && strcmp(qs_key_curve_name(12), "brainpoolP512t1") == 0 && strcmp(qs_key_curve_name(13), "?") == 0);
+}
+
+/* arc: after 1.2.840.113549.1; kind 0 = salt + iterations, 1 = PBES2 parameters. The "ciphertext" is filler. */
+static void mk_enc(buf *out, const char *arc, size_t arc_n, int kind, size_t body) {
+    static buf t, u, a;
+    t.n = u.n = a.n = 0;
+    put(&u, "\x2A\x86\x48\x86\xF7\x0D\x01", 7), put(&u, arc, arc_n), wrap(&a, 6, &u);
+    if (kind == 0) put(&a, "\x30\x0D\x04\x08" "saltsalt" "\x02\x01\x05", 15);
+    else put(&a, "\x30\x0A\x30\x03\x06\x01\x2A\x30\x03\x06\x01\x2B", 12);
+    wrap(&t, 0x30, &a);
+    u.n = 0;
+    for (size_t i = 0; i < body; i++) put(&u, "\x5A", 1);
+    wrap(&t, 4, &u);
+    wrap(out, 0x30, &t);
+}
+static int locked(uint8_t form, uint8_t alg) {
+    int n = scan(o.b, o.n, k, 4);
+    QS_CHECK(n <= 1);
+    return n == 1 && k[0].form == form && k[0].alg == alg && k[0].bits == 0 && k[0].curve == 0 && !qs_key_is_private(form);
+}
+/* every structural byte of o, changed in three ways, must make it unrecognised; free_[i] = 1: any value will do */
+static void every_byte(const uint8_t *free_, size_t n, int line) {
+    for (size_t i = 0; i < n; i++)
+        for (int how = 0; how < 3 && !free_[i]; how++) {
+            uint8_t was = o.b[i];
+            o.b[i] = (uint8_t)(how == 0 ? was ^ 0x40 : how == 1 ? was + 1 : was - 1);
+            if (scan(o.b, o.n, k, 4)) {
+                fprintf(stderr, "line %d: byte %zu as %02X still accepted\n", line, i, o.b[i]);
+                QS_CHECK(!"structure");
+            }
+            o.b[i] = was;
+        }
+}
+static void encrypted(void) {
+    static const char A5[] = {1, 3, 4, 6, 10, 11};
+    for (int i = 0; i < 16; i++) { /* pkcs-5 arcs */
+        char arc[2] = {5, (char)i};
+        o.n = 0, mk_enc(&o, arc, 2, i == 13, 64);
+        QS_CHECK(locked(QS_KEY_PKCS8_ENCRYPTED, 0) == (i == 13 || (i && memchr(A5, i, sizeof A5) != NULL)));
+        QS_CHECK(!locked(QS_KEY_PKCS12, 0));
+        char p12[3] = {12, 1, (char)i};
+        o.n = 0, mk_enc(&o, p12, 3, 0, 64);
+        QS_CHECK(locked(QS_KEY_PKCS8_ENCRYPTED, 0) == (i >= 1 && i <= 6));
+    }
+    o.n = 0, mk_enc(&o, "\5\15", 2, 0, 64), NONE();       /* parameters of the other kind */
+    o.n = 0, mk_enc(&o, "\5\3", 2, 1, 64), NONE();
+    o.n = 0, mk_enc(&o, "\14\2\3", 3, 0, 64), NONE();
+    o.n = 0, mk_enc(&o, "\13\1\3", 3, 0, 64), NONE();
+    o.n = 0, mk_enc(&o, "\5\3", 2, 0, 64), o.b[1] += 2, o.b[3] += 2, memmove(o.b + 32, o.b + 30, o.n - 30), o.b[30] = 5, o.b[31] = 0, o.n += 2, NONE(); /* a third element in the AlgorithmIdentifier */
+    o.n = 0, mk_enc(&o, "\5\15", 2, 1, 40); QS_CHECK(locked(QS_KEY_PKCS8_ENCRYPTED, 0));
+    o.n = 0, mk_enc(&o, "\5\15", 2, 1, 39), NONE();
+    o.n = 0, mk_enc(&o, "\5\15", 2, 1, 64), o.b[1]++, put(&o, "\5", 1), NONE(); /* something after the ciphertext */
+    uint8_t fr[64] = {0};
+    memset(fr + 19, 1, 8), fr[29] = 1, fr[14] = 1;                 /* salt, iterations; last arc: tested above */
+    o.n = 0, mk_enc(&o, "\5\3", 2, 0, 64), every_byte(fr, 32, __LINE__);
+    memset(fr, 0, sizeof fr), fr[21] = fr[26] = 1;                /* the two inner OIDs */
+    o.n = 0, mk_enc(&o, "\5\15", 2, 1, 64), every_byte(fr, 29, __LINE__);
+    d.n = o.n = 0, mk_enc(&d, "\5\15", 2, 1, 64), pem(&o, "ENCRYPTED PRIVATE KEY", &d, "\n");
+    QS_CHECK(locked(QS_KEY_PKCS8_ENCRYPTED, 0) && k[0].pem);
+    o.n = 0, pem(&o, "PRIVATE KEY", &d, "\n"), NONE();
+
+    /* PEM with a DEK-Info header */
+    static const struct { const char *label, *head; size_t body; uint8_t alg; } P[] = {
+        {"RSA PRIVATE KEY", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF\n\n", 64, QS_ALG_RSA},
+        {"EC PRIVATE KEY", "\\nProc-Type: 4,ENCRYPTED\\nDEK-Info: DES-EDE3-CBC,0011223344556677\\n\\n", 40, QS_ALG_EC_UNSPECIFIED},
+        {"DSA PRIVATE KEY", "\r\nProc-Type: 4,ENCRYPTED\r\nDEK-Info: AES-128-CBC,00112233445566778899aabbccddeeff\r\n\r\n", 32, QS_ALG_DSA},
+        {"RSA PRIVATE KEY", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF\n\n", 24, 0},
+        {"RSA PRIVATE KEY", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF\n\n", 63, 0},
+        {"RSA PRIVATE KEY", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: DES-CBC,001122334455667\n\n", 64, 0},
+        {"RSA PRIVATE KEY", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: ,0011223344556677\n\n", 64, 0},
+        {"RSA PRIVATE KEY", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: DES CBC,0011223344556677\n\n", 64, 0},
+        {"RSA PRIVATE KEY", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: DES-CBC,0011223344556677ZZZZ\n", 61, 0},
+        {"RSA PRIVATE KEY", "\nProc-Type: 4,ENCRYPTED\n\n", 64, 0},
+        {"DSA PRIVATE KEY", "\n", 64, 0},
+        {"PRIVATE KEY", "\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00112233445566778899AABBCCDDEEFF\n\n", 64, 0}};
+    for (size_t i = 0; i < sizeof P / sizeof P[0]; i++) {
+        static buf t;
+        d.n = t.n = o.n = 0;
+        for (size_t q = 0; q < P[i].body; q++) put(&d, "\x5A", 1);
+        pem(&t, P[i].label, &d, "");
+        size_t head = 16 + strlen(P[i].label); /* "-----BEGIN " label "-----" */
+        put(&o, t.b, head), puts_(&o, P[i].head), put(&o, t.b + head, t.n - head);
+        if (P[i].alg) QS_CHECK(locked(QS_KEY_PEM_ENCRYPTED, P[i].alg) && k[0].pem);
+        else NONE();
+        if (i == 0) o.n = head + strlen(P[i].head) - 1, NONE(); /* the file ends inside the header */
+    }
+
+    /* PFX: version, content type 1/2, [0], optional MacData */
+    for (int c = 0; c < 64; c++) {
+        static buf t, u, v;
+        int version = c & 1 ? 4 : 3, type = 1 + (c >> 1 & 3), inner = c >> 3 & 3, tail = c >> 5;
+        uint8_t ver[3] = {2, 1, (uint8_t)version}, oid[11] = {6, 9, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 1, 7, (uint8_t)type};
+        t.n = u.n = v.n = o.n = d.n = 0;
+        for (int q = 0; q < 40; q++) put(&t, "\5\0", 2);
+        wrap(&u, 0x30, &t);                       /* SEQUENCE */
+        if (inner == 1) wrap(&v, 4, &u);          /* OCTET STRING { SEQUENCE } */
+        else if (inner == 2) wrap(&v, 4, &t);     /* OCTET STRING, no SEQUENCE */
+        else put(&v, u.b, u.n);
+        t.n = u.n = 0;
+        put(&u, oid, 11), wrap(&u, 0xA0, &v), put(&t, ver, 3), wrap(&t, 0x30, &u);
+        if (tail) put(&t, "\x30\x02\x05\x00", 4);
+        wrap(&o, 0x30, &t);
+        int ok = version == 3 && ((type == 1 && inner == 1) || (type == 2 && (inner == 0 || inner == 3)));
+        QS_CHECK(locked(QS_KEY_PKCS12, 0) == ok);
+        if (ok) {
+            uint8_t fr2[64] = {0};
+            every_byte(fr2, type == 1 ? 24 : 22, __LINE__); /* what is inside signedData is not looked at */
+        }
+        if (ok && tail) {
+            o.b[o.n - 4] = 4, NONE();                /* not a MacData */
+            o.b[o.n - 4] = 0x30, o.b[o.n - 3] = 1, NONE();
+        }
+    }
+}
+
 static void names(void) {
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_CNG_PRIVATE), "CNG_PRIVATE") == 0 && strcmp(qs_key_form_name(99), "?") == 0);
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_X509_CERTIFICATE), "X509_CERTIFICATE") == 0);
-    static const uint8_t priv[] = {0, 0, 0, 0, 1, 1, 0, 1, 0, 1};
-    for (uint32_t i = 0; i < 10; i++) QS_CHECK(qs_key_is_private(i) == priv[i]);
+    static const uint8_t priv[] = {0, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0};
+    for (uint32_t i = 0; i < 14; i++) QS_CHECK(qs_key_is_private(i) == priv[i]);
 }
 
-QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(blobs), QS_T(dh_blob), QS_T(ec_der), QS_T(point_limit), QS_T(names))
+QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(blobs), QS_T(dh_blob), QS_T(ec_der), QS_T(point_limit), QS_T(more_curves), QS_T(encrypted), QS_T(names))

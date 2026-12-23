@@ -39,6 +39,7 @@ extern "C" {
 #define QS_RULE_KEY 1004u         /* SPEC D36: RSA public key or certificate stored in the file */
 #define QS_RULE_CALL_ARGUMENT 1006u /* SPEC D42 */
 #define QS_RULE_CLR_CALL 1007u /* SPEC D46 */
+#define QS_RULE_ENCRYPTED_KEY 1008u /* SPEC D48: encrypted private key or key store; evidence only, no finding */
 #define QS_RULE_PRIVATE_KEY 1005u /* SPEC D36: RSA private key stored in the file */
 #define QS_ANALYZE_MAX_KEYS 4096u  /* budget: more => BYTE_SCAN PARTIAL(BUDGET_EXHAUSTED) */
 #define QS_CODE_REFS_PER_EVIDENCE 3u   /* reference evidence items reported per referenced evidence */

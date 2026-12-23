@@ -600,6 +600,21 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
     if (nev > 3) fprintf(g_human, "        ... %u more\n", nev - 3);
 }
 
+/* SPEC D48 */
+static void print_locked_keys(const qs_report_view *v, uint32_t ev_arr) {
+    const qs_jv *d = &v->doc;
+    uint32_t n[2] = {0, 0};
+    uint64_t at[2] = {0, 0};
+    for (uint32_t x = ev_arr ? d->v[ev_arr].first : 0; x; x = d->v[x].next) {
+        uint32_t f = qs_jv_get(d, x, "key_form"), o = qs_jv_get(d, qs_jv_get(d, x, "location"), "file_offset");
+        int store = f && qs_jv_str_is(d, f, "PKCS12");
+        if (!f || (!store && !qs_jv_str_is(d, f, "PKCS8_ENCRYPTED") && !qs_jv_str_is(d, f, "PEM_ENCRYPTED"))) continue;
+        if (n[store]++ == 0 && o && d->v[o].type == QS_JV_INT) at[store] = d->v[o].u;
+    }
+    if (n[0]) fprintf(g_human, "  note: %u encrypted private key(s), first at file offset 0x%llX. Algorithm and size cannot be read without the password.\n", n[0], (unsigned long long)at[0]);
+    if (n[1]) fprintf(g_human, "  note: %u PKCS#12 key store(s), first at file offset 0x%llX. The content is not read; it usually includes a private key.\n", n[1], (unsigned long long)at[1]);
+}
+
 /* SPEC D42: what the code passes to Windows key functions, one line per (algorithm, size) */
 /* SPEC D44 */
 static void print_pq(const qs_report_view *v) {
@@ -853,6 +868,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
                     "        in the unpacked image, not in the file on disk.\n", um, (unsigned long long)v.doc.v[us].u);
         }
         print_human(&v, rr[0] ? rr : NULL);
+        print_locked_keys(&v, qs_jv_get(&v.doc, v.canonical, "evidence"));
         if (v.pq) print_pq(&v);
         if (v.calls) print_calls(&v);
         if (v.il) print_managed(&v);

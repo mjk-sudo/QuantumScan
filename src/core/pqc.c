@@ -19,6 +19,20 @@ static const qs_pqc_param C25519 = {"Curve25519", "curve25519", 128, 1, "RFC 774
 static const qs_pqc_param ED25519P = {"edwards25519", "edwards25519", 128, 1,
                                       "RFC 8032 Sec. 1 (Ed25519: around the 128-bit security level)", NULL};
 
+/* SPEC D48: curves that only a key stored in the file names (evidence field key_curve) */
+static const qs_pqc_param KEY_CURVES[] = {
+    {"secp256k1", "secp256k1", 128, 0, "SP 800-57 Pt1 r5 Table 2 (f=256-383); SEC 2 v2 secp256k1", NULL},
+    {"brainpoolP256r1", "brainpoolP256r1", 128, 0, "SP 800-57 Pt1 r5 Table 2 (f=256-383); RFC 5639 brainpoolP256r1", NULL},
+    {"brainpoolP256t1", "brainpoolP256t1", 128, 0, "SP 800-57 Pt1 r5 Table 2 (f=256-383); RFC 5639 brainpoolP256t1", NULL},
+    {"brainpoolP320r1", "brainpoolP320r1", 128, 0, "SP 800-57 Pt1 r5 Table 2 (f=256-383); RFC 5639 brainpoolP320r1", NULL},
+    {"brainpoolP320t1", "brainpoolP320t1", 128, 0, "SP 800-57 Pt1 r5 Table 2 (f=256-383); RFC 5639 brainpoolP320t1", NULL},
+    {"brainpoolP384r1", "brainpoolP384r1", 192, 0, "SP 800-57 Pt1 r5 Table 2 (f=384-511); RFC 5639 brainpoolP384r1", NULL},
+    {"brainpoolP384t1", "brainpoolP384t1", 192, 0, "SP 800-57 Pt1 r5 Table 2 (f=384-511); RFC 5639 brainpoolP384t1", NULL},
+    {"brainpoolP512r1", "brainpoolP512r1", 256, 0, "SP 800-57 Pt1 r5 Table 2 (f=512+); RFC 5639 brainpoolP512r1", NULL},
+    {"brainpoolP512t1", "brainpoolP512t1", 256, 0, "SP 800-57 Pt1 r5 Table 2 (f=512+); RFC 5639 brainpoolP512t1", NULL},
+};
+#define N_KEY_CURVES (sizeof KEY_CURVES / sizeof KEY_CURVES[0])
+
 /* DB rule id -> parameter (db/m1_db.tsv) */
 static const qs_pqc_param *param_of(uint64_t rule) {
     switch (rule) {
@@ -107,8 +121,9 @@ static void size_param(const char *alg, uint32_t bits, qs_pqc_param *p) {
 /* walk finding f's evidence: parameters found (deduplicated, table order) and roles named */
 static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_param *out, uint32_t max,
                              uint32_t *counts, unsigned *roles) {
-    static const qs_pqc_param *const order[] = {&P256, &P384, &P521, &C25519, &ED25519P};
-    uint32_t seen[5] = {0}, n = 0;
+    const qs_pqc_param *order[5 + N_KEY_CURVES] = {&P256, &P384, &P521, &C25519, &ED25519P};
+    uint32_t seen[5 + N_KEY_CURVES] = {0}, n = 0, n_order = 5 + (uint32_t)N_KEY_CURVES, curves = 0;
+    for (uint32_t k = 5; k < n_order; k++) order[k] = &KEY_CURVES[k - 5];
     *roles = 0;
     uint32_t evs = qs_jv_get(d, c, "evidence"), fe = qs_jv_get(d, f, "evidence");
     for (uint32_t x = fe ? d->v[fe].first : 0; x; x = d->v[x].next) {
@@ -120,8 +135,11 @@ static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_para
         const qs_pqc_param *p = param_of(r);
         for (uint32_t k = 0; p && k < 5; k++)
             if (order[k] == p) seen[k]++;
+        uint32_t kc = qs_jv_get(d, e, "key_curve");
+        for (uint32_t k = 0; kc && k < n_order; k++)
+            if (qs_jv_str_is(d, kc, order[k]->name)) seen[k]++, curves++;
     }
-    for (uint32_t k = 0; k < 5 && n < max; k++)
+    for (uint32_t k = 0; k < n_order && n < max; k++)
         if (seen[k]) {
             if (counts) counts[n] = seen[k];
             out[n++] = *order[k];
@@ -133,7 +151,8 @@ static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_para
         const char *ff = qs_jv_str_is(d, al, "RSA") ? "RSA" : qs_jv_str_is(d, al, "DSA") ? "DSA" : qs_jv_str_is(d, al, "FFDH") ? "DH" : NULL;
         if (qs_jv_str_is(d, al, "ED25519")) cv = &ED25519P; /* SPEC D43: the size names the curve */
         else if (qs_jv_str_is(d, al, "X25519")) cv = &C25519;
-        else if (!ff) cv = bits == 256 ? &P256 : bits == 384 ? &P384 : bits == 521 ? &P521 : NULL;
+        else if (!ff && !curves) /* a report from before key_curve; its only curves were these */
+            cv = bits == 256 ? &P256 : bits == 384 ? &P384 : bits == 521 ? &P521 : NULL;
         if (ff || cv) {
             if (counts) counts[n] = fe ? d->v[fe].count : 0;
             if (cv) out[n++] = *cv;

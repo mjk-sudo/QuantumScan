@@ -30,8 +30,8 @@ Exit codes
 Limits
   Static evidence only. Packed or encrypted code and encrypted strings can hide cryptography.
   .NET files: calls to public-key types are read; values from variables and crypto written in .NET itself
-  (except BouncyCastle) are not followed. Key sizes are reported
-  only for RSA keys and certificates stored in the file; such a finding does not show that the key is used.
+  (except BouncyCastle) are not followed. Key sizes are reported only for keys and certificates stored
+  in the file; such a finding does not show that the key is used. Encrypted keys are only noted.
 
 Check the download: compare the files with SHA256SUMS.txt
   certutil -hashfile quantumscan.exe SHA256

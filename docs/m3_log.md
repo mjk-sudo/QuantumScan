@@ -580,3 +580,12 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - `VS.Renci.SshNet.dll` (Visual Studio) carries a copy of parts of BouncyCastle under `Renci.SshNet.Security.Org.BouncyCastle`: the reason for the prefix rule.
 - Planted bugs: 31 of 46 caught at first, 41 after more tests. Left: two that cannot change a result, one bound that hostile tables alone reach, one for mixed native methods, one for a namespace that no DB row has.
 - The schema check on these reports found an error in the schema of feeb574: `managed_code` did not allow X25519 and ED25519 (7 of 30 reports refused). Fixed; 830 reports valid. 800 Visual Studio and .NET SDK files rescanned: 1,309 calls, 0 differences, one file with other findings than before (the SSH.NET copy, as intended).
+
+- 30 minutes of fuzzing on 87dfe6c (.NET code, D46): fuzz_pe 71,715 inputs, fuzz_worker_proto 35,573,459, 0 crashes.
+
+## More curves and encrypted keys (SPEC D48, 2026-12-23)
+
+- `tools/check_key_forms.py`: OpenSSL makes one throw-away key of every kind in every form; 260 objects, 201 to report, 59 that must not be: 0 wrong, with the MASM and the C routines. The curve is compared too.
+- Real files read again by OpenSSL (`tools/check_keys.py`): Git 453 files, 350 System32 DLLs and node.exe: 0 wrong, 0 not reported. None of them holds a key on one of the new curves or an encrypted key, so those are shown only on made files.
+- One difference was looked into: msys-gnutls-30.dll holds an EC P-384 private key as PEM on one line. OpenSSL refuses PEM without line breaks and reads the same key once they are added; the checker now adds them.
+- Planted bugs: 46 of 62 caught at first, 61 of 64 after more tests. Two rules came out of these tests: an inner OID may not be empty, and the AuthenticatedSafe must fill its OCTET STRING. Left: two checks that nothing follows an inner element, and a damaged DEK-Info header.

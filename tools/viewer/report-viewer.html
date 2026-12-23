@@ -475,7 +475,7 @@ function byteMap(c) {
     if (sign) signing++;
     const cls = sign ? "signing" : (outcomeOf.get(e.id) || "other").toLowerCase();
     const t = el("div", { class: "tick " + cls, style: `left:${pct(off)}%` });
-    t.title = hex(off) + "  " + e.kind + "  " + (e.text || (e.key_form ? (e.key_algorithm || "RSA") + " " + e.key_bits + "-bit " + e.key_form : ""));
+    t.title = hex(off) + "  " + e.kind + "  " + (e.text || (e.key_form ? keyText(e) : ""));
     map.append(t);
   }
   map.setAttribute("aria-label", `File map: ${secs.length} sections, ${located} located evidence items, ${signing} of them in the code-signing signature.`);
@@ -576,6 +576,12 @@ function findings(c, evById, read) {
     sec.append(el("p", { class: "note" }, `Big-number multiplication code in ${Number(bn.regions).toLocaleString()} place(s), first at RVA ` +
       arr(bn.listed).slice(0, 3).map(r => hex(r.rva)).join(", ") + ". RSA, DH and elliptic-curve code has this shape; so do Poly1305, Argon2, " +
       "big-integer libraries and some other code. This is not a finding: it does not show an algorithm."));
+  const locked = arr(c.evidence).filter(e => /^(PKCS8_ENCRYPTED|PEM_ENCRYPTED|PKCS12)$/.test(e.key_form || "")), stores = locked.filter(e => e.key_form === "PKCS12").length;
+  const at = l => hex(l.location && l.location.file_offset || 0);
+  if (locked.length > stores)
+    sec.append(el("p", { class: "note" }, `${locked.length - stores} encrypted private key(s), first at file offset ${at(locked.find(e => e.key_form !== "PKCS12"))}. Algorithm and size cannot be read without the password.`));
+  if (stores)
+    sec.append(el("p", { class: "note" }, `${stores} PKCS#12 key store(s), first at file offset ${at(locked.find(e => e.key_form === "PKCS12"))}. The content is not read; it usually includes a private key.`));
   const pqs = c.post_quantum, PQE = { NTT_TABLE: "library code (its number table)", OID: "object identifier", NAME: "name", HYBRID_NAME: "hybrid key exchange name" };
   if (pqs && arr(pqs.items).length)
     sec.append(el("p", { class: "note" }, "Post-quantum algorithms in this file. They are present; that the program uses them is not shown."),
@@ -623,7 +629,7 @@ function findings(c, evById, read) {
       const e = evById.get(id); if (!e) continue;
       const off = e.location && typeof e.location.file_offset === "number" ? hex(e.location.file_offset) : "file-level";
       ev.append(el("li", null, el("span", { class: "off" }, off),
-        el("span", null, e.kind + "  " + (e.key_form ? (e.key_algorithm || "RSA") + " " + e.key_bits + "-bit " + e.key_form + " (" + e.key_encoding + ")" : JSON.stringify(e.text ?? "")) + "  (" + e.strength + ", rule " + (e.rule && e.rule.id) + ")")));
+        el("span", null, e.kind + "  " + (e.key_form ? keyText(e) + " (" + e.key_encoding + ")" : JSON.stringify(e.text ?? "")) + "  (" + e.strength + ", rule " + (e.rule && e.rule.id) + ")")));
     }
     sec.append(el("div", { class: "finding" },
       el("div", null, el("div", { class: "alg" }, f.algorithm + (f.param ? "-" + f.param : "")), el("div", { class: "outcome " + f.outcome }, f.outcome + ", " + f.strength)),
@@ -658,6 +664,7 @@ function scope(c) {
     el("p", null, "None of the findings above cover these analyses:"), ul);
 }
 /* ---- charts (SPEC D30). Outcome colors are the page's own; identity is always a text label too. ---- */
+const keyText = e => e.key_bits ? (e.key_algorithm || "RSA") + " " + (e.key_curve ? e.key_curve : e.key_bits + "-bit") + " " + e.key_form : (e.key_algorithm ? e.key_algorithm + " " : "") + e.key_form;
 const aKey = f => (/^[AEFRX]/.test(f.algorithm) ? "an " : "a ") + f.algorithm + "-" + f.param;
 const ALG_ORDER = ["RSA", "FFDH", "DSA", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "CURVE25519_UNSPECIFIED"];
 const ALG_SHORT = { EC_UNSPECIFIED: "EC (curve)", CURVE25519_UNSPECIFIED: "Curve25519", ED25519: "Ed25519" };

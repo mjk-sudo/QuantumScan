@@ -201,12 +201,13 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
         qs_json_ku64(j, "length", e->length);
         /* principle 10: key material is never described by content, only by hash */
         if (e->kind != QS_EV_KEY_MATERIAL && e->text != QS_NO_TEXT) qs_json_kstr(j, "text", qs_model_text(m, e->text));
-        if (e->kind == QS_EV_KEY_MATERIAL && e->param) { /* SPEC D36 */
+        if (e->kind == QS_EV_KEY_MATERIAL && (e->subtype & QS_KEY_FORM_MASK)) { /* SPEC D36, D48 */
             uint32_t form = e->subtype & QS_KEY_FORM_MASK;
-            qs_json_kstr(j, "key_algorithm", qs_algorithm_name((e->subtype >> QS_KEY_ALG_SHIFT) + 1u));
+            if (e->param || form == QS_KEY_PEM_ENCRYPTED) qs_json_kstr(j, "key_algorithm", qs_algorithm_name((e->subtype >> QS_KEY_ALG_SHIFT) + 1u));
             qs_json_kstr(j, "key_form", qs_key_form_name(form));
             qs_json_kstr(j, "key_encoding", e->subtype & QS_KEY_PEM ? "PEM" : form >= QS_KEY_CAPI_PUBLIC && form <= QS_KEY_CNG_PRIVATE ? "BLOB" : "DER");
-            qs_json_ku64(j, "key_bits", e->param);
+            if (e->param) qs_json_ku64(j, "key_bits", e->param & 0xFFFFu);
+            if (e->param >> QS_KEY_CURVE_SHIFT) qs_json_kstr(j, "key_curve", qs_key_curve_name(e->param >> QS_KEY_CURVE_SHIFT));
         }
         if (e->has_sha256) qs_json_khex(j, "sha256", e->sha256, 32);
         qs_json_obj_end(j);

@@ -1,4 +1,4 @@
-"""SPEC D43: OpenSSL makes one key of every kind in every form; the scanner must report exactly those.
+"""SPEC D43, D48: OpenSSL makes one key of every kind in every form; the scanner must report exactly those.
 usage: check_key_forms.py QUANTUMSCAN DB   (needs openssl on PATH; the throw-away keys live in a temporary folder)
 Each case is a copy of a small program with the object appended. Also: objects that must NOT be reported."""
 import json, os, shutil, subprocess, sys, tempfile
@@ -9,7 +9,8 @@ def o(*a, data=None):
     r = subprocess.run(["openssl", *a], input=data, capture_output=True)
     if r.returncode: raise SystemExit(" ".join(a) + r.stderr.decode(errors="replace"))
     return r.stdout
-EC = [("P-256", 256), ("P-384", 384), ("P-521", 521)]
+EC = [("P-256", 256), ("P-384", 384), ("P-521", 521), ("secp256k1", 256)] + [(f"brainpoolP{b}{k}", b) for b in (256, 320, 384, 512) for k in ("r1", "t1")]
+CURVE = {}                                      # case name -> curve every key of it must carry
 with tempfile.TemporaryDirectory() as d:
     cases = {}                                  # name -> (bytes, expected set of (algorithm, bits, form, encoding))
     def forms(tag, alg, bits, pem, raw=True):
@@ -29,7 +30,11 @@ with tempfile.TemporaryDirectory() as d:
         x = bytearray(o("pkey", "-pubin", "-outform", "DER", data=pub)); x[-1] ^= 1
         cases[f"ec{c}_offcurve"] = (bytes(x), set())
         cases[f"ec{c}_template"] = (bytes(x[:-2 * ((bits + 7) // 8)]) + bytes(200), set())
-        cases[f"ec{c}_encrypted"] = (o("pkcs8", "-topk8", "-in", p, "-passout", "pass:test"), set())
+        for enc in ("PEM", "DER"):
+            cases[f"ec{c}_encrypted_{enc}"] = (o("pkcs8", "-topk8", "-in", p, "-passout", "pass:test", "-outform", enc), {(None, None, "PKCS8_ENCRYPTED", enc)})
+        cases[f"ec{c}_oldpem"] = (o("ec", "-in", p, "-aes256", "-passout", "pass:test"), {("EC_UNSPECIFIED", None, "PEM_ENCRYPTED", "PEM")})
+        for n in cases:
+            if n.startswith(f"ec{c}_"): CURVE[n] = c
     p, *_ = forms("ed25519", "ED25519", 255, o("genpkey", "-algorithm", "ED25519"), raw=False)
     cases["ed25519_cert"] = (o("req", "-x509", "-key", p, "-subj", "/CN=t"), {("ED25519", 255, "X509_CERTIFICATE", "PEM")})
     forms("x25519", "X25519", 255, o("genpkey", "-algorithm", "X25519"), raw=False)
@@ -40,9 +45,24 @@ with tempfile.TemporaryDirectory() as d:
     forms("dh2048", "FFDH", 2048, o("genpkey", "-algorithm", "DH", "-pkeyopt", "group:ffdhe2048"))
     forms("dhx2048", "FFDH", 2048, o("genpkey", "-algorithm", "DHX", "-pkeyopt", "dh_rfc5114:2"))
     forms("rsa2048", "RSA", 2048, o("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"))
-    for c in ("secp256k1", "brainpoolP256r1"):
-        forms(c, "-", 0, o("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:" + c))
-        for n in ("pub_pem", "pub_der", "priv_pem", "priv_der"): cases[f"{c}_{n}"] = (cases[f"{c}_{n}"][0], set())
+    r = os.path.join(d, "rsa2048.pem"); cert = o("req", "-x509", "-key", r, "-subj", "/CN=t"); cr = os.path.join(d, "rc.pem"); open(cr, "wb").write(cert)
+    for n, a in {"pbes2": ["-v2", "aes-256-cbc"], "scrypt": ["-scrypt"], "des3": ["-v2", "des3"], "sha1_3des": ["-v1", "PBE-SHA1-3DES"], "sha1_2des": ["-v1", "PBE-SHA1-2DES"]}.items():
+        for enc in ("PEM", "DER"):
+            cases[f"enc_{n}_{enc}"] = (o("pkcs8", "-topk8", "-in", r, "-passout", "pass:test", "-outform", enc, *a), {(None, None, "PKCS8_ENCRYPTED", enc)})
+    for ci in ("-aes128", "-aes256", "-des3"): cases["oldpem" + ci] = (o("rsa", "-in", r, "-traditional", ci, "-passout", "pass:test"), {("RSA", None, "PEM_ENCRYPTED", "PEM")})
+    cases["oldpem_dsa"] = (o("dsa", "-in", os.path.join(d, "dsa2048.pem"), "-aes256", "-passout", "pass:test"), {("DSA", None, "PEM_ENCRYPTED", "PEM")})
+    for n, a in {"": [], "_nomac": ["-nomac"], "_nocerts": ["-nocerts"]}.items():
+        cases["pfx" + n] = (o("pkcs12", "-export", "-inkey", r, "-in", cr, "-passout", "pass:test", *a), {(None, None, "PKCS12", "DER")})
+    p7 = o("crl2pkcs7", "-nocrl", "-certfile", cr, "-outform", "DER")                           # certificates in CMS: the certificate, no key store
+    cases["p7b"] = (p7, {("RSA", 2048, "X509_CERTIFICATE", "DER")})
+    x = bytearray(cases["enc_pbes2_DER"][0]); x[x.index(bytes.fromhex("2a864886f70d01050d")) + 8] = 12  # PBKDF2 is no encryption scheme
+    cases["enc_bad_oid"] = (bytes(x), set())
+    x = cases["oldpem-aes256"][0]
+    cases["oldpem_no_iv"] = (x.replace(x[x.index(b"CBC,") + 4:x.index(b"\n", x.index(b"CBC,"))], b""), set())
+    cases["oldpem_no_dek"] = (b"\n".join(l for l in x.split(b"\n") if not l.startswith(b"DEK")), set())
+    c = "secp224r1"                                                                              # a curve the scanner does not know
+    forms(c, "-", 0, o("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:" + c))
+    for n in ("pub_pem", "pub_der", "priv_pem", "priv_der"): cases[f"{c}_{n}"] = (cases[f"{c}_{n}"][0], set())
     files, bad = [], 0
     for n, (b, _) in cases.items():
         f = os.path.join(d, n + ".exe"); shutil.copy(base, f); open(f, "ab").write(b"\0" * 16 + b + b"\0" * 80); files.append(f)
@@ -53,9 +73,12 @@ with tempfile.TemporaryDirectory() as d:
         seen = 0
         for f in os.listdir(out):
             r = json.load(open(os.path.join(out, f), encoding="utf-8")); n = os.path.basename(r["run_metadata"]["input_path"])[:-4]; seen += 1
-            got = {(e["key_algorithm"], e["key_bits"], e["key_form"], e["key_encoding"]) for e in r["canonical"]["evidence"] if e["kind"] == "KEY_MATERIAL"}
+            ks = [e for e in r["canonical"]["evidence"] if e["kind"] == "KEY_MATERIAL"]
+            got = {(e.get("key_algorithm"), e.get("key_bits"), e["key_form"], e["key_encoding"]) for e in ks}
+            cv = {e.get("key_curve") for e in ks if e.get("key_bits")}; pq = {p["name"] for a in r["pqc_assessment"]["findings"] for p in a["parameters"]}
+            if n in CURVE and cv and (cv != {CURVE[n]} or pq != cv): bad += 1; print("CURVE", impl, n, cv, pq)
             fnd = {(x["algorithm"], x["param"]) for x in r["canonical"]["findings"] if x["param"]}
-            if got != cases[n][1] or fnd != {g[:2] for g in got}: bad += 1; print("WRONG", impl, n, got, "expected", cases[n][1], fnd)
+            if got != cases[n][1] or fnd != {g[:2] for g in got if g[1]}: bad += 1; print("WRONG", impl, n, got, "expected", cases[n][1], fnd)
         v = subprocess.run([sys.executable, "-I", os.path.join(here, "validate_reports.py"), os.path.join(here, "..", "schemas", "report.schema.json"), out], capture_output=True, text=True)
         if v.returncode: bad += 1; print("SCHEMA", v.stdout[-600:], v.stderr[-300:])
         if seen != len(cases): bad += 1; print("reports:", seen)

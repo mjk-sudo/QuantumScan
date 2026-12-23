@@ -1,4 +1,4 @@
-/* Public-key and certificate reader (RSA: SPEC D36; EC, DSA, DH: D43); contract and sources: include/qs/rsakey.h. All positions are
+/* Public-key and certificate reader (RSA: SPEC D36; EC, DSA, DH: D43; more curves, encrypted keys: D48); contract and sources: include/qs/rsakey.h. All positions are
  * 64-bit and every read is bounded by the enclosing element or the file. */
 #include "qs/rsakey.h"
 
@@ -15,7 +15,7 @@ typedef struct rd {
     const uint8_t *p;
     uint32_t (*hdr)(qs_der_job *);
     int whole;                  /* the object's end is known (PEM), so weaker forms may be read */
-    uint8_t alg;                /* out: qs_algorithm of the accepted key */
+    uint8_t alg, curve;         /* out: qs_algorithm of the accepted key (0 = encrypted, not known); its curve */
     uint32_t *points, *limited; /* curve checks done; set when they ran out */
 } rd;
 
@@ -135,23 +135,65 @@ static uint32_t pkcs8_private(const rd *r, uint64_t pos, uint64_t end, uint64_t 
 }
 
 /* ---- elliptic curves (SPEC D43) ---- */
+#define ENCRYPTED_SIZE 0xFFFFFFFFu /* instead of a size: an encrypted object */
 #define FE 18 /* 576 bits: sums and doublings of 521-bit values never carry out */
 typedef struct curve {
     uint32_t bits, bytes, oid_len;
-    uint8_t oid[8];
-    uint32_t p[FE], b[FE]; /* SP 800-186 Sec. 3.2.1.3-5, least significant word first; a = -3 */
+    uint8_t oid[9];
+    const char *name;
+    uint32_t p[FE], a[FE], b[FE]; /* least significant word first */
+    int minus3;                   /* a = -3, field a not filled in */
 } curve;
-static const curve CURVES[3] = {
-    {256, 32, 8, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07},
-     {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000001u, 0xFFFFFFFFu},
-     {0x27D2604Bu, 0x3BCE3C3Eu, 0xCC53B0F6u, 0x651D06B0u, 0x769886BCu, 0xB3EBBD55u, 0xAA3A93E7u, 0x5AC635D8u}},
-    {384, 48, 5, {0x2B, 0x81, 0x04, 0x00, 0x22},
-     {0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu},
-     {0xD3EC2AEFu, 0x2A85C8EDu, 0x8A2ED19Du, 0xC656398Du, 0x5013875Au, 0x0314088Fu, 0xFE814112u, 0x181D9C6Eu, 0xE3F82D19u, 0x988E056Bu, 0xE23EE7E4u, 0xB3312FA7u}},
-    {521, 66, 5, {0x2B, 0x81, 0x04, 0x00, 0x23},
-     {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x000001FFu},
-     {0x6B503F00u, 0xEF451FD4u, 0x3D2C34F1u, 0x3573DF88u, 0x3BB1BF07u, 0x1652C0BDu, 0xEC7E937Bu, 0x56193951u, 0x8EF109E1u, 0xB8B48991u, 0x99B315F3u, 0xA2DA725Bu, 0xB68540EEu, 0x929A21A0u, 0x8E1C9A1Fu, 0x953EB961u, 0x00000051u}},
+/* P-256, P-384, P-521: SP 800-186 Sec. 3.2.1.3-5, first because the CNG magics index them. The others: SEC 2 v2
+ * Sec. 2.4.1 and RFC 5639 Sec. 3.4-3.7, 4.1, printed and checked by tools/ec_curves.py. */
+static const curve CURVES[] = {
+    {256, 32, 8, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07}, "P-256",
+     {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000001u, 0xFFFFFFFFu}, {0},
+     {0x27D2604Bu, 0x3BCE3C3Eu, 0xCC53B0F6u, 0x651D06B0u, 0x769886BCu, 0xB3EBBD55u, 0xAA3A93E7u, 0x5AC635D8u}, 1},
+    {384, 48, 5, {0x2B, 0x81, 0x04, 0x00, 0x22}, "P-384",
+     {0xFFFFFFFFu, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}, {0},
+     {0xD3EC2AEFu, 0x2A85C8EDu, 0x8A2ED19Du, 0xC656398Du, 0x5013875Au, 0x0314088Fu, 0xFE814112u, 0x181D9C6Eu, 0xE3F82D19u, 0x988E056Bu, 0xE23EE7E4u, 0xB3312FA7u}, 1},
+    {521, 66, 5, {0x2B, 0x81, 0x04, 0x00, 0x23}, "P-521",
+     {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x000001FFu}, {0},
+     {0x6B503F00u, 0xEF451FD4u, 0x3D2C34F1u, 0x3573DF88u, 0x3BB1BF07u, 0x1652C0BDu, 0xEC7E937Bu, 0x56193951u, 0x8EF109E1u, 0xB8B48991u, 0x99B315F3u, 0xA2DA725Bu, 0xB68540EEu, 0x929A21A0u, 0x8E1C9A1Fu, 0x953EB961u, 0x00000051u}, 1},
+    {256, 32, 5, {0x2B, 0x81, 0x04, 0x00, 0x0A}, "secp256k1",
+     {0xFFFFFC2Fu, 0xFFFFFFFEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu},
+     {0x00000000u},
+     {0x00000007u}},
+    {256, 32, 9, {0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x07}, "brainpoolP256r1",
+     {0x1F6E5377u, 0x2013481Du, 0xD5262028u, 0x6E3BF623u, 0x9D838D72u, 0x3E660A90u, 0xA1EEA9BCu, 0xA9FB57DBu},
+     {0xF330B5D9u, 0xE94A4B44u, 0x26DC5C6Cu, 0xFB8055C1u, 0x417AFFE7u, 0xEEF67530u, 0xFC2C3057u, 0x7D5A0975u},
+     {0xFF8C07B6u, 0x6BCCDC18u, 0x5CF7E1CEu, 0x95841629u, 0xBBD77CBFu, 0xF330B5D9u, 0xE94A4B44u, 0x26DC5C6Cu}},
+    {256, 32, 9, {0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x08}, "brainpoolP256t1",
+     {0x1F6E5377u, 0x2013481Du, 0xD5262028u, 0x6E3BF623u, 0x9D838D72u, 0x3E660A90u, 0xA1EEA9BCu, 0xA9FB57DBu},
+     {0x1F6E5374u, 0x2013481Du, 0xD5262028u, 0x6E3BF623u, 0x9D838D72u, 0x3E660A90u, 0xA1EEA9BCu, 0xA9FB57DBu},
+     {0xFEE92B04u, 0x6AE58101u, 0xAF2F4925u, 0xBF93EBC4u, 0x3D0B76B7u, 0xFE66A773u, 0x30D84EA4u, 0x662C61C4u}},
+    {320, 40, 9, {0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x09}, "brainpoolP320r1",
+     {0xF1B32E27u, 0xFCD412B1u, 0x7893EC28u, 0x4F92B9ECu, 0xF6F40DEFu, 0xF98FCFA6u, 0xD201E065u, 0xE13C785Eu, 0x36BC4FB7u, 0xD35E4720u},
+     {0x7D860EB4u, 0x92F375A9u, 0x85FFA9F4u, 0x66190EB0u, 0xF5EB79DAu, 0xA2A73513u, 0x6D3F3BB8u, 0x83CCEBD4u, 0x8FBAB0F8u, 0x3EE30B56u},
+     {0x8FB1F1A6u, 0x6F5EB4ACu, 0x88453981u, 0xCC31DCCDu, 0x9554B49Au, 0xE13F4134u, 0x40688A6Fu, 0xD3AD1986u, 0x9DFDBC42u, 0x52088394u}},
+    {320, 40, 9, {0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0A}, "brainpoolP320t1",
+     {0xF1B32E27u, 0xFCD412B1u, 0x7893EC28u, 0x4F92B9ECu, 0xF6F40DEFu, 0xF98FCFA6u, 0xD201E065u, 0xE13C785Eu, 0x36BC4FB7u, 0xD35E4720u},
+     {0xF1B32E24u, 0xFCD412B1u, 0x7893EC28u, 0x4F92B9ECu, 0xF6F40DEFu, 0xF98FCFA6u, 0xD201E065u, 0xE13C785Eu, 0x36BC4FB7u, 0xD35E4720u},
+     {0x22340353u, 0xB5B4FEF4u, 0xB8A547CEu, 0x80AAF77Fu, 0x7ED27C67u, 0x064C19F2u, 0xDB782013u, 0x60B3D147u, 0x38EB1ED5u, 0xA7F561E0u}},
+    {384, 48, 9, {0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0B}, "brainpoolP384r1",
+     {0x3107EC53u, 0x87470013u, 0x901D1A71u, 0xACD3A729u, 0x7FB71123u, 0x12B1DA19u, 0xED5456B4u, 0x152F7109u, 0x50E641DFu, 0x0F5D6F7Eu, 0xA3386D28u, 0x8CB91E82u},
+     {0x22CE2826u, 0x04A8C7DDu, 0x503AD4EBu, 0x8AA5814Au, 0xBA91F90Fu, 0x139165EFu, 0x4FB22787u, 0xC2BEA28Eu, 0xCE05AFA0u, 0x3C72080Au, 0x3D8C150Cu, 0x7BC382C6u},
+     {0xFA504C11u, 0x3AB78696u, 0x95DBC994u, 0x7CB43902u, 0x3EEB62D5u, 0x2E880EA5u, 0x07DCD2A6u, 0x2FB77DE1u, 0x16F0447Cu, 0x8B39B554u, 0x22CE2826u, 0x04A8C7DDu}},
+    {384, 48, 9, {0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0C}, "brainpoolP384t1",
+     {0x3107EC53u, 0x87470013u, 0x901D1A71u, 0xACD3A729u, 0x7FB71123u, 0x12B1DA19u, 0xED5456B4u, 0x152F7109u, 0x50E641DFu, 0x0F5D6F7Eu, 0xA3386D28u, 0x8CB91E82u},
+     {0x3107EC50u, 0x87470013u, 0x901D1A71u, 0xACD3A729u, 0x7FB71123u, 0x12B1DA19u, 0xED5456B4u, 0x152F7109u, 0x50E641DFu, 0x0F5D6F7Eu, 0xA3386D28u, 0x8CB91E82u},
+     {0x33B471EEu, 0xED70355Au, 0x3B88805Cu, 0x2074AA26u, 0x756DCE1Du, 0x4B1ABD11u, 0x8CCDC64Eu, 0x4B9346EDu, 0x47910F8Cu, 0xD826DBA6u, 0xA7BDA81Bu, 0x7F519EADu}},
+    {512, 64, 9, {0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0D}, "brainpoolP512r1",
+     {0x583A48F3u, 0x28AA6056u, 0x2D82C685u, 0x2881FF2Fu, 0xE6A380E6u, 0xAECDA12Au, 0x9BC66842u, 0x7D4D9B00u, 0x70330871u, 0xD6639CCAu, 0xB3C9D20Eu, 0xCB308DB3u, 0x33C9FC07u, 0x3FD4E6AEu, 0xDBE9C48Bu, 0xAADD9DB8u},
+     {0x77FC94CAu, 0xE7C1AC4Du, 0x2BF2C7B9u, 0x7F1117A7u, 0x8B9AC8B5u, 0x0A2EF1C9u, 0xA8253AA1u, 0x2DED5D5Au, 0xEA9863BCu, 0xA83441CAu, 0x3DF91610u, 0x94CBDD8Du, 0xAC234CC5u, 0xE2327145u, 0x8B603B89u, 0x7830A331u},
+     {0x8016F723u, 0x2809BD63u, 0x5EBAE5DDu, 0x984050B7u, 0xDC083E67u, 0x77FC94CAu, 0xE7C1AC4Du, 0x2BF2C7B9u, 0x7F1117A7u, 0x8B9AC8B5u, 0x0A2EF1C9u, 0xA8253AA1u, 0x2DED5D5Au, 0xEA9863BCu, 0xA83441CAu, 0x3DF91610u}},
+    {512, 64, 9, {0x2B, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x0E}, "brainpoolP512t1",
+     {0x583A48F3u, 0x28AA6056u, 0x2D82C685u, 0x2881FF2Fu, 0xE6A380E6u, 0xAECDA12Au, 0x9BC66842u, 0x7D4D9B00u, 0x70330871u, 0xD6639CCAu, 0xB3C9D20Eu, 0xCB308DB3u, 0x33C9FC07u, 0x3FD4E6AEu, 0xDBE9C48Bu, 0xAADD9DB8u},
+     {0x583A48F0u, 0x28AA6056u, 0x2D82C685u, 0x2881FF2Fu, 0xE6A380E6u, 0xAECDA12Au, 0x9BC66842u, 0x7D4D9B00u, 0x70330871u, 0xD6639CCAu, 0xB3C9D20Eu, 0xCB308DB3u, 0x33C9FC07u, 0x3FD4E6AEu, 0xDBE9C48Bu, 0xAADD9DB8u},
+     {0x1867423Eu, 0x180EA257u, 0x65763689u, 0xC22553B4u, 0xF2DAE145u, 0xF6450085u, 0x04976540u, 0x2BCDFA23u, 0xEC3E36A6u, 0x7897504Bu, 0xCB498152u, 0x21F70C0Bu, 0x6884EAE3u, 0x6E1890E4u, 0x441CFAB7u, 0x7CBBBCF9u}},
 };
+#define N_CURVES (sizeof CURVES / sizeof CURVES[0])
 
 static int fe_cmp(const uint32_t *a, const uint32_t *b) {
     for (int i = FE - 1; i >= 0; i--)
@@ -183,15 +225,16 @@ static int fe_read(uint32_t *r, const uint8_t *v, const curve *c) {
     return fe_cmp(r, c->p) < 0;
 }
 
-/* y^2 + 3x = x^3 + b (mod p) */
+/* y^2 = x^3 + ax + b (mod p), for a = -3 as y^2 + 3x = x^3 + b */
 static int on_curve(rd *r, const uint8_t *xy, const curve *c) {
     uint32_t x[FE], y[FE], t[FE];
     if (!fe_read(x, xy, c) || !fe_read(y, xy + c->bytes, c)) return 0;
     if (*r->points == QS_KEY_MAX_POINTS) { *r->limited = 1; return 0; }
     ++*r->points;
     fe_mul(y, y, y, c);
-    for (int i = 0; i < 3; i++) fe_add(y, y, x, c->p);
+    for (int i = 0; c->minus3 && i < 3; i++) fe_add(y, y, x, c->p);
     fe_mul(t, x, x, c);
+    if (!c->minus3) fe_add(t, t, c->a, c->p); /* (x^2 + a) x */
     fe_mul(t, t, x, c);
     fe_add(t, t, c->b, c->p);
     return fe_cmp(y, t) == 0;
@@ -209,7 +252,7 @@ static int ec_point(rd *r, uint64_t at, uint64_t end, const curve *c) {
 static const curve *curve_oid(const rd *r, uint64_t pos, uint64_t end) {
     tlv o;
     if (!elem(r, pos, end, 0x06, &o) || o.end != end) return NULL;
-    for (int i = 0; i < 3; i++)
+    for (size_t i = 0; i < N_CURVES; i++)
         if (o.end - o.val == CURVES[i].oid_len && memcmp(r->p + o.val, CURVES[i].oid, CURVES[i].oid_len) == 0) return &CURVES[i];
     return NULL;
 }
@@ -234,7 +277,7 @@ static uint32_t sec1_private(rd *r, uint64_t pos, uint64_t end, const curve *c, 
             return 0;
         pub = 1, at = x.end;
     }
-    *obj_end = s.end;
+    *obj_end = s.end, r->curve = (uint8_t)(c - CURVES + 1);
     /* without the public key only a fixed prefix would be checked, and programs carry such prefixes as constants */
     return at == s.end && (pub || r->whole) ? c->bits : 0;
 }
@@ -289,7 +332,7 @@ static uint32_t spki_other(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end)
     int ok = a.c ? ec_point(r, b.val + 1, b.end, a.c)
              : a.p ? uint_elem(r, b.val + 1, b.end, &t, &y, &n) && t.end == b.end && below(y, n, a.p, a.n)
                    : r->whole && b.end - b.val == 33;
-    r->alg = a.alg, *obj_end = s.end;
+    r->alg = a.alg, r->curve = (uint8_t)(a.c ? a.c - CURVES + 1 : 0), *obj_end = s.end;
     return ok ? a.bits : 0;
 }
 
@@ -316,7 +359,7 @@ static uint32_t ecc_blob(rd *r, uint64_t len, uint64_t pos, uint8_t *form, uint6
     int priv = (p[3] - '1') & 1;
     uint64_t need = 8 + (2ull + (uint64_t)priv) * c->bytes;
     if (rd32(p + 4) != c->bytes || len - pos < need || !on_curve(r, p + 8, c)) return 0;
-    r->alg = p[2] == 'S' ? QS_ALG_ECDSA : QS_ALG_ECDH;
+    r->alg = p[2] == 'S' ? QS_ALG_ECDSA : QS_ALG_ECDH, r->curve = (uint8_t)(c - CURVES + 1);
     *form = priv ? QS_KEY_CNG_PRIVATE : QS_KEY_CNG_PUBLIC, *obj_end = pos + need;
     return c->bits;
 }
@@ -379,6 +422,47 @@ static uint32_t certificate(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end
     return bits;
 }
 
+/* RFC 5958 Sec. 3 EncryptedPrivateKeyInfo { AlgorithmIdentifier, OCTET STRING }, with a password-based scheme of
+ * RFC 8018 App. A (pkcs-5 1, 3, 4, 6, 10, 11, 13) or RFC 7292 App. C (pkcs-12PbeIds 1-6). What is encrypted
+ * cannot be read: neither the algorithm nor the size is reported. */
+static uint32_t pkcs8_encrypted(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
+    static const uint8_t PKCS[] = {0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01}; /* 1.2.840.113549.1 */
+    tlv s, a, o, q, t, u;
+    if (!elem(r, pos, end, 0x30, &s) || !elem(r, s.val, s.end, 0x30, &a) || !elem(r, a.val, a.end, 0x06, &o) ||
+        o.end - o.val < sizeof PKCS + 2 || memcmp(r->p + o.val, PKCS, sizeof PKCS) != 0 || !elem(r, o.end, a.end, 0x30, &q) ||
+        q.end != a.end || !elem(r, a.end, s.end, 0x04, &t) || t.end != s.end || t.end - t.val < 40) /* the smallest key, Ed25519, takes 48 bytes before padding */
+        return 0;
+    const uint8_t *id = r->p + o.val + sizeof PKCS;
+    uint64_t n = o.end - o.val - sizeof PKCS;
+    int p5 = n == 2 && id[0] == 5, p12 = n == 3 && id[0] == 12 && id[1] == 1 && id[2] >= 1 && id[2] <= 6;
+    if (p5 && id[1] == 13) { /* PBES2-params { keyDerivationFunc, encryptionScheme } */
+        if (!elem(r, q.val, q.end, 0x30, &t) || !elem(r, t.val, t.end, 0x06, &u) || u.end == u.val || !elem(r, t.end, q.end, 0x30, &t) ||
+            t.end != q.end || !elem(r, t.val, t.end, 0x06, &u) || u.end == u.val)
+            return 0;
+    } else if (p12 || (p5 && (id[1] == 1 || id[1] == 3 || id[1] == 4 || id[1] == 6 || id[1] == 10 || id[1] == 11))) { /* salt, iterations */
+        if (!elem(r, q.val, q.end, 0x04, &t) || !elem(r, t.end, q.end, 0x02, &t) || t.end != q.end) return 0;
+    } else return 0;
+    r->alg = 0, *obj_end = s.end;
+    return ENCRYPTED_SIZE;
+}
+
+/* RFC 7292 Sec. 4 PFX { 3, ContentInfo { data or signedData, [0] ... }, MacData OPTIONAL }: a key store. What is
+ * inside is not read; most, not all, hold a private key. */
+static uint32_t pkcs12(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
+    static const uint8_t CT[] = {0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07}; /* pkcs-7: 1 = data, 2 = signedData */
+    tlv s, v, c, o, x, t;
+    if (!elem(r, pos, end, 0x30, &s) || !elem(r, s.val, s.end, 0x02, &v) || v.end - v.val != 1 || r->p[v.val] != 3 ||
+        !elem(r, v.end, s.end, 0x30, &c) || !elem(r, c.val, c.end, 0x06, &o) || o.end - o.val != sizeof CT + 1 ||
+        memcmp(r->p + o.val, CT, sizeof CT) != 0 || !elem(r, o.end, c.end, 0xA0, &x) || x.end != c.end)
+        return 0;
+    uint8_t kind = r->p[o.end - 1];
+    if ((kind != 1 && kind != 2) || !elem(r, x.val, x.end, kind == 1 ? 0x04 : 0x30, &t) || t.end != x.end) return 0;
+    if (kind == 1 && (!elem(r, t.val, t.end, 0x30, &x) || x.end != t.end)) return 0; /* AuthenticatedSafe */
+    if (c.end != s.end && !(elem(r, c.end, s.end, 0x30, &t) && t.end == s.end)) return 0;
+    r->alg = 0, *obj_end = s.end;
+    return ENCRYPTED_SIZE;
+}
+
 static uint32_t pkcs1_pub(rd *r, uint64_t pos, uint64_t end, uint64_t *e) { return pkcs1_public(r, pos, end, e); }
 static uint32_t pkcs1_priv(rd *r, uint64_t pos, uint64_t end, uint64_t *e) { return pkcs1_private(r, pos, end, e); }
 
@@ -386,7 +470,8 @@ static uint32_t pkcs1_priv(rd *r, uint64_t pos, uint64_t end, uint64_t *e) { ret
 static uint32_t der_key(rd *r, uint64_t pos, uint64_t end, uint8_t *form, uint64_t *obj_end) {
     static const struct { uint8_t form; uint32_t (*fn)(rd *, uint64_t, uint64_t, uint64_t *); } F[] = {
         {QS_KEY_X509_CERTIFICATE, certificate}, {QS_KEY_SPKI, spki_any},      {QS_KEY_PKCS1_PUBLIC, pkcs1_pub},
-        {QS_KEY_PKCS8_PRIVATE, pkcs8_any},      {QS_KEY_PKCS1_PRIVATE, pkcs1_priv}, {QS_KEY_SEC1_PRIVATE, sec1_any}};
+        {QS_KEY_PKCS8_PRIVATE, pkcs8_any},      {QS_KEY_PKCS1_PRIVATE, pkcs1_priv}, {QS_KEY_SEC1_PRIVATE, sec1_any},
+        {QS_KEY_PKCS8_ENCRYPTED, pkcs8_encrypted}, {QS_KEY_PKCS12, pkcs12}};
     for (size_t i = 0; i < sizeof F / sizeof F[0]; i++) {
         r->alg = QS_ALG_RSA;
         uint32_t bits = F[i].fn(r, pos, end, obj_end);
@@ -460,23 +545,53 @@ static int lit(qs_buf f, uint64_t *pos, const char *s) {
     return 1;
 }
 
+static int skip_space(qs_buf f, uint64_t *pos) { /* one character of white space, or \n, \r written out */
+    if (*pos >= f.len) return 0;
+    uint8_t c = f.ptr[*pos];
+    if (c == '\r' || c == '\n' || c == ' ' || c == '\t') return ++*pos, 1;
+    if (c == '\\' && f.len - *pos > 1 && (f.ptr[*pos + 1] == 'n' || f.ptr[*pos + 1] == 'r')) return *pos += 2, 1;
+    return 0;
+}
+
+/* RFC 1421 Sec. 4.6.1.1, 4.6.1.3 header of an encrypted OpenSSL key: "Proc-Type: 4,ENCRYPTED", "DEK-Info: cipher,IV".
+ * 1 = there is one, 0 = none, -1 = damaged */
+static int dek_info(qs_buf f, uint64_t *pos) {
+    while (skip_space(f, pos)) {}
+    if (!lit(f, pos, "Proc-Type: 4,ENCRYPTED")) return 0;
+    while (skip_space(f, pos)) {}
+    if (!lit(f, pos, "DEK-Info: ")) return -1;
+    uint32_t name = 0, iv = 0;
+    for (; *pos < f.len && f.ptr[*pos] != ',' && name < 32; ++*pos, name++) {
+        uint8_t c = f.ptr[*pos];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return -1;
+    }
+    if (!name || !lit(f, pos, ",")) return -1;
+    for (; *pos < f.len && iv < 64; ++*pos, iv++) {
+        uint8_t c = f.ptr[*pos];
+        if (!((c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9'))) break;
+    }
+    return iv >= 16 && skip_space(f, pos) ? 1 : -1;
+}
+
 /* -----BEGIN label----- base64 -----END label-----. Line breaks may be written as the two characters
  * \n or \r (text inside a script or JSON string). */
 static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *form,
                         uint64_t *der_len, uint64_t *obj_end) {
-    static const struct { const char *label; uint8_t form; } L[] = {
+    static const struct { const char *label; uint8_t form, enc_alg; } L[] = { /* enc_alg: may have a DEK-Info header */
         {"CERTIFICATE-----", QS_KEY_X509_CERTIFICATE}, {"PUBLIC KEY-----", QS_KEY_SPKI},
-        {"RSA PUBLIC KEY-----", QS_KEY_PKCS1_PUBLIC},  {"RSA PRIVATE KEY-----", QS_KEY_PKCS1_PRIVATE},
-        {"PRIVATE KEY-----", QS_KEY_PKCS8_PRIVATE},    {"EC PRIVATE KEY-----", QS_KEY_SEC1_PRIVATE}};
+        {"RSA PUBLIC KEY-----", QS_KEY_PKCS1_PUBLIC},  {"RSA PRIVATE KEY-----", QS_KEY_PKCS1_PRIVATE, QS_ALG_RSA},
+        {"PRIVATE KEY-----", QS_KEY_PKCS8_PRIVATE},    {"EC PRIVATE KEY-----", QS_KEY_SEC1_PRIVATE, QS_ALG_EC_UNSPECIFIED},
+        {"DSA PRIVATE KEY-----", 0, QS_ALG_DSA},       {"ENCRYPTED PRIVATE KEY-----", QS_KEY_PKCS8_ENCRYPTED}};
     if (!lit(f, &pos, "-----BEGIN ")) return 0;
     size_t l = 0;
     while (l < sizeof L / sizeof L[0] && !lit(f, &pos, L[l].label)) l++;
     if (l == sizeof L / sizeof L[0]) return 0;
+    int enc = L[l].enc_alg ? dek_info(f, &pos) : 0;
+    if (enc < 0) return 0;
     uint32_t acc = 0, nb = 0, n = 0, pad = 0, chars = 0;
     for (; pos < f.len && f.ptr[pos] != '-'; pos++) {
+        if (skip_space(f, &pos)) { pos--; continue; }
         uint8_t c = f.ptr[pos];
-        if (c == '\r' || c == '\n' || c == ' ' || c == '\t') continue;
-        if (c == '\\' && f.len - pos > 1 && (f.ptr[pos + 1] == 'n' || f.ptr[pos + 1] == 'r')) { pos++; continue; }
         chars++;
         if (c == '=') { pad++; continue; }
         int v = b64(c);
@@ -489,19 +604,25 @@ static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *f
         }
     }
     if (chars % 4 || pad > 2 || !lit(f, &pos, "-----END ") || !lit(f, &pos, L[l].label)) return 0;
+    if (enc) { /* the label names the algorithm; block ciphers of 8 or 16 bytes */
+        if (n < 32 || n % 8) return 0;
+        in->alg = L[l].enc_alg, in->curve = 0;
+        *form = QS_KEY_PEM_ENCRYPTED, *der_len = n, *obj_end = pos;
+        return ENCRYPTED_SIZE;
+    }
     rd r = *in;
     r.p = der, r.whole = 1;
     uint64_t e = 0;
     uint32_t bits = der_key(&r, 0, n, form, &e);
     if (!bits || e != n || *form != L[l].form) return 0;
-    in->alg = r.alg;
+    in->alg = r.alg, in->curve = r.curve;
     *der_len = n, *obj_end = pos;
     return bits;
 }
 
 qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *found) {
     if (!c || !k || !found || (!f.ptr && f.len)) return QS_RC_BAD_ARG;
-    rd r = {f.ptr, use_asm ? qs_der_header_asm : qs_der_header_c, 0, 0, &c->points, &c->limited};
+    rd r = {f.ptr, use_asm ? qs_der_header_asm : qs_der_header_c, 0, 0, 0, &c->points, &c->limited};
     uint8_t der[PEM_MAX_DER];
     *found = 0;
     for (uint64_t i = c->pos; i < f.len; i++) {
@@ -510,6 +631,7 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
         uint64_t end = 0, start = i, dn = 0;
         uint32_t bits = 0;
         int sn = 0;
+        r.curve = 0;
         memset(k, 0, sizeof *k);
         if (b == 0x30) {
             /* the smallest accepted object is longer than 63 bytes; long-form lengths start 81..84 */
@@ -534,7 +656,7 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
             k->pem = bits != 0;
         }
         if (!bits) continue;
-        k->off = start, k->len = end - start, k->bits = bits, k->alg = r.alg;
+        k->off = start, k->len = end - start, k->bits = bits == ENCRYPTED_SIZE ? 0 : bits, k->alg = r.alg, k->curve = r.curve;
         k->signing = (uint8_t)(sn || i < c->auth_end);
         c->pos = end;
         *found = 1;
@@ -549,8 +671,11 @@ int qs_key_is_private(uint32_t form) {
            form == QS_KEY_SEC1_PRIVATE;
 }
 
+const char *qs_key_curve_name(uint32_t curve) { return curve && curve <= N_CURVES ? CURVES[curve - 1].name : "?"; }
+
 const char *qs_key_form_name(uint32_t form) {
     static const char *const N[] = {"?",           "X509_CERTIFICATE", "SPKI",         "PKCS1_PUBLIC", "PKCS1_PRIVATE",
-                                    "PKCS8_PRIVATE", "CAPI_PUBLIC",      "CAPI_PRIVATE", "CNG_PUBLIC",   "CNG_PRIVATE", "SEC1_PRIVATE"};
+                                    "PKCS8_PRIVATE", "CAPI_PUBLIC",      "CAPI_PRIVATE", "CNG_PUBLIC",   "CNG_PRIVATE", "SEC1_PRIVATE",
+                                    "PKCS8_ENCRYPTED", "PEM_ENCRYPTED", "PKCS12"};
     return form < QS_KEY_FORM_COUNT_ ? N[form] : N[0];
 }

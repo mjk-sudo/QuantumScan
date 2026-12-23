@@ -347,3 +347,19 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 | Type names in the DB are public types of all three builds of the package | VERIFIED with System.Reflection.Metadata | S37 |
 | Names accepted by the `*Utilities` methods, without regard to case | VERIFIED; all 367 names of the signer map are in `corpus/dotnet/bc1.cs`, `bc2.cs` | S37 |
 | `KeyGenerationParameters(SecureRandom, int strength)`: size of the keys in bits; `RsaKeyGenerationParameters(..., int strength, int certainty)` | VERIFIED | S37 |
+
+## 21. More curves and encrypted keys (SPEC D48), sources S38-S42
+
+- **S38** SEC 2 version 2.0 (secg.org/sec2-v2.pdf, SHA-256 87b8f3703364ed5b21ba8582e411cc0cbf477bcaa3f4f45e0d6580d1c00d9952)
+- **S39** RFC 5639 (SHA-256 d19949766009ac82b69e46b09f3a08d712908381300a340d3fa3b1478f4b215e)
+- **S40** RFC 8018 (SHA-256 cf96b02e68216f618ea33b20b49d476edba9d70f2333597ec516629d22971cda); RFC 5958 as in section 13
+- **S41** RFC 7292 (SHA-256 168ce6749ac36f9a03c105e29b968ebe6f0d77cefce0200857f1d82d7de6cbad)
+- **S42** RFC 1421 (SHA-256 a31bb54b9850e3d1c474f66bf1d47b6074496afceb9ff2df43fe55e240098643)
+
+| Fact | Status | Source |
+|---|---|---|
+| secp256k1 p, a, b and OID 1.3.132.0.10 | VERIFIED: the base point lies on the curve; OpenSSL 3.5.4 reads and makes the same keys | S38 2.4.1, A.2.1 |
+| Brainpool P256, P320, P384, P512 r1/t1: p, A, B and OIDs 1.3.36.3.3.2.8.1.1.7 to .14 | VERIFIED the same way | S39 3.4-3.7, 4.1 |
+| EncryptedPrivateKeyInfo; password-based scheme OIDs pkcs-5 1, 3, 4, 6, 10, 11, 13 and pkcs-12PbeIds 1-6 | VERIFIED | RFC 5958 Sec. 3; S40 App. A, C; S41 App. C |
+| PFX: version 3, data or signedData, optional MacData | VERIFIED | S41 Sec. 4 |
+| `Proc-Type: 4,ENCRYPTED`, `DEK-Info: cipher,IV` | VERIFIED; the cipher names OpenSSL writes differ from the RFC's list, so any name is accepted | S42 4.6.1.1, 4.6.1.3 |

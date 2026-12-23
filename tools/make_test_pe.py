@@ -163,6 +163,21 @@ def clr_defs_pe():
     return build([sec(".text", 0x1000, 0x400, 0x400, 0x400, TEXT, bytes(text))], machine=0x14C, magic=0x10B, dirs={14: (0x1000, 72)})
 
 
+def key_locked_pe():
+    """SPEC D48: base points as public keys (SEC 2 v2 2.4.1, RFC 5639 3.4) and encrypted objects whose "ciphertext" is filler"""
+    def tlv(t, *c):
+        c = b"".join(c); n = len(c)
+        return bytes([t]) + (bytes([n]) if n < 128 else b"\x81" + bytes([n])) + c
+    def spki(oid, g): return tlv(0x30, tlv(0x30, bytes.fromhex("06072a8648ce3d0201"), tlv(6, bytes.fromhex(oid))), tlv(3, b"\0\4" + bytes.fromhex(g)))
+    k1 = spki("2b8104000a", "79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8")
+    bp = spki("2b2403030208010107", "8BD2AEB9CB7E57CB2C4B482FFC81B7AFB9DE27E1E3BD23C23A4453BD9ACE3262547EF835C3DAC4FD97F8461A14611DC9C27745132DED8E545C1D54C72F046997")
+    pk = bytes.fromhex("2a864886f70d01")
+    enc = tlv(0x30, tlv(0x30, tlv(6, pk + b"\5\3"), tlv(0x30, tlv(4, b"saltsalt"), tlv(2, b"\5"))), tlv(4, b"\x5A" * 64))
+    pfx = tlv(0x30, tlv(2, b"\3"), tlv(0x30, tlv(6, pk + b"\7\1"), tlv(0xA0, tlv(4, tlv(0x30, b"\5\0" * 40)))))
+    pem = (b"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: DES-CBC,0011223344556677\n\n" + b"d3d3" * 16
+           + b"\n-----END RSA PRIVATE KEY-----\n")
+    return build([sec(".text", 0x1000, 0x200, 0x200, 0x200)]) + b"\0\0".join([b"", k1, bp, enc, pfx, pem, b""])
+
 def key_pe():
     """RSA key objects in the overlay of a small image (SPEC D36; RFC 8017 A.1, RFC 5280 4.1, bcrypt.h,
     StrongName.h). The moduli are made-up odd numbers: no real key. Layout: see test_analyze.c keys()."""
@@ -890,6 +905,7 @@ def main(out):
     case("clr_basic", clr_pe(), "VALID", "NONE", "-", "600")
     case("clr_defs", clr_defs_pe(), "VALID", "NONE", "-", "800")
     case("key_rsa", key_pe(), "VALID", "NONE", "RAW_IN_HEADERS", "400")
+    case("key_locked", key_locked_pe(), "VALID", "NONE", "RAW_IN_HEADERS", "400")
     case("i386_numrva0", build(one, machine=0x14C, magic=0x10B, opt_size=96, num_rva=0), "VALID", "NONE", "-", "600")
     case("i386_opt_short", build(one, machine=0x14C, magic=0x10B, opt_size=95, num_rva=0), "MALFORMED", "OPT_HEADER_TOO_SMALL")
     case("i386_pe32plus", build(one, machine=0x14C), "MALFORMED", "BAD_OPT_MAGIC")

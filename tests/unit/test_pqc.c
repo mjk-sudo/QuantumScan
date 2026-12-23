@@ -158,6 +158,40 @@ static void parameters(void) {
     done();
 }
 
+/* SPEC D48: the curve named by the key wins; without one (older reports) the size names P-256/384/521 */
+static void key_curves(void) {
+    static const struct { const char *n; uint32_t k, bits; } T[] = {{"P-256", 256, 128}, {"P-384", 384, 192}, {"P-521", 521, 256},
+        {"secp256k1", 256, 128}, {"brainpoolP256r1", 256, 128}, {"brainpoolP256t1", 256, 128}, {"brainpoolP320r1", 320, 128},
+        {"brainpoolP320t1", 320, 128}, {"brainpoolP384r1", 384, 192}, {"brainpoolP384t1", 384, 192}, {"brainpoolP512r1", 512, 256},
+        {"brainpoolP512t1", 512, 256}};
+    static const char *const F = "{\"evidence\":[{\"id\":0,\"rule\":{\"id\":1004}%s%s%s},{\"id\":1,\"rule\":{\"id\":1004},\"key_curve\":\"%s\"}],"
+                                 "\"findings\":[{\"id\":0,\"algorithm\":\"EC_UNSPECIFIED\",\"param\":%u,\"evidence\":[%s]}]}";
+    char rep[600];
+    qs_pqc_param p[QS_PQC_MAX_PARAMS];
+    uint32_t cnt = 0;
+    for (size_t i = 0; i < 12; i++) {
+        for (int two = 0; two < 2; two++) {
+            const char *b = T[(i + 1) % 12].n;
+            int n = snprintf(rep, sizeof rep, F, ",\"key_curve\":\"", T[i].n, "\"", b, T[i].k, two ? "0,1" : "0");
+            qs_jv d;
+            QS_REQUIRE(qs_jv_parse(&d, rep, (size_t)n, 0) == 0);
+            cnt = qs_pqc_params(&d, 0, d.v[qs_jv_get(&d, 0, "findings")].first, p, QS_PQC_MAX_PARAMS);
+            QS_CHECK_EQ_U64(cnt, 1 + two);
+            int at = two && strcmp(p[0].name, T[i].n) != 0; /* table order */
+            QS_CHECK(strcmp(p[at].name, T[i].n) == 0 && p[at].bits == T[i].bits && p[at].curve != NULL);
+            if (two) QS_CHECK(strcmp(p[!at].name, b) == 0);
+            qs_jv_free(&d);
+        }
+        int n = snprintf(rep, sizeof rep, F, "", "", "", "P-256", T[i].k, "0");
+        qs_jv d;
+        QS_REQUIRE(qs_jv_parse(&d, rep, (size_t)n, 0) == 0);
+        cnt = qs_pqc_params(&d, 0, d.v[qs_jv_get(&d, 0, "findings")].first, p, QS_PQC_MAX_PARAMS);
+        const char *want = T[i].k == 256 ? "P-256" : T[i].k == 384 ? "P-384" : T[i].k == 521 ? "P-521" : NULL;
+        QS_CHECK(want ? cnt == 1 && strcmp(p[0].name, want) == 0 : cnt == 0);
+        qs_jv_free(&d);
+    }
+}
+
 /* SPEC D36: a finding with param = modulus bits; SP 800-57 Pt1 r5 Table 2 rows and the sizes between them */
 static void rsa_sizes(void) {
     static const struct { uint32_t k, bits; const char *rel, *printed; } T[] = {
@@ -245,4 +279,4 @@ static void refusals(void) {
     fclose(f);
 }
 
-QS_TEST_MAIN(QS_T(roles_and_dates), QS_T(parameters), QS_T(rsa_sizes), QS_T(print_line), QS_T(refusals))
+QS_TEST_MAIN(QS_T(roles_and_dates), QS_T(parameters), QS_T(rsa_sizes), QS_T(key_curves), QS_T(print_line), QS_T(refusals))

@@ -30,7 +30,7 @@ typedef struct qs_pqc_param {
     const char *relation; /* NULL: equal; "at least" / "at most": RSA size between table rows */
 } qs_pqc_param;
 
-#define QS_PQC_MAX_PARAMS 6
+#define QS_PQC_MAX_PARAMS 16
 
 /* Parameters named by finding node f (canonical c of document d), in table order. */
 uint32_t qs_pqc_params(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_param *out, uint32_t max);
