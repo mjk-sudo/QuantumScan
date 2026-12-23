@@ -104,8 +104,8 @@ static void against_interpreter(void) {
 }
 
 /* ---- arguments ---- */
-static const char k_ro[] = "R\0S\0A\0\0\0L\0e\0n\0g\0t\0h\0\0\0\0\x08\0\0D\0H\0P\0U\0B\0L\0I\0C\0B\0L\0O\0B\0\0\0A\0E\0S\0\0\0K\0e\0y\0L\0e\0n\0g\0t\0h\0\0";
-enum { S_RSA = 0, S_LENGTH = 8, S_2048 = 22, S_DHBLOB = 26, S_AES = 52, S_KEYLENGTH = 60 };
+static const char k_ro[] = "R\0S\0A\0\0\0L\0e\0n\0g\0t\0h\0\0\0\0\x08\0\0D\0H\0P\0U\0B\0L\0I\0C\0B\0L\0O\0B\0\0\0A\0E\0S\0\0\0K\0e\0y\0L\0e\0n\0g\0t\0h\0\0\0D\0S\0A\0\0";
+enum { S_RSA = 0, S_LENGTH = 8, S_2048 = 22, S_DHBLOB = 26, S_AES = 52, S_KEYLENGTH = 60, S_DSA = 80 };
 static qs_pe g_pe;
 static qs_buf g_f;
 
@@ -224,6 +224,8 @@ static void meaning32(void) {
 /* ---- finding the calls ---- */
 /* Code at 1000 with "RSA" ... at 2000 and one watched import slot at 3000. S: rel32 to the slot; Rnn: to k_ro + nn;
  * Tnn: to code offset nn. Returns the calls found. */
+static const char *g_api = "BCryptOpenAlgorithmProvider";
+static char g_all[200]; /* every entry: * followed, ? partial, the algorithm; "|" between values of one call */
 static uint32_t flow(const char *hex, uint32_t nops, qs_df_call *first) {
     static uint8_t img[0x800];
     memset(img, 0xCC, sizeof img);
@@ -249,7 +251,7 @@ static uint32_t flow(const char *hex, uint32_t nops, qs_df_call *first) {
     g_pe.num_sections = 2;
     g_pe.sections[0].file_lo = 0x600;
     g_pe.sections[1].va = 0x1000, g_pe.sections[1].backed = 0x600, g_pe.sections[1].characteristics = 0x60000020;
-    qs_df_import im = {0x3000, api("BCryptOpenAlgorithmProvider")};
+    qs_df_import im = {0x3000, api(g_api)};
     qs_code_limits lim = qs_code_limits_default();
     lim.df_imports = &im, lim.n_df_imports = 1;
     uint32_t got = 0;
@@ -258,6 +260,15 @@ static uint32_t flow(const char *hex, uint32_t nops, qs_df_call *first) {
         if (qs_code_analyze(g_f, &g_pe, NULL, NULL, use_asm, &lim, &r) != QS_RC_OK) { QS_CHECK(!"analysis"); return 0; }
         got = r.n_df;
         if (got) *first = r.df[0];
+        char all[200] = "";
+        for (uint32_t i = 0; i < got && i < 8; i++) {
+            qs_df_fact w = qs_df_meaning(g_f, &g_pe, &r.df[i]);
+            snprintf(all + strlen(all), sizeof all - strlen(all), "%s%s%s%s", i ? r.df[i].alt ? "|" : " " : "", r.df[i].followed ? "*" : "",
+                     r.df[i].partial ? "?" : "", w.cls == QS_DF_PUBLIC_KEY ? qs_algorithm_name(w.algorithm) : w.cls == QS_DF_OTHER ? "other" : "-");
+            if (w.bits) snprintf(all + strlen(all), sizeof all - strlen(all), ":%u", w.bits);
+        }
+        if (use_asm) QS_CHECK(strcmp(all, g_all) == 0);
+        snprintf(g_all, sizeof g_all, "%s", all);
         qs_code_free(&r);
     }
     return got;
@@ -276,14 +287,89 @@ static void call_sites(void) {
     one("488D15R00 E8T13 C3 FF25S", 0, 1, QS_DF_PUBLIC_KEY, 0x1007);           /* through an import thunk */
     one("488D15R00 FF25S", 0, 1, QS_DF_PUBLIC_KEY, 0x1007);                    /* a tail jump */
     one("FF25S", 0, 0, 0, 0);                                                 /* only the thunk */
-    one("488D15R52 85C0 7507 488D15R00 FF15S C3", 0, 1, QS_DF_UNDETERMINED, 0x1012); /* two values meet at the call */
+    one("488D15R52 85C0 7507 488D15R00 FF15S C3", 0, 2, QS_DF_PUBLIC_KEY, 0x1012); /* two values meet at the call */
     one("488D15R00 85C0 7506 FF15S C3", 0, 1, QS_DF_PUBLIC_KEY, 0x100B);       /* a branch away changes nothing */
-    one("488D15R00 FF15S 488D05T07 C3", 0, 1, QS_DF_UNDETERMINED, 0x1007);     /* the address of the call is taken */
+    one("488D15R00 FF15S 488D05T07 C3", 0, 1, QS_DF_PUBLIC_KEY, 0x1007);       /* the address of the call is taken */
     one("488D15R00 N FF15S C3", QS_DF_MAX_BACK - 1, 1, QS_DF_PUBLIC_KEY, 0x1007 + QS_DF_MAX_BACK - 1);
-    one("488D15R00 N FF15S C3", QS_DF_MAX_BACK, 1, QS_DF_UNDETERMINED, 0x1007 + QS_DF_MAX_BACK);
+    one("488D15R00 N FF15S C3", QS_DF_MAX_BACK, 1, QS_DF_PUBLIC_KEY, 0x1007 + QS_DF_MAX_BACK);
     one("488D15R00 FF15S FF15S C3", 0, 2, QS_DF_PUBLIC_KEY, 0x1007);
     one("E9T12 FF15S C3 FF15S E9T05", 0, 2, QS_DF_UNDETERMINED, 0x1005); /* decoded in the other order */
     one("488BCA C3", 0, 0, 0, 0);
+}
+
+/* SPEC D45: values from before a jump and from callers. The function under test is at code offset 20 (0x14). */
+static void way(const char *hex, const char *want) {
+    qs_df_call c;
+    flow(hex, 0, &c);
+    if (strcmp(g_all, want) != 0) printf("  [%s] got '%s', want '%s'\n", hex, g_all, want);
+    QS_CHECK(strcmp(g_all, want) == 0);
+}
+#define PAD "CCCCCCCCCCCCCC"
+static void paths(void) {
+    way("488D15R80 85C0 7507 488D15R00 FF15S C3", "*RSA|*DSA");
+    way("488D15R52 85C0 7507 488D15R00 FF15S C3", "*RSA|*other");
+    way("488D15R00 85C0 7507 488D15R00 FF15S C3", "*RSA");                                    /* the same on both ways */
+    way("488D15R00 85C0 7502 FFD0 FF15S C3", "*?RSA");                                        /* a call destroys it on one way */
+    way("488D15R00 85C0 9090 75FA FF15S C3", "*RSA");                                         /* a loop */
+    way("488D15R00 85C0 4883C201 75F8 FF15S C3", "*?-|*?other|*?-|*?other|*?-|*?-");            /* a loop that moves the pointer on: stops, says so */
+    way("4883EC28 FF15S C3", "-");                                                            /* from outside: the entry point */
+    way("488D15R00 E8T20 C3 " PAD " 4883EC28 FF15S C3", "*RSA");                              /* a parameter */
+    way("488D15R00 E9T20 C3 " PAD " 4883EC28 FF15S C3", "*RSA");                              /* a tail call */
+    way("488D15R00 E8T30 488D15R52 E8T30 C3 CCCCCCCCCC 4883EC28 FF15S C3", "*RSA|*other");    /* two callers */
+    way("488D15R00 E8T20 C3 " PAD " 4883EC28 FFD0 FF15S C3", "-");                            /* gone after a call */
+    way("488D15R00 E8T20 C3 " PAD " 53 488BDA 85C0 7402 9090 488BD3 FF15S 5B C3", "*RSA");    /* kept in another register */
+    way("488D15R00 E8T27 488D0DT27 C3 " PAD " 4883EC28 FF15S C3", "*?RSA");                   /* its address is taken: other callers */
+    /* a stack slot across a jump */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488B542420 FF15S C3", "*RSA");
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488901 488B542420 FF15S C3", "-");      /* a store that may hit it */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 4889442424 488B542420 FF15S C3", "-");  /* half of it overwritten */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 C644242000 488B542420 FF15S C3", "-");  /* a byte of it */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 FFD0 488B542420 FF15S C3", "-");        /* a call may change it */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 4889442428 488B542420 FF15S C3", "*RSA"); /* the slot beside it */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488901 4889442430 488B542420 FF15S C3", "-"); /* ... and one that does not after it */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 4889442424 4889442428 488B542420 FF15S C3", "-"); /* half, then that half's record goes */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488944241C 488B542420 FF15S C3", "-");  /* the other half */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 0F11442420 488B542420 FF15S C3", "-");  /* an XMM register */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 CD29 488B542420 FF15S C3", "-");        /* does not go on */
+    /* 32-bit copies: the constant is cut, so it is no address any more */
+    way("488D15R00 E8T20 C3 " PAD " 8BC2 85C9 7402 9090 8BD0 FF15S C3", "*-");
+    way("488D15R00 E8T20 C3 " PAD " 8BC2 8BD0 FF15S C3", "*-");
+    way("488D15R00 E8T20 C3 " PAD " 8BC2 4883C001 488BD0 FF15S C3", "-");                     /* cut, then added to: not followed */
+    way("488D15R00 E8T40 E8T30 C3 CCCCCCCCCCCCCCCCCCCCCCCC C3 CCCCCCCCCCCCCCCCCC FF15S C3", "*RSA"); /* calls to falling addresses */
+    /* a key size belongs to one way: not reported beside two algorithms */
+    g_api = "BCryptGenerateKeyPair";
+    way("B9E1000000 85C0 7505 B9D1020000 41B800080000 FF15S C3", "*DSA|*RSA");
+    way("41B800080000 85C0 7506 41B800080000 B9E1000000 FF15S C3", "*RSA:2048");
+    way("41B800080000 85C0 7506 41B8000C0000 B9E1000000 FF15S C3", "RSA");                    /* two sizes: none is named */
+    g_api = "BCryptOpenAlgorithmProvider";
+    /* a slot of the caller */
+    way("488D05R00 4889442428 E8T24 C3 CCCCCCCCCCCC 488B542430 FF15S C3", "*RSA");
+}
+
+/* the counts and the list for calls with several values */
+static void written(void) {
+    static const uint8_t alg[] = {S_RSA, S_RSA, S_DSA, S_AES, S_AES, S_LENGTH};
+    /* calls: {RSA, RSA, DSA, AES}, {AES}, {AES, partial}, {AES, no constant string} */
+    qs_df_call v[8];
+    memset(v, 0, sizeof v);
+    image(0);
+    for (int i = 0; i < 8; i++) {
+        v[i].api = api("BCryptOpenAlgorithmProvider"), v[i].followed = i != 4, v[i].a[1].known = 1;
+        v[i].rva = i < 4 ? 1 : (uint32_t)(i < 7 ? i : 6);
+        v[i].alt = (uint8_t)(i < 4 ? i : i == 7);
+        v[i].a[1].v = 0x140002000u + (i < 4 ? alg[i] : i == 7 ? 0u - 0x2000u : S_AES);
+    }
+    v[5].partial = 1;
+    qs_json j;
+    qs_json_init(&j, 0, 0);
+    QS_CHECK(qs_df_write(&j, g_f, &g_pe, v, 8, 0) == QS_RC_OK && qs_json_finish(&j) == QS_RC_OK);
+    static const char want[] = "{\"calls\":4,\"public_key\":1,\"key_size_only\":0,\"other_algorithm\":1,\"undetermined\":2,\"truncated\":false,\"listed\":["
+        "{\"rva\":1,\"api\":\"BCryptOpenAlgorithmProvider\",\"algorithm\":\"RSA\",\"followed\":true,\"reachable\":false},"
+        "{\"rva\":1,\"api\":\"BCryptOpenAlgorithmProvider\",\"algorithm\":\"DSA\",\"followed\":true,\"reachable\":false},"
+        "{\"rva\":5,\"api\":\"BCryptOpenAlgorithmProvider\",\"reachable\":false},{\"rva\":6,\"api\":\"BCryptOpenAlgorithmProvider\",\"reachable\":false}]}";
+    if (strcmp(j.buf, want) != 0) printf("  %s\n", j.buf);
+    QS_CHECK(strcmp(j.buf, want) == 0);
+    qs_json_free(&j);
 }
 
 /* ---- the report ---- */
@@ -301,6 +387,9 @@ static const char *check(const char *cc, qs_report_view *v) {
     ",\"undetermined\":" #un ",\"truncated\":false,\"listed\":[" l "]}"
 #define C1 "{\"rva\":4096,\"api\":\"CryptGenKey\",\"algorithm\":\"RSA\",\"key_bits\":2048,\"reachable\":true}"
 #define C2 "{\"rva\":4200,\"api\":\"NCryptSetProperty\",\"key_bits\":2048,\"reachable\":false}"
+#define F1 "{\"rva\":4096,\"api\":\"CryptGenKey\",\"algorithm\":\"RSA\",\"followed\":true,\"reachable\":true}"
+#define F2 "{\"rva\":4096,\"api\":\"CryptGenKey\",\"algorithm\":\"DSA\",\"followed\":true,\"reachable\":true}"
+#define F0 "{\"rva\":4096,\"api\":\"CryptGenKey\",\"algorithm\":\"DSA\",\"reachable\":true}"
 #define C3 "{\"rva\":4300,\"api\":\"NCryptImportKey\",\"reachable\":false}"
 static void report_check(void) {
     qs_report_view v;
@@ -308,6 +397,7 @@ static void report_check(void) {
     if (w) printf("  %s\n", w);
     QS_CHECK(w == NULL);
     QS_CHECK(check(CC(2, 0, 0, 2, 0, ""), &v) == NULL);
+    QS_CHECK(check(CC(1, 1, 0, 0, 0, F1 "," F2), &v) == NULL); /* one call, two algorithms */
     static const char *const bad[] = {
         "[]", CC(5, 1, 1, 2, 2, C1 "," C2 "," C3), CC(4, 1, 1, 2, 1, C1 "," C2 "," C3), CC(5, 1, 1, 2, 1, C1 "," C2), CC(5, 2, 0, 2, 1, C1 "," C2 "," C3),
         CC(5, 0, 2, 2, 1, C1 "," C2 "," C3), CC(5, 1, 0, 2, 2, C1 "," C2 "," C3), CC(5, 1, 1, 2, 1, C2 "," C1 "," C3),
@@ -319,6 +409,9 @@ static void report_check(void) {
         CC(1, 1, 0, 0, 0, "{\"rva\":4096,\"api\":\"CryptGenKey\",\"algorithm\":\"RSA\",\"x\":1,\"reachable\":true}"),
         CC(1, 1, 0, 0, 0, "{\"rva\":4097,\"api\":\"CryptGenKey\",\"algorithm\":\"RSA\",\"reachable\":true}"),  /* no evidence there */
         CC(1, 1, 0, 0, 0, "{\"rva\":4200,\"api\":\"CryptGenKey\",\"algorithm\":\"RSA\",\"reachable\":true}"), /* other evidence */
+        CC(2, 2, 0, 0, 0, F1 "," F2), CC(1, 1, 0, 0, 0, F1 "," F1), CC(1, 1, 0, 0, 0, F1 "," F0), CC(1, 1, 0, 0, 0, C1 "," F2),
+        CC(1, 0, 0, 0, 1, "{\"rva\":4096,\"api\":\"CryptGenKey\",\"followed\":true,\"reachable\":true}"),
+        CC(1, 1, 0, 0, 0, "{\"rva\":4096,\"api\":\"CryptGenKey\",\"algorithm\":\"RSA\",\"followed\":false,\"reachable\":true}"),
         CC(20000, 0, 0, 20000, 0, ""), CC(2, 0, 0, 0, 2, C3 "," C3)};
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         w = check(bad[i], &v);
@@ -327,4 +420,4 @@ static void report_check(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(call_sites), QS_T(report_check))
+QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(call_sites), QS_T(paths), QS_T(written), QS_T(report_check))

@@ -301,6 +301,8 @@ Source: UPX 5.3.1, official release `upx-5.3.1-src.tar.xz` (github.com/upx/upx, 
 | Key size in the upper 16 bits of CryptGenKey's dwFlags | VERIFIED | um/wincrypt.h KEY_LENGTH_MASK 0xFFFF0000, RSA1024BIT_KEY 0x04000000 |
 | Key length properties "Length" (NCrypt), "KeyLength" (BCrypt) | VERIFIED | um/ncrypt.h:804, shared/bcrypt.h:296 |
 
+Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-598, legacy DSA 627-630.
+
 ## 17. Keys other than RSA (SPEC D43), source S34
 
 | Fact | Status | Source |

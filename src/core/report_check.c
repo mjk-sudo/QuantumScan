@@ -89,18 +89,25 @@ static const char *check_calls(const qs_jv *d, uint32_t b, uint32_t ev, qs_repor
     if (n[0] != n[1] + n[2] + n[3] + n[4]) return "crypto_calls sum";
     uint32_t l = qs_jv_get(d, b, "listed");
     uint64_t want = n[0] - n[3];
-    if (!l || d->v[l].type != QS_JV_ARR || d->v[l].count != (want < QS_DF_MAX_LISTED ? want : QS_DF_MAX_LISTED)) return "crypto_calls list length";
+    if (!l || d->v[l].type != QS_JV_ARR || d->v[l].count > QS_DF_MAX_LISTED) return "crypto_calls list length";
     int64_t last = -1;
+    uint32_t prev = 0;
     uint32_t e = d->v[ev].first; /* evidence is not in address order: searched from the start for each call */
     for (uint32_t s = d->v[l].first; s; s = d->v[s].next) {
-        uint32_t a = qs_jv_get(d, s, "rva"), p = qs_jv_get(d, s, "api"), g = qs_jv_get(d, s, "algorithm"), k = qs_jv_get(d, s, "key_bits");
+        uint32_t a = qs_jv_get(d, s, "rva"), p = qs_jv_get(d, s, "api"), g = qs_jv_get(d, s, "algorithm"), k = qs_jv_get(d, s, "key_bits"), w = qs_jv_get(d, s, "followed");
         int known = 0;
         for (uint32_t i = 0; qs_df_api_name(i); i++) known |= p && qs_jv_str_is(d, p, qs_df_api_name(i));
-        if (d->v[s].type != QS_JV_OBJ || d->v[s].count != 3u + (g != 0) + (k != 0) || !known || !is_bool(d, qs_jv_get(d, s, "reachable")))
+        if (d->v[s].type != QS_JV_OBJ || d->v[s].count != 3u + (g != 0) + (k != 0) + (w != 0) || (w && (d->v[w].type != QS_JV_TRUE || !(g || k))) || !known || !is_bool(d, qs_jv_get(d, s, "reachable")))
             return "crypto_calls item";
-        if (!is_u(d, a, 0xFFFFFFFFu) || (int64_t)d->v[a].u <= last || (k && (!is_u(d, k, 65535) || d->v[k].u < 128))) return "crypto_calls value";
-        last = (int64_t)d->v[a].u;
-        got[g ? 0 : k ? 1 : 2]++;
+        if (!is_u(d, a, 0xFFFFFFFFu) || (int64_t)d->v[a].u < last || (k && (!is_u(d, k, 65535) || d->v[k].u < 128))) return "crypto_calls value";
+        if ((int64_t)d->v[a].u == last) { /* another value for the same call: only algorithms, each once */
+            uint32_t pg = qs_jv_get(d, prev, "algorithm"), pk = qs_jv_get(d, prev, "key_bits");
+            if (!w || !g || !pg || !qs_jv_get(d, prev, "followed")) return "crypto_calls alternative";
+            char x[32];
+            qs_jv_str_copy(d, g, x, sizeof x);
+            if (qs_jv_str_is(d, pg, x) && (pk ? d->v[pk].u : 0) == (k ? d->v[k].u : 0)) return "crypto_calls alternative";
+        } else got[g ? 0 : k ? 1 : 2]++;
+        last = (int64_t)d->v[a].u, prev = s;
         if (!g) continue;
         int alg = 0, found = 0;
         for (uint32_t i = 1; i < QS_ALG_COUNT_; i++) alg |= qs_jv_str_is(d, g, qs_algorithm_name(i));
@@ -111,7 +118,7 @@ static const char *check_calls(const qs_jv *d, uint32_t b, uint32_t ev, qs_repor
         }
         if (!found) return "crypto_calls without evidence";
     }
-    if (got[0] > n[1] || got[1] > n[2] || got[2] > n[4] || (d->v[l].count == want && (got[0] != n[1] || got[1] != n[2])))
+    if (got[0] > n[1] || got[1] > n[2] || got[2] > n[4] || (d->v[l].count < QS_DF_MAX_LISTED && (got[0] != n[1] || got[1] != n[2] || got[0] + got[1] + got[2] != want)))
         return "crypto_calls counts and list";
     v->calls = b;
     return NULL;

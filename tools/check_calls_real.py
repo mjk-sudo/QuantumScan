@@ -10,7 +10,9 @@ for n, l, w, b in [('rax','eax','ax','al'),('rcx','ecx','cx','cl'),('rdx','edx',
 for i in range(8, 16):
     for s in ('', 'd', 'w', 'b'): R[f'r{i}{s}'] = f'r{i}'
 ALG = {'RSA':'RSA','RSA_SIGN':'RSA','DH':'FFDH','DSA':'DSA','ECDSA':'ECDSA','ECDH':'ECDH','ECDSA_P256':'ECDSA','ECDSA_P384':'ECDSA','ECDSA_P521':'ECDSA','ECDH_P256':'ECDH','ECDH_P384':'ECDH','ECDH_P521':'ECDH',
-       'RSAPUBLICBLOB':'RSA','RSAPRIVATEBLOB':'RSA','RSAFULLPRIVATEBLOB':'RSA','CAPIPUBLICBLOB':'RSA','CAPIPRIVATEBLOB':'RSA','DHPUBLICBLOB':'FFDH','DHPRIVATEBLOB':'FFDH','DSAPUBLICBLOB':'DSA','DSAPRIVATEBLOB':'DSA'}
+       'RSAPUBLICBLOB':'RSA','RSAPRIVATEBLOB':'RSA','RSAFULLPRIVATEBLOB':'RSA','CAPIPUBLICBLOB':'RSA','CAPIPRIVATEBLOB':'RSA','DHPUBLICBLOB':'FFDH','DHPRIVATEBLOB':'FFDH','DSAPUBLICBLOB':'DSA','DSAPRIVATEBLOB':'DSA',
+       'ECCPUBLICBLOB':'EC_UNSPECIFIED','ECCPRIVATEBLOB':'EC_UNSPECIFIED','ECCFULLPUBLICBLOB':'EC_UNSPECIFIED','ECCFULLPRIVATEBLOB':'EC_UNSPECIFIED','CAPIDHPUBLICBLOB':'FFDH','CAPIDHPRIVATEBLOB':'FFDH',
+       'CAPIDSAPUBLICBLOB':'DSA','CAPIDSAPRIVATEBLOB':'DSA','V2CAPIDSAPUBLICBLOB':'DSA','V2CAPIDSAPRIVATEBLOB':'DSA'}
 IDARG = {'BCryptOpenAlgorithmProvider': 1, 'NCryptCreatePersistedKey': 2, 'NCryptImportKey': 2, 'BCryptImportKeyPair': 2, 'CryptGenKey': 1, 'BCryptGenerateKeyPair': 0}
 SIZEARG = {'BCryptGenerateKeyPair': 2, 'CryptGenKey': 2, 'NCryptSetProperty': 2, 'BCryptSetProperty': 2}
 CAPI = {0x2400:'RSA',0xa400:'RSA',0x2200:'DSA',0xaa01:'FFDH',0xaa02:'FFDH',0xaa05:'ECDH',0xae06:'ECDH',0x2203:'ECDSA'}
@@ -91,7 +93,7 @@ def main():
         if not c or 'unpacked' in r['canonical']: continue
         for k, v in c.items():
             if isinstance(v, int): tot[k] = tot.get(k, 0) + v
-        jobs += [(r['run_metadata']['input_path'], x, dumpbin) for x in c['listed'] if 'algorithm' in x or 'key_bits' in x]
+        jobs += [(r['run_metadata']['input_path'], x, dumpbin) for x in c['listed'] if ('algorithm' in x or 'key_bits' in x) and not x.get('followed')] # followed: check_calls_paths.py
     print(tot, 'calls with a claim:', len(jobs), flush=True)
     random.Random(42).shuffle(jobs); n = {}
     with ThreadPoolExecutor(6) as ex:

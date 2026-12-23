@@ -1,0 +1,103 @@
+"""SPEC D45: every listed call whose value was "followed" through jumps or from a calling function, checked again.
+usage: check_calls_paths.py REPORT_DIR DUMPBIN [max megabytes per file]
+Independent of the scanner: goes backwards, instruction by instruction, through dumpbin's disassembly TEXT of the
+whole file, over jumps, fall-through and direct callers, and collects the constants that reach the argument.
+A claim agrees if its algorithm is among them. Memory is assumed to survive calls here, unlike in the scanner."""
+import bisect, collections, glob, json, os, re, struct, subprocess, sys
+from concurrent.futures import ProcessPoolExecutor
+HERE = os.path.dirname(os.path.abspath(__file__))
+src = open(os.path.join(HERE, 'check_calls_real.py'), encoding='utf-8').read().split('def trace64')[0]
+exec(src)  # tables (names, constants) and file reading; nothing of the tracing
+HEX = r'[0-9A-F]+h?'
+def mem(a):  # '[reg+disp]' -> (reg, disp)
+    m = re.fullmatch(r'(?:[re]s:|ss:)?\[(\w+)(?:([+-])([0-9A-F]+h?))?\]', a)
+    return (R.get(m[1], 'rsp' if m[1] in ('rsp', 'esp') else None), (num(m[3]) if m[3] else 0) * (-1 if m[2] == '-' else 1)) if m else None
+def reg(a): return 'rsp' if a in ('rsp', 'esp') else R.get(a)
+VOL64 = {'rax', 'rcx', 'rdx', 'r8', 'r9', 'r10', 'r11'}; VOL32 = {'rax', 'rcx', 'rdx'}
+def step(loc, op, a, w, is64):  # loc after the instruction -> loc before it, ('=', constant), or None
+    p = [x.strip() for x in a.split(',')]; dst = p[0] if p else ''
+    s = p[1] if len(p) > 1 else ''
+    if loc[0] == 'm' and loc[1] == 'rsp':
+        if op == 'push':
+            if loc[2] == 0:
+                if re.fullmatch(HEX, dst): return '=', num(dst)
+                if reg(dst): return ('r', reg(dst))
+                m = mem(dst); return ('m', *m) if m and m[0] else None
+            return ('m', 'rsp', loc[2] - w)
+        if op == 'pop': loc = ('m', 'rsp', loc[2] + w)
+        elif op in ('sub', 'add') and reg(dst) == 'rsp' and re.fullmatch(HEX, s): return ('m', 'rsp', loc[2] + num(s) * (-1 if op == 'sub' else 1))
+        elif op == 'mov' and reg(dst) == 'rsp': return ('m', reg(s), loc[2]) if reg(s) else None
+        elif op == 'lea' and reg(dst) == 'rsp': m = mem(s); return ('m', m[0], m[1] + loc[2]) if m and m[0] else None
+        elif op == 'call' and not is64: return ('m', 'rsp', loc[2])
+    base = loc[1]
+    if op == 'call': return None if base in (VOL64 if is64 else VOL32) else loc
+    if op == 'mov' and loc[0] == 'm' and mem(dst) == (loc[1], loc[2]):
+        if re.fullmatch(HEX, s): return '=', num(s)
+        return ('r', reg(s)) if reg(s) else None
+    if op in ('cmp', 'test', 'push', 'nop') or op[0] == 'j' or reg(dst) != base: return loc
+    off = loc[2] if loc[0] == 'm' else 0
+    if op == 'mov' and reg(s): return ('m', reg(s), off) if loc[0] == 'm' else ('r', reg(s))
+    if loc[0] == 'm':
+        m = mem(s) if op == 'lea' else None
+        if m and m[0]: return ('m', m[0], m[1] + off)
+        if op in ('sub', 'add') and re.fullmatch(HEX, s): return ('m', base, off + num(s) * (-1 if op == 'sub' else 1))
+        return None
+    if op in ('xor', 'sub') and dst == s: return '=', 0
+    if op == 'mov' and re.fullmatch(HEX, s): return '=', num(s)
+    if op == 'lea' and re.fullmatch(r'\[' + HEX + r'\]', s): return '=', num(s[1:-1])
+    if op == 'mov': m = mem(s); return ('m', *m) if m and m[0] else ('g', s) if re.fullmatch(r'(ds:)?\[' + HEX + r'\]', s) else None
+    return None
+def module(job):
+    path, calls, dumpbin = job; b = open(path, 'rb').read(); is64, base, secs = pe(b); w = 8 if is64 else 4
+    t = subprocess.run([dumpbin, '-nologo', '-disasm:nobytes', path], capture_output=True, text=True, errors='replace').stdout
+    A, I, P = [], [], collections.defaultdict(list)
+    for m in re.finditer(r'^  ([0-9A-F]{8,16}): (\w+)[ ]*(.*?)[ ]*$', t, re.M):
+        a, op, x = int(m[1], 16), m[2], re.sub(r'\b(qword|dword|word|byte) ptr ', '', m[3])
+        if op in ('rep', 'repne', 'lock', 'bnd', 'notrack'): op, _, x = x.partition(' '); x = x.strip()
+        if (op[0] == 'j' or op == 'call') and re.fullmatch(r'[0-9A-F]{8,16}', x): P[int(x, 16)].append((len(A), op == 'call'))
+        A.append(a); I.append((op, x))
+    out = []
+    for c in calls:
+        i = bisect.bisect_left(A, base + c['rva']); vals, seen = set(), set()
+        if i == len(A) or A[i] != base + c['rva']: out.append((path, c, 'not in the text')); continue
+        tail = I[i][0] == 'jmp'; args = [IDARG[c['api']]] + ([0] if c['api'] == 'BCryptImportKeyPair' else [])
+        for k in args:
+            loc = ('r', ['rcx', 'rdx', 'r8', 'r9'][k]) if is64 else ('m', 'rsp', 4 * (k + tail)); work = [(i, loc)]
+            while work and len(seen) < 60000:
+                j, l = work.pop()
+                if (j, l) in seen: continue
+                seen.add((j, l)); prev = list(P.get(A[j], ()))
+                if j and I[j - 1][0] not in ('jmp', 'ret', 'int'): prev.append((j - 1, None))
+                for q, call in prev:
+                    n = l
+                    if call is None: n = step(l, *I[q], w, is64)
+                    elif call and l[0] == 'm' and l[1] == 'rsp': n = ('m', 'rsp', l[2] - w)
+                    if n is None: continue
+                    if n[0] == '=': vals.add(n[1])
+                    elif n[0] == 'g':
+                        o = off(secs, num(n[1].split('[')[1][:-1]) - base); vals.add(struct.unpack_from('<Q' if is64 else '<I', b, o)[0]) if o else None
+                    else: work.append((q, n))
+        got = set()
+        for v in vals:
+            if c['api'] == 'CryptGenKey': got.add(CAPI.get(v))
+            elif v in HANDLE: got.add(HANDLE[v])
+            else: got.add(ALG.get(wide(b, secs, base, v)))
+        out.append((path, c, 'agree' if c.get('algorithm') in got else 'NOT CONFIRMED', sorted(map(str, got)), len(seen)))
+    return out
+def main():
+    top = float(sys.argv[3]) if len(sys.argv) > 3 else 1e9; jobs = {}
+    for f in glob.glob(os.path.join(sys.argv[1], '**', '*.json'), recursive=True):
+        r = json.load(open(f, encoding='utf-8')); cc = r.get('canonical', {}).get('crypto_calls')
+        if cc and 'unpacked' not in r['canonical']:
+            l = [x for x in cc['listed'] if x.get('followed') and 'algorithm' in x]
+            if l: jobs[r['run_metadata']['input_path']] = l
+    big = [p for p in jobs if os.path.getsize(p) > top * 1e6]
+    work = sorted(((p, l, sys.argv[2]) for p, l in jobs.items() if p not in big), key=lambda x: -os.path.getsize(x[0])); n = collections.Counter()
+    with ProcessPoolExecutor(5) as ex:
+        for res in ex.map(module, work):
+            for r in res:
+                n[r[2]] += 1
+                if r[2] != 'agree': print(r[2], r[0][-45:], hex(r[1]['rva']), r[1]['api'], r[1].get('algorithm'), *r[3:])
+    print(f'{len(work)} files, {dict(n)}; left out as too big: {len(big)} files, {sum(len(jobs[p]) for p in big)} calls')
+    sys.exit(any(k != 'agree' for k in n))
+if __name__ == '__main__': main()

@@ -271,7 +271,7 @@ It needs the Debug build; steps 3, 7 and 11 are skipped if the corpus samples ar
 | Change impact | `--compare OLD NEW` | unit tests for each kind of change; two real crypt32 builds from WinSxS |
 
 Likely question: *is the call graph complete?* No. Calls through registers or function pointers
-are counted but not followed, so "no path" never means "unreachable". Data flow is not done.
+are counted but not followed, so "no path" never means "unreachable". Data flow is followed only for the arguments of eight Windows crypto functions.
 
 ## 10. Post-quantum assessment (SPEC D30): questions a cryptographer will ask
 

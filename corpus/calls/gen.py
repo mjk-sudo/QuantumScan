@@ -29,7 +29,14 @@ c='''#include <windows.h>
 #include <wincrypt.h>
 volatile ULONG_PTR g_sink; DWORD *volatile g_ptr; UCHAR g_buf[64];
 __declspec(noinline) void change(DWORD *n) { if (g_sink) *n = (DWORD)g_sink; }
+__declspec(noinline) int w_open(LPCWSTR a) { BCRYPT_ALG_HANDLE h=0; int r=BCryptOpenAlgorithmProvider(&h,a,0,0); g_sink=(ULONG_PTR)h; return r; }
+__declspec(noinline) int w_size(ULONG_PTR p, DWORD n) { BCRYPT_KEY_HANDLE k=0; int r=BCryptGenerateKeyPair((BCRYPT_ALG_HANDLE)p,&k,n,0); g_sink=(ULONG_PTR)k; return r; }
+__declspec(noinline) int w_deep(ULONG_PTR p, LPCWSTR a) { NCRYPT_KEY_HANDLE k=0; int r=0; if (p&1) r=1; if (p) r+=NCryptCreatePersistedKey(p,&k,a,L"name",0,0); return r; }
+__declspec(noinline) int w_mid(ULONG_PTR p, LPCWSTR a) { return w_deep(p+1,a)+1; }
 '''
+# wrappers: what their callers pass (SPEC D45); 'other' stands for an algorithm that is only counted
+W={'w_open':['BCryptOpenAlgorithmProvider',[['RSA',None],['DSA',None]]],'w_size':['BCryptGenerateKeyPair',[[None,3072]]],'w_deep':['NCryptCreatePersistedKey',[['ECDSA',384],['RSA',None]]]}
+U='w_open(L"RSA")+w_open(L"DSA")+w_open(L"AES")+w_size(p,3072)+w_mid(p,L"ECDSA_P384")+w_mid(p,L"RSA")'
 for i,t in enumerate(T): c+=f'__declspec(noinline) int f{i:03d}(ULONG_PTR p) {{ {t[0]} }}\n'
-c+='int main(void) { int r = 0; ULONG_PTR p = g_sink;\n'+''.join(f'  r += f{i:03d}(p);\n' for i in range(len(T)))+'  return r; }\n'
-open('t.c','w').write(c); json.dump([t[1:] for t in T],open('t.json','w'))
+c+='int main(void) { int r = 0; ULONG_PTR p = g_sink;\n'+''.join(f'  r += f{i:03d}(p);\n' for i in range(len(T)))+'  r += '+U+';\n  return r; }\n'
+open('t.c','w').write(c); json.dump([t[1:] for t in T],open('t.json','w')); json.dump(W,open('w.json','w'))

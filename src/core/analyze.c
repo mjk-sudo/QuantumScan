@@ -411,11 +411,17 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         const qs_df_call *h = &code->df[i];
         qs_df_fact w = qs_df_meaning(f, &a->pe, h);
         if (w.cls != QS_DF_PUBLIC_KEY) continue;
+        int again = 0; /* two values of one call can mean the same */
+        for (uint32_t e = i; e > 0 && code->df[e].alt && !again; e--) {
+            qs_df_fact q = qs_df_meaning(f, &a->pe, h - (i - e + 1));
+            again = q.cls == QS_DF_PUBLIC_KEY && q.algorithm == w.algorithm && q.bits == w.bits;
+        }
+        if (again) continue;
         qs_evidence ev;
         memset(&ev, 0, sizeof ev);
         if (qs_pe_rva_to_loc(&a->pe, h->rva, &ev.loc) != QS_RC_OK) continue;
         ev.kind = QS_EV_CALL_ARGUMENT;
-        ev.strength = (uint8_t)(w.writable ? QS_STR_MODERATE : QS_STR_STRONG);
+        ev.strength = (uint8_t)(w.writable || h->followed ? QS_STR_MODERATE : QS_STR_STRONG);
         ev.rule_id = QS_RULE_CALL_ARGUMENT;
         ev.rule_version = 1;
         ev.length = h->ilen;
@@ -423,6 +429,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         char text[128];
         int n = snprintf(text, sizeof text, "%s is passed %s", qs_df_api_name(h->api), qs_algorithm_name(w.algorithm));
         if (w.bits) snprintf(text + n, sizeof text - (size_t)n, ", %u bits", w.bits);
+        if (h->followed) strcat_s(text, sizeof text, " on a path through the code");
         if (w.writable) strcat_s(text, sizeof text, " (name in writable data)");
         uint32_t idx;
         rc = qs_model_add_evidence(m, &ev, text, &idx);

@@ -552,3 +552,12 @@ listed (all are counted in `sinks_total`). A path longer than 256 steps is cut
 - Planted bugs: 28 of 33 caught at first (one did not compile), 33 of 33 after more tests.
 - Debug 44/44, Release 41/41, ASan 44/44, corpus 48/48, 252 post-quantum assessments recomputed with 0 mismatches.
 - Not covered: tables in another order or made at run time, SLH-DSA code without a name or OID, use of the algorithm.
+
+## Values from other paths and callers (SPEC D45, 2026-12-23)
+
+- Measured first where values were lost in the 827 undetermined calls of the 570 files of D42: about 280 at a join of two paths, about 150 in parameters, about 150 had a known constant that names no single algorithm (or, for 57 EC blobs, one not in the table).
+- Same 570 files now: undetermined 827 -> 655 (41% -> 33%), public-key 376 -> 508, other algorithm 775 -> 814, size only 35 -> 37. No earlier claim lost; 46 findings are new and 5 went from UNRESOLVED to SUPPORTED.
+- `tools/check_calls_paths.py` (backwards through dumpbin's text of the whole file, no shared tracing code): all 122 followed claims agree. Control with every algorithm replaced by a wrong one (116 claims): 91 refused, 25 not, so the check is not strict for a call that can take several algorithms. `tools/check_calls_real.py`: 467 of 468 direct claims agree, the other is the known BioIso.exe case.
+- `corpus/calls` has wrapper functions now: 48 of 48 as in the source in all six builds. The first run missed one: a 32-bit register copy (`mov r8d, edx`); now followed.
+- Planted bugs: 25 of 45 caught at first, after more tests 37 of 45. A count of 45 of 45 in between was wrong: the test needs 15 s for the interpreter comparison, so the runs had only timed out. Left: the two work limits, a 32-bit tail jump, and checks that others repeat.
+- Worst case built by hand (5.3 MB of branches, 300 calls, the 4-million-instruction limit reached): 1.7 s in Debug.

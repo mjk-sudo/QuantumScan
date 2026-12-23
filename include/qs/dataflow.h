@@ -8,8 +8,12 @@
  *   - A call makes the volatile registers and every stack slot unknown.
  *   - Slots written before a store through a pointer of another origin are "weak": they are still
  *     taken as outgoing arguments (compilers do not alias those), but never as the content of a buffer.
- * Not followed: values from callers, across joins of control flow, through handles, or calls through
- * registers. Such a call is counted as undetermined, or (through a register) not seen.
+ * A value that is still unknown at the start of the run is looked up in every run that leads there: the one
+ * that falls through, the jumps, and at a function's entry its direct callers (SPEC D45, src/core/code.c).
+ * Each constant found that way is passed on some path through the code; whether that path is ever taken is
+ * not known.
+ * Not followed: handles, memory written by called functions, or calls through registers. Such a call is
+ * counted as undetermined, or (through a register) not seen.
  * tests/unit/test_dataflow.c compares qs_df_step with the interpreter of src/emu/cpu.c. */
 #ifndef QS_DATAFLOW_H
 #define QS_DATAFLOW_H
@@ -37,6 +41,11 @@ typedef struct qs_df {
     qs_df_val r[16];
     qs_df_slot m[QS_DF_SLOTS];
     uint32_t nm;
+    /* which stack slots still hold what they held at the start: none if lost, else those of the only base written */
+    uint8_t lost, wrote;
+    uint32_t wbase;
+    struct { uint32_t id; uint8_t low; qs_df_val at; } org[8]; /* unknown #id: the untouched slot at, or (low) the low 32 bits of at */
+    uint32_t norg;
     qs_buf f;            /* for pointers loaded from read-only sections; pe NULL: none */
     const qs_pe *pe;
 } qs_df;
@@ -47,12 +56,22 @@ void qs_df_step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t next
 /* Value of an n-byte stack slot; 0 if not known to be constant. weak_ok: see above. */
 int qs_df_load(const qs_df *d, qs_df_val at, uint8_t size, int weak_ok, qs_df_val *out);
 
+/* A place whose value at some point is wanted: register reg, or the pointer-sized slot at reg + off; plus add;
+ * low: only the low 32 bits of the sum, zero-extended. */
+typedef struct qs_df_loc { uint8_t slot, reg, low; uint64_t off, add; } qs_df_loc;
+/* The place l at the end of a run: 1 = the constant *v; 2 = what *next held at the start of the run; 0 = unknown. */
+int qs_df_trace(const qs_df *d, const qs_df_loc *l, int weak_ok, uint64_t *v, qs_df_loc *next);
+qs_df_loc qs_df_arg_loc(int is32, uint32_t arg, int tail);
+
 /* ---- call sites ---- */
 typedef struct qs_df_arg { uint8_t known, pointee_known; uint64_t v; uint32_t pointee; } qs_df_arg;
 typedef struct qs_df_call {
     uint32_t rva;
     uint8_t api;         /* index into the API table */
-    uint8_t reachable, ilen, pad;
+    uint8_t reachable, ilen;
+    uint8_t alt;         /* > 0: another value for the same call as the entry before */
+    uint8_t followed;    /* the value came from another run (SPEC D45) */
+    uint8_t partial;     /* some way to the call was not followed to a constant */
     qs_df_arg a[QS_DF_ARGS];
 } qs_df_call;
 typedef struct qs_df_import { uint32_t slot_rva; uint8_t api; } qs_df_import;
@@ -61,6 +80,11 @@ typedef struct qs_df_import { uint32_t slot_rva; uint8_t api; } qs_df_import;
 qs_rc qs_df_imports(const qs_pe_tables *t, qs_df_import **v, uint32_t *n);
 /* Arguments at the call: d is the state just before it; tail: a JMP (the return address is on the stack). */
 void qs_df_args(const qs_df *d, int tail, qs_df_call *c);
+
+/* Arguments that qs_df_meaning reads: bits; *primary: those that name the algorithm, in the order to try. */
+uint32_t qs_df_wanted(uint32_t api, uint8_t primary[2]);
+/* The arguments of an alternative value: a size may belong to another path. */
+void qs_df_drop_size(qs_df_call *c);
 
 /* ---- meaning ---- */
 enum { QS_DF_SKIP = 0, QS_DF_PUBLIC_KEY, QS_DF_KEY_SIZE_ONLY, QS_DF_OTHER, QS_DF_UNDETERMINED };

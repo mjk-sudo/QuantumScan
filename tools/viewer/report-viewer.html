@@ -591,7 +591,7 @@ function findings(c, evById, read) {
     if (rows.length) sec.append(el("div", { style: "overflow-x:auto" }, el("table", null,
       el("thead", null, el("tr", null, ...["Call at RVA", "Function", "Algorithm passed", "Key size passed", "Reachable from entry"].map(h => el("th", null, h)))),
       el("tbody", null, ...rows.slice(0, MAXC).map(r => el("tr", null, el("td", { class: "mono" }, hex(r.rva)), el("td", null, r.api),
-        el("td", null, r.algorithm || "not determined"), el("td", null, r.key_bits ? r.key_bits + " bits" : ""), el("td", null, r.reachable ? "yes" : "not shown")))))));
+        el("td", null, (r.algorithm || "not determined") + (r.followed ? " (on one path)" : "")), el("td", null, r.key_bits ? r.key_bits + " bits" : ""), el("td", null, r.reachable ? "yes" : "not shown")))))));
     if (rows.length > MAXC) sec.append(el("p", { class: "note" }, `${rows.length - MAXC} more are in the JSON report.`));
   }
   if (!fs.length) {

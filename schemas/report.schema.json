@@ -234,7 +234,7 @@
         "crypto_calls": {
           "type": "object", "additionalProperties": false,
           "required": ["calls", "public_key", "key_size_only", "other_algorithm", "undetermined", "truncated", "listed"],
-          "description": "Decoded calls to the watched Windows crypto functions and the constants passed to them (SPEC D42). Calls that pass another algorithm (AES, SHA-256 ...) are counted, not listed. undetermined: the value does not come from constants just before the call.",
+          "description": "Decoded calls to the watched Windows crypto functions and the constants passed to them (SPEC D42). Calls that pass another algorithm (AES, SHA-256 ...) are counted, not listed. undetermined: the value was not found to be a constant. A call can be listed more than once, with a different algorithm for different paths through the code (SPEC D45).",
           "properties": {
             "calls": { "$ref": "#/$defs/u64" }, "public_key": { "$ref": "#/$defs/u64" }, "key_size_only": { "$ref": "#/$defs/u64" },
             "other_algorithm": { "$ref": "#/$defs/u64" }, "undetermined": { "$ref": "#/$defs/u64" }, "truncated": { "type": "boolean" },
@@ -243,7 +243,8 @@
               "properties": { "rva": { "$ref": "#/$defs/u64" },
                 "api": { "enum": ["BCryptOpenAlgorithmProvider", "BCryptGenerateKeyPair", "BCryptImportKeyPair", "BCryptSetProperty",
                                   "NCryptCreatePersistedKey", "NCryptImportKey", "NCryptSetProperty", "CryptGenKey"] },
-                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA"] },
+                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED"] },
+                "followed": { "const": true, "description": "The value was set before a jump or in a calling function: it is passed on some path; whether that path is taken is not known." },
                 "key_bits": { "type": "integer", "minimum": 128, "maximum": 65535 }, "reachable": { "type": "boolean" } } } }
           }
         },
