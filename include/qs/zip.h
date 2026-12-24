@@ -14,11 +14,12 @@ extern "C" {
 #define QS_ZIP_MAX_SCANNED 20000u                  /* members scanned per archive */
 #define QS_ZIP_MAX_MEMBER (UINT64_C(512) << 20)    /* one member, unpacked */
 #define QS_ZIP_MAX_TOTAL (UINT64_C(8) << 30)       /* all members read, unpacked */
+#define QS_TAR_MAX_NAMES (UINT32_C(256) << 20)     /* all names of a tar archive */
 #define QS_ZIP_MAX_CLASS (UINT64_C(16) << 20)      /* one Java class */
 
 typedef enum { QS_ZK_OTHER = 0, QS_ZK_FOLDER, QS_ZK_FILE, QS_ZK_ARCHIVE, QS_ZK_JAVA, QS_ZK_DEX, QS_ZK_UNREADABLE } qs_zip_kind;
 
-typedef enum { QS_AF_ZIP = 0, QS_AF_CAB, QS_AF_CFB } qs_arc_format; /* SPEC D60: cabinets and compound files are listed the same way */
+typedef enum { QS_AF_ZIP = 0, QS_AF_CAB, QS_AF_CFB, QS_AF_TAR, QS_AF_GZ } qs_arc_format; /* SPEC D60, D64: the others are listed the same way */
 
 typedef struct qs_zip_entry {
     uint64_t data_off, csize, usize, name_off; /* cabinet: data_off = folder record, csize = place in the folder */
@@ -36,8 +37,8 @@ typedef struct qs_zip {
     uint32_t files, archives, java, dex, unreadable; /* java: class files; dex: Android code */
 } qs_zip;
 
-int qs_zip_is(qs_buf f);              /* starts like a ZIP file, cabinet or compound file */
-/* kind of a member from its first bytes (up to 16) and its name */
+int qs_zip_is(qs_buf f);              /* starts like a ZIP file, cabinet, compound file, tar archive or gzip file */
+/* kind of a member from its first bytes (16 are enough, 512 for a tar archive) and its name */
 qs_zip_kind qs_zip_kind_of(const uint8_t *b, uint32_t got, const uint8_t *name, uint32_t name_len);
 const uint8_t *qs_zip_name(qs_buf f, const qs_zip *z, uint32_t i);
 /* Reads the directory and looks at the first bytes of every member. QS_RC_OK also for a damaged archive (n may be 0). */

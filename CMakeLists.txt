@@ -70,6 +70,8 @@ add_library(qs_core STATIC
   src/core/java.c            # crypto calls of Java classes (SPEC D59)
   src/core/cab.c             # cabinets, MSZIP, LZX (SPEC D60)
   src/core/cfb.c             # compound files, installer tables (SPEC D60)
+  src/core/tar.c             # tar and gzip (SPEC D64)
+  src/core/keystore.c        # key stores (SPEC D64)
   src/core/zip.c             # members of ZIP archives (SPEC D58)
   src/core/libver.c
   src/core/rsakey.c
@@ -178,6 +180,7 @@ qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_rsakey tests/unit/test_rsakey.c)
 qs_add_unit_test(test_other_files tests/unit/test_other_files.c)
 qs_add_unit_test(test_zip tests/unit/test_zip.c)
+qs_add_unit_test(test_tar tests/unit/test_tar.c)
 qs_add_unit_test(test_cab tests/unit/test_cab.c)
 qs_add_unit_test(test_java tests/unit/test_java.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)

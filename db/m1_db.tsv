@@ -545,3 +545,212 @@
 2114	hex	RSA	WEAK	-	3051300D060960864801650304020305000440	RFC 8017 Sec. 9.2 note 1: DigestInfo of SHA-512, the prefix of an RSASSA-PKCS1-v1_5 signature block
 2115	hex	RSA	WEAK	-	3020300C06082A864886F70D020505000410	RFC 8017 Sec. 9.2 note 1: DigestInfo of MD5, the prefix of an RSASSA-PKCS1-v1_5 signature block
 2120	hex	X25519	WEAK	-	41DB000000000000010000000000000000000000000000000000000000000000	RFC 7748 Sec. 5: a24 = 121665 as 16-bit limbs in 64-bit words
+3000	symbol	FFDH	MODERATE	-	SECKEY_CreateDHPrivateKey	exported by libnss3 of Debian 13
+3001	symbol	EC_UNSPECIFIED	MODERATE	-	SECKEY_CreateECPrivateKey	exported by libnss3 of Debian 13
+3002	symbol	RSA	MODERATE	-	SECKEY_CreateRSAPrivateKey	exported by libnss3 of Debian 13
+3003	symbol	FFDH	MODERATE	-	_ZTIN5Botan12DH_PublicKeyE	type information of Botan::DH_PublicKey in Debian 13's library
+3004	symbol	FFDH	MODERATE	-	_ZTIN5Botan13DH_PrivateKeyE	type information of Botan::DH_PrivateKey in Debian 13's library
+3005	symbol	DSA	MODERATE	-	_ZTIN5Botan13DSA_PublicKeyE	type information of Botan::DSA_PublicKey in Debian 13's library
+3006	symbol	RSA	MODERATE	-	_ZTIN5Botan13RSA_PublicKeyE	type information of Botan::RSA_PublicKey in Debian 13's library
+3007	symbol	DSA	MODERATE	-	_ZTIN5Botan14DSA_PrivateKeyE	type information of Botan::DSA_PrivateKey in Debian 13's library
+3008	symbol	ECDH	MODERATE	-	_ZTIN5Botan14ECDH_PublicKeyE	type information of Botan::ECDH_PublicKey in Debian 13's library
+3009	symbol	RSA	MODERATE	-	_ZTIN5Botan14RSA_PrivateKeyE	type information of Botan::RSA_PrivateKey in Debian 13's library
+3010	symbol	ECDH	MODERATE	-	_ZTIN5Botan15ECDH_PrivateKeyE	type information of Botan::ECDH_PrivateKey in Debian 13's library
+3011	symbol	ECDSA	MODERATE	-	_ZTIN5Botan15ECDSA_PublicKeyE	type information of Botan::ECDSA_PublicKey in Debian 13's library
+3012	symbol	ECDSA	MODERATE	-	_ZTIN5Botan16ECDSA_PrivateKeyE	type information of Botan::ECDSA_PrivateKey in Debian 13's library
+3013	symbol	X25519	MODERATE	-	_ZTIN5Botan16X25519_PublicKeyE	type information of Botan::X25519_PublicKey in Debian 13's library
+3014	symbol	ED25519	MODERATE	-	_ZTIN5Botan17Ed25519_PublicKeyE	type information of Botan::Ed25519_PublicKey in Debian 13's library
+3015	symbol	X25519	MODERATE	-	_ZTIN5Botan17X25519_PrivateKeyE	type information of Botan::X25519_PrivateKey in Debian 13's library
+3016	symbol	ED25519	MODERATE	-	_ZTIN5Botan18Ed25519_PrivateKeyE	type information of Botan::Ed25519_PrivateKey in Debian 13's library
+3017	symbol	RSA	MODERATE	-	_ZTIN8CryptoPP11RSAFunctionE	type information of CryptoPP::RSAFunction in Debian 13's library
+3018	symbol	ED25519	MODERATE	-	_ZTIN8CryptoPP16ed25519PublicKeyE	type information of CryptoPP::ed25519PublicKey in Debian 13's library
+3019	symbol	ED25519	MODERATE	-	_ZTIN8CryptoPP17ed25519PrivateKeyE	type information of CryptoPP::ed25519PrivateKey in Debian 13's library
+3020	symbol	ECDSA	MODERATE	-	_ZTIN8CryptoPP18DL_Algorithm_ECDSAINS_3ECPEEE	type information of CryptoPP::DL_Algorithm_ECDSA in Debian 13's library
+3021	symbol	RSA	MODERATE	-	_ZTIN8CryptoPP21InvertibleRSAFunctionE	type information of CryptoPP::InvertibleRSAFunction in Debian 13's library
+3022	symbol	DSA	MODERATE	-	_ZTIN8CryptoPP22DL_GroupParameters_DSAE	type information of CryptoPP::DL_GroupParameters_DSA in Debian 13's library
+3023	symbol	FFDH	MODERATE	-	_ZTIN8CryptoPP31DL_SimpleKeyAgreementDomainBaseINS_7IntegerEEE	type information of CryptoPP::DL_SimpleKeyAgreementDomainBase in Debian 13's library
+3024	symbol	EC_UNSPECIFIED	MODERATE	-	_ZTIN8CryptoPP3ECPE	type information of CryptoPP::ECP in Debian 13's library
+3025	symbol	X25519	MODERATE	-	_ZTIN8CryptoPP6x25519E	type information of CryptoPP::x25519 in Debian 13's library
+3026	symbol	FFDH	MODERATE	-	dh_generate_key	exported by libtomcrypt1 of Debian 13
+3027	symbol	FFDH	MODERATE	-	dh_set_pg	exported by libtomcrypt1 of Debian 13
+3028	symbol	FFDH	MODERATE	-	dh_shared_secret	exported by libtomcrypt1 of Debian 13
+3029	symbol	DSA	MODERATE	-	dsa_generate_key	exported by libtomcrypt1 of Debian 13
+3030	symbol	DSA	MODERATE	-	dsa_generate_pqg	exported by libtomcrypt1 of Debian 13
+3031	symbol	DSA	MODERATE	-	dsa_make_key	exported by libtomcrypt1 of Debian 13
+3032	symbol	DSA	MODERATE	-	dsa_shared_secret	exported by libtomcrypt1 of Debian 13
+3033	symbol	DSA	MODERATE	-	dsa_sign_hash	exported by libtomcrypt1 of Debian 13
+3034	symbol	DSA	MODERATE	-	dsa_verify_hash	exported by libtomcrypt1 of Debian 13
+3035	symbol	ECDH	MODERATE	-	ecc_shared_secret	exported by libtomcrypt1 of Debian 13
+3036	symbol	ECDSA	MODERATE	-	ecc_sign_hash	exported by libtomcrypt1 of Debian 13
+3037	symbol	ECDSA	MODERATE	-	ecc_sign_hash_rfc7518	exported by libtomcrypt1 of Debian 13
+3038	symbol	ECDSA	MODERATE	-	ecc_verify_hash	exported by libtomcrypt1 of Debian 13
+3039	symbol	ECDSA	MODERATE	-	ecc_verify_hash_rfc7518	exported by libtomcrypt1 of Debian 13
+3040	symbol	FFDH	MODERATE	-	gnutls_anon_set_server_dh_params	exported by libgnutls30t64 of Debian 13
+3041	symbol	FFDH	MODERATE	-	gnutls_anon_set_server_known_dh_params	exported by libgnutls30t64 of Debian 13
+3042	symbol	FFDH	MODERATE	-	gnutls_certificate_set_dh_params	exported by libgnutls30t64 of Debian 13
+3043	symbol	FFDH	MODERATE	-	gnutls_certificate_set_known_dh_params	exported by libgnutls30t64 of Debian 13
+3044	symbol	FFDH	MODERATE	-	gnutls_dh_params_generate2	exported by libgnutls30t64 of Debian 13
+3045	symbol	FFDH	MODERATE	-	gnutls_dh_params_import_pkcs3	exported by libgnutls30t64 of Debian 13
+3046	symbol	FFDH	MODERATE	-	gnutls_dh_params_import_raw	exported by libgnutls30t64 of Debian 13
+3047	symbol	FFDH	MODERATE	-	gnutls_dh_params_import_raw2	exported by libgnutls30t64 of Debian 13
+3048	symbol	FFDH	MODERATE	-	gnutls_dh_params_import_raw3	exported by libgnutls30t64 of Debian 13
+3049	symbol	FFDH	MODERATE	-	gnutls_privkey_export_dh_raw	exported by libgnutls30t64 of Debian 13
+3050	symbol	DSA	MODERATE	-	gnutls_privkey_export_dsa_raw	exported by libgnutls30t64 of Debian 13
+3051	symbol	DSA	MODERATE	-	gnutls_privkey_export_dsa_raw2	exported by libgnutls30t64 of Debian 13
+3052	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_privkey_export_ecc_raw	exported by libgnutls30t64 of Debian 13
+3053	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_privkey_export_ecc_raw2	exported by libgnutls30t64 of Debian 13
+3054	symbol	RSA	MODERATE	-	gnutls_privkey_export_rsa_raw	exported by libgnutls30t64 of Debian 13
+3055	symbol	RSA	MODERATE	-	gnutls_privkey_export_rsa_raw2	exported by libgnutls30t64 of Debian 13
+3056	symbol	FFDH	MODERATE	-	gnutls_privkey_import_dh_raw	exported by libgnutls30t64 of Debian 13
+3057	symbol	DSA	MODERATE	-	gnutls_privkey_import_dsa_raw	exported by libgnutls30t64 of Debian 13
+3058	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_privkey_import_ecc_raw	exported by libgnutls30t64 of Debian 13
+3059	symbol	RSA	MODERATE	-	gnutls_privkey_import_rsa_raw	exported by libgnutls30t64 of Debian 13
+3060	symbol	FFDH	MODERATE	-	gnutls_psk_set_server_dh_params	exported by libgnutls30t64 of Debian 13
+3061	symbol	FFDH	MODERATE	-	gnutls_psk_set_server_known_dh_params	exported by libgnutls30t64 of Debian 13
+3062	symbol	FFDH	MODERATE	-	gnutls_pubkey_export_dh_raw	exported by libgnutls30t64 of Debian 13
+3063	symbol	DSA	MODERATE	-	gnutls_pubkey_export_dsa_raw	exported by libgnutls30t64 of Debian 13
+3064	symbol	DSA	MODERATE	-	gnutls_pubkey_export_dsa_raw2	exported by libgnutls30t64 of Debian 13
+3065	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_pubkey_export_ecc_raw	exported by libgnutls30t64 of Debian 13
+3066	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_pubkey_export_ecc_raw2	exported by libgnutls30t64 of Debian 13
+3067	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_pubkey_export_ecc_x962	exported by libgnutls30t64 of Debian 13
+3068	symbol	RSA	MODERATE	-	gnutls_pubkey_export_rsa_raw	exported by libgnutls30t64 of Debian 13
+3069	symbol	RSA	MODERATE	-	gnutls_pubkey_export_rsa_raw2	exported by libgnutls30t64 of Debian 13
+3070	symbol	FFDH	MODERATE	-	gnutls_pubkey_import_dh_raw	exported by libgnutls30t64 of Debian 13
+3071	symbol	DSA	MODERATE	-	gnutls_pubkey_import_dsa_raw	exported by libgnutls30t64 of Debian 13
+3072	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_pubkey_import_ecc_raw	exported by libgnutls30t64 of Debian 13
+3073	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_pubkey_import_ecc_x962	exported by libgnutls30t64 of Debian 13
+3074	symbol	RSA	MODERATE	-	gnutls_pubkey_import_rsa_raw	exported by libgnutls30t64 of Debian 13
+3075	symbol	DSA	MODERATE	-	gnutls_x509_privkey_export_dsa_raw	exported by libgnutls30t64 of Debian 13
+3076	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_x509_privkey_export_ecc_raw	exported by libgnutls30t64 of Debian 13
+3077	symbol	RSA	MODERATE	-	gnutls_x509_privkey_export_rsa_raw	exported by libgnutls30t64 of Debian 13
+3078	symbol	RSA	MODERATE	-	gnutls_x509_privkey_export_rsa_raw2	exported by libgnutls30t64 of Debian 13
+3079	symbol	FFDH	MODERATE	-	gnutls_x509_privkey_import_dh_raw	exported by libgnutls30t64 of Debian 13
+3080	symbol	DSA	MODERATE	-	gnutls_x509_privkey_import_dsa_raw	exported by libgnutls30t64 of Debian 13
+3081	symbol	EC_UNSPECIFIED	MODERATE	-	gnutls_x509_privkey_import_ecc_raw	exported by libgnutls30t64 of Debian 13
+3082	symbol	RSA	MODERATE	-	gnutls_x509_privkey_import_rsa_raw	exported by libgnutls30t64 of Debian 13
+3083	symbol	RSA	MODERATE	-	gnutls_x509_privkey_import_rsa_raw2	exported by libgnutls30t64 of Debian 13
+3084	symbol	X25519	MODERATE	-	nettle_curve25519_mul	exported by libhogweed6t64 of Debian 13
+3085	symbol	X25519	MODERATE	-	nettle_curve25519_mul_g	exported by libhogweed6t64 of Debian 13
+3086	symbol	DSA	MODERATE	-	nettle_dsa_generate_keypair	exported by libhogweed6t64 of Debian 13
+3087	symbol	DSA	MODERATE	-	nettle_dsa_sha1_sign	exported by libhogweed6t64 of Debian 13
+3088	symbol	DSA	MODERATE	-	nettle_dsa_sha1_verify	exported by libhogweed6t64 of Debian 13
+3089	symbol	DSA	MODERATE	-	nettle_dsa_sha256_sign	exported by libhogweed6t64 of Debian 13
+3090	symbol	DSA	MODERATE	-	nettle_dsa_sha256_verify	exported by libhogweed6t64 of Debian 13
+3091	symbol	DSA	MODERATE	-	nettle_dsa_sign	exported by libhogweed6t64 of Debian 13
+3092	symbol	DSA	MODERATE	-	nettle_dsa_verify	exported by libhogweed6t64 of Debian 13
+3093	symbol	ECDSA	MODERATE	-	nettle_ecc_ecdsa_sign	exported by libhogweed6t64 of Debian 13
+3094	symbol	ECDSA	MODERATE	-	nettle_ecc_ecdsa_verify	exported by libhogweed6t64 of Debian 13
+3095	symbol	ECDSA	MODERATE	-	nettle_ecdsa_generate_keypair	exported by libhogweed6t64 of Debian 13
+3096	symbol	ECDSA	MODERATE	-	nettle_ecdsa_sign	exported by libhogweed6t64 of Debian 13
+3097	symbol	ECDSA	MODERATE	-	nettle_ecdsa_verify	exported by libhogweed6t64 of Debian 13
+3098	symbol	ED25519	MODERATE	-	nettle_ed25519_sha512_public_key	exported by libhogweed6t64 of Debian 13
+3099	symbol	ED25519	MODERATE	-	nettle_ed25519_sha512_sign	exported by libhogweed6t64 of Debian 13
+3100	symbol	ED25519	MODERATE	-	nettle_ed25519_sha512_verify	exported by libhogweed6t64 of Debian 13
+3101	symbol	RSA	MODERATE	-	nettle_rsa_compute_root	exported by libhogweed6t64 of Debian 13
+3102	symbol	RSA	MODERATE	-	nettle_rsa_compute_root_tr	exported by libhogweed6t64 of Debian 13
+3103	symbol	RSA	MODERATE	-	nettle_rsa_decrypt	exported by libhogweed6t64 of Debian 13
+3104	symbol	RSA	MODERATE	-	nettle_rsa_decrypt_tr	exported by libhogweed6t64 of Debian 13
+3105	symbol	RSA	MODERATE	-	nettle_rsa_encrypt	exported by libhogweed6t64 of Debian 13
+3106	symbol	RSA	MODERATE	-	nettle_rsa_generate_keypair	exported by libhogweed6t64 of Debian 13
+3107	symbol	RSA	MODERATE	-	nettle_rsa_md5_sign	exported by libhogweed6t64 of Debian 13
+3108	symbol	RSA	MODERATE	-	nettle_rsa_md5_sign_digest	exported by libhogweed6t64 of Debian 13
+3109	symbol	RSA	MODERATE	-	nettle_rsa_md5_sign_digest_tr	exported by libhogweed6t64 of Debian 13
+3110	symbol	RSA	MODERATE	-	nettle_rsa_md5_sign_tr	exported by libhogweed6t64 of Debian 13
+3111	symbol	RSA	MODERATE	-	nettle_rsa_md5_verify	exported by libhogweed6t64 of Debian 13
+3112	symbol	RSA	MODERATE	-	nettle_rsa_md5_verify_digest	exported by libhogweed6t64 of Debian 13
+3113	symbol	RSA	MODERATE	-	nettle_rsa_oaep_sha256_decrypt	exported by libhogweed6t64 of Debian 13
+3114	symbol	RSA	MODERATE	-	nettle_rsa_oaep_sha256_encrypt	exported by libhogweed6t64 of Debian 13
+3115	symbol	RSA	MODERATE	-	nettle_rsa_oaep_sha384_decrypt	exported by libhogweed6t64 of Debian 13
+3116	symbol	RSA	MODERATE	-	nettle_rsa_oaep_sha384_encrypt	exported by libhogweed6t64 of Debian 13
+3117	symbol	RSA	MODERATE	-	nettle_rsa_oaep_sha512_decrypt	exported by libhogweed6t64 of Debian 13
+3118	symbol	RSA	MODERATE	-	nettle_rsa_oaep_sha512_encrypt	exported by libhogweed6t64 of Debian 13
+3119	symbol	RSA	MODERATE	-	nettle_rsa_pkcs1_sign	exported by libhogweed6t64 of Debian 13
+3120	symbol	RSA	MODERATE	-	nettle_rsa_pkcs1_sign_tr	exported by libhogweed6t64 of Debian 13
+3121	symbol	RSA	MODERATE	-	nettle_rsa_pkcs1_verify	exported by libhogweed6t64 of Debian 13
+3122	symbol	RSA	MODERATE	-	nettle_rsa_pss_sha256_sign_digest_tr	exported by libhogweed6t64 of Debian 13
+3123	symbol	RSA	MODERATE	-	nettle_rsa_pss_sha256_verify_digest	exported by libhogweed6t64 of Debian 13
+3124	symbol	RSA	MODERATE	-	nettle_rsa_pss_sha384_sign_digest_tr	exported by libhogweed6t64 of Debian 13
+3125	symbol	RSA	MODERATE	-	nettle_rsa_pss_sha384_verify_digest	exported by libhogweed6t64 of Debian 13
+3126	symbol	RSA	MODERATE	-	nettle_rsa_pss_sha512_sign_digest_tr	exported by libhogweed6t64 of Debian 13
+3127	symbol	RSA	MODERATE	-	nettle_rsa_pss_sha512_verify_digest	exported by libhogweed6t64 of Debian 13
+3128	symbol	RSA	MODERATE	-	nettle_rsa_sec_decrypt	exported by libhogweed6t64 of Debian 13
+3129	symbol	RSA	MODERATE	-	nettle_rsa_sha1_sign	exported by libhogweed6t64 of Debian 13
+3130	symbol	RSA	MODERATE	-	nettle_rsa_sha1_sign_digest	exported by libhogweed6t64 of Debian 13
+3131	symbol	RSA	MODERATE	-	nettle_rsa_sha1_sign_digest_tr	exported by libhogweed6t64 of Debian 13
+3132	symbol	RSA	MODERATE	-	nettle_rsa_sha1_sign_tr	exported by libhogweed6t64 of Debian 13
+3133	symbol	RSA	MODERATE	-	nettle_rsa_sha1_verify	exported by libhogweed6t64 of Debian 13
+3134	symbol	RSA	MODERATE	-	nettle_rsa_sha1_verify_digest	exported by libhogweed6t64 of Debian 13
+3135	symbol	RSA	MODERATE	-	nettle_rsa_sha256_sign	exported by libhogweed6t64 of Debian 13
+3136	symbol	RSA	MODERATE	-	nettle_rsa_sha256_sign_digest	exported by libhogweed6t64 of Debian 13
+3137	symbol	RSA	MODERATE	-	nettle_rsa_sha256_sign_digest_tr	exported by libhogweed6t64 of Debian 13
+3138	symbol	RSA	MODERATE	-	nettle_rsa_sha256_sign_tr	exported by libhogweed6t64 of Debian 13
+3139	symbol	RSA	MODERATE	-	nettle_rsa_sha256_verify	exported by libhogweed6t64 of Debian 13
+3140	symbol	RSA	MODERATE	-	nettle_rsa_sha256_verify_digest	exported by libhogweed6t64 of Debian 13
+3141	symbol	RSA	MODERATE	-	nettle_rsa_sha512_sign	exported by libhogweed6t64 of Debian 13
+3142	symbol	RSA	MODERATE	-	nettle_rsa_sha512_sign_digest	exported by libhogweed6t64 of Debian 13
+3143	symbol	RSA	MODERATE	-	nettle_rsa_sha512_sign_digest_tr	exported by libhogweed6t64 of Debian 13
+3144	symbol	RSA	MODERATE	-	nettle_rsa_sha512_sign_tr	exported by libhogweed6t64 of Debian 13
+3145	symbol	RSA	MODERATE	-	nettle_rsa_sha512_verify	exported by libhogweed6t64 of Debian 13
+3146	symbol	RSA	MODERATE	-	nettle_rsa_sha512_verify_digest	exported by libhogweed6t64 of Debian 13
+3147	symbol	RSA	MODERATE	-	rsa_decrypt_key_ex	exported by libtomcrypt1 of Debian 13
+3148	symbol	RSA	MODERATE	-	rsa_encrypt_key_ex	exported by libtomcrypt1 of Debian 13
+3149	symbol	RSA	MODERATE	-	rsa_exptmod	exported by libtomcrypt1 of Debian 13
+3150	symbol	RSA	MODERATE	-	rsa_make_key	exported by libtomcrypt1 of Debian 13
+3151	symbol	RSA	MODERATE	-	rsa_sign_hash_ex	exported by libtomcrypt1 of Debian 13
+3152	symbol	RSA	MODERATE	-	rsa_verify_hash_ex	exported by libtomcrypt1 of Debian 13
+3153	symbol	EC_UNSPECIFIED	MODERATE	-	secp256k1_ec_pubkey_create	exported by libsecp256k1-2 of Debian 13
+3154	symbol	ECDH	MODERATE	-	secp256k1_ecdh	exported by libsecp256k1-2 of Debian 13
+3155	symbol	ECDSA	MODERATE	-	secp256k1_ecdsa_recover	exported by libsecp256k1-2 of Debian 13
+3156	symbol	ECDSA	MODERATE	-	secp256k1_ecdsa_sign	exported by libsecp256k1-2 of Debian 13
+3157	symbol	ECDSA	MODERATE	-	secp256k1_ecdsa_sign_recoverable	exported by libsecp256k1-2 of Debian 13
+3158	symbol	ECDSA	MODERATE	-	secp256k1_ecdsa_verify	exported by libsecp256k1-2 of Debian 13
+3159	symbol	ECDH	MODERATE	-	secp256k1_ellswift_xdh	exported by libsecp256k1-2 of Debian 13
+3160	symbol	EC_UNSPECIFIED	MODERATE	-	secp256k1_schnorrsig_sign32	exported by libsecp256k1-2 of Debian 13
+3161	symbol	EC_UNSPECIFIED	MODERATE	-	secp256k1_schnorrsig_sign_custom	exported by libsecp256k1-2 of Debian 13
+3162	symbol	EC_UNSPECIFIED	MODERATE	-	secp256k1_schnorrsig_verify	exported by libsecp256k1-2 of Debian 13
+3163	ansi	ED25519	MODERATE	whole	.?AUed25519PrivateKey@CryptoPP@@	type name of CryptoPP::ed25519PrivateKey (cl)
+3164	ansi	ECDSA	MODERATE	whole	.?AV?$DL_Algorithm_ECDSA@VECP@CryptoPP@@@CryptoPP@@	type name of CryptoPP::DL_Algorithm_ECDSA (cl)
+3165	ansi	ECDH	MODERATE	whole	.?AV?$DL_SimpleKeyAgreementDomainBase@UECPPoint@CryptoPP@@@CryptoPP@@	type name of CryptoPP::DL_SimpleKeyAgreementDomainBase (cl)
+3166	ansi	FFDH	MODERATE	whole	.?AV?$DL_SimpleKeyAgreementDomainBase@VInteger@CryptoPP@@@CryptoPP@@	type name of CryptoPP::DL_SimpleKeyAgreementDomainBase (cl)
+3167	ansi	FFDH	MODERATE	whole	.?AVDH_PrivateKey@Botan@@	type name of Botan::DH_PrivateKey (cl), from its declaration in Botan 3.7.1
+3168	ansi	FFDH	MODERATE	whole	.?AVDH_PublicKey@Botan@@	type name of Botan::DH_PublicKey (cl), from its declaration in Botan 3.7.1
+3169	ansi	DSA	MODERATE	whole	.?AVDL_GroupParameters_DSA@CryptoPP@@	type name of CryptoPP::DL_GroupParameters_DSA (cl)
+3170	ansi	DSA	MODERATE	whole	.?AVDSA_PrivateKey@Botan@@	type name of Botan::DSA_PrivateKey (cl), from its declaration in Botan 3.7.1
+3171	ansi	DSA	MODERATE	whole	.?AVDSA_PublicKey@Botan@@	type name of Botan::DSA_PublicKey (cl), from its declaration in Botan 3.7.1
+3172	ansi	ECDH	MODERATE	whole	.?AVECDH_PrivateKey@Botan@@	type name of Botan::ECDH_PrivateKey (cl), from its declaration in Botan 3.7.1
+3173	ansi	ECDH	MODERATE	whole	.?AVECDH_PublicKey@Botan@@	type name of Botan::ECDH_PublicKey (cl), from its declaration in Botan 3.7.1
+3174	ansi	ECDSA	MODERATE	whole	.?AVECDSA_PrivateKey@Botan@@	type name of Botan::ECDSA_PrivateKey (cl), from its declaration in Botan 3.7.1
+3175	ansi	ECDSA	MODERATE	whole	.?AVECDSA_PublicKey@Botan@@	type name of Botan::ECDSA_PublicKey (cl), from its declaration in Botan 3.7.1
+3176	ansi	EC_UNSPECIFIED	MODERATE	whole	.?AVECP@CryptoPP@@	type name of CryptoPP::ECP (cl)
+3177	ansi	ED25519	MODERATE	whole	.?AVEd25519_PrivateKey@Botan@@	type name of Botan::Ed25519_PrivateKey (cl), from its declaration in Botan 3.7.1
+3178	ansi	ED25519	MODERATE	whole	.?AVEd25519_PublicKey@Botan@@	type name of Botan::Ed25519_PublicKey (cl), from its declaration in Botan 3.7.1
+3179	ansi	RSA	MODERATE	whole	.?AVInvertibleRSAFunction@CryptoPP@@	type name of CryptoPP::InvertibleRSAFunction (cl)
+3180	ansi	RSA	MODERATE	whole	.?AVRSAFunction@CryptoPP@@	type name of CryptoPP::RSAFunction (cl)
+3181	ansi	RSA	MODERATE	whole	.?AVRSA_PrivateKey@Botan@@	type name of Botan::RSA_PrivateKey (cl), from its declaration in Botan 3.7.1
+3182	ansi	RSA	MODERATE	whole	.?AVRSA_PublicKey@Botan@@	type name of Botan::RSA_PublicKey (cl), from its declaration in Botan 3.7.1
+3183	ansi	X25519	MODERATE	whole	.?AVX25519_PrivateKey@Botan@@	type name of Botan::X25519_PrivateKey (cl), from its declaration in Botan 3.7.1
+3184	ansi	X25519	MODERATE	whole	.?AVX25519_PublicKey@Botan@@	type name of Botan::X25519_PublicKey (cl), from its declaration in Botan 3.7.1
+3185	ansi	X25519	MODERATE	whole	.?AVx25519@CryptoPP@@	type name of CryptoPP::x25519 (cl)
+3186	ansi	FFDH	MODERATE	whole	N5Botan12DH_PublicKeyE	type name of Botan::DH_PublicKey (Itanium C++ ABI)
+3187	ansi	FFDH	MODERATE	whole	N5Botan13DH_PrivateKeyE	type name of Botan::DH_PrivateKey (Itanium C++ ABI)
+3188	ansi	DSA	MODERATE	whole	N5Botan13DSA_PublicKeyE	type name of Botan::DSA_PublicKey (Itanium C++ ABI)
+3189	ansi	RSA	MODERATE	whole	N5Botan13RSA_PublicKeyE	type name of Botan::RSA_PublicKey (Itanium C++ ABI)
+3190	ansi	DSA	MODERATE	whole	N5Botan14DSA_PrivateKeyE	type name of Botan::DSA_PrivateKey (Itanium C++ ABI)
+3191	ansi	ECDH	MODERATE	whole	N5Botan14ECDH_PublicKeyE	type name of Botan::ECDH_PublicKey (Itanium C++ ABI)
+3192	ansi	RSA	MODERATE	whole	N5Botan14RSA_PrivateKeyE	type name of Botan::RSA_PrivateKey (Itanium C++ ABI)
+3193	ansi	ECDH	MODERATE	whole	N5Botan15ECDH_PrivateKeyE	type name of Botan::ECDH_PrivateKey (Itanium C++ ABI)
+3194	ansi	ECDSA	MODERATE	whole	N5Botan15ECDSA_PublicKeyE	type name of Botan::ECDSA_PublicKey (Itanium C++ ABI)
+3195	ansi	ECDSA	MODERATE	whole	N5Botan16ECDSA_PrivateKeyE	type name of Botan::ECDSA_PrivateKey (Itanium C++ ABI)
+3196	ansi	X25519	MODERATE	whole	N5Botan16X25519_PublicKeyE	type name of Botan::X25519_PublicKey (Itanium C++ ABI)
+3197	ansi	ED25519	MODERATE	whole	N5Botan17Ed25519_PublicKeyE	type name of Botan::Ed25519_PublicKey (Itanium C++ ABI)
+3198	ansi	X25519	MODERATE	whole	N5Botan17X25519_PrivateKeyE	type name of Botan::X25519_PrivateKey (Itanium C++ ABI)
+3199	ansi	ED25519	MODERATE	whole	N5Botan18Ed25519_PrivateKeyE	type name of Botan::Ed25519_PrivateKey (Itanium C++ ABI)
+3200	ansi	RSA	MODERATE	whole	N8CryptoPP11RSAFunctionE	type name of CryptoPP::RSAFunction (Itanium C++ ABI)
+3201	ansi	ED25519	MODERATE	whole	N8CryptoPP16ed25519PublicKeyE	type name of CryptoPP::ed25519PublicKey (Itanium C++ ABI)
+3202	ansi	ED25519	MODERATE	whole	N8CryptoPP17ed25519PrivateKeyE	type name of CryptoPP::ed25519PrivateKey (Itanium C++ ABI)
+3203	ansi	ECDSA	MODERATE	whole	N8CryptoPP18DL_Algorithm_ECDSAINS_3ECPEEE	type name of CryptoPP::DL_Algorithm_ECDSA (Itanium C++ ABI)
+3204	ansi	RSA	MODERATE	whole	N8CryptoPP21InvertibleRSAFunctionE	type name of CryptoPP::InvertibleRSAFunction (Itanium C++ ABI)
+3205	ansi	DSA	MODERATE	whole	N8CryptoPP22DL_GroupParameters_DSAE	type name of CryptoPP::DL_GroupParameters_DSA (Itanium C++ ABI)
+3206	ansi	FFDH	MODERATE	whole	N8CryptoPP31DL_SimpleKeyAgreementDomainBaseINS_7IntegerEEE	type name of CryptoPP::DL_SimpleKeyAgreementDomainBase (Itanium C++ ABI)
+3207	ansi	EC_UNSPECIFIED	MODERATE	whole	N8CryptoPP3ECPE	type name of CryptoPP::ECP (Itanium C++ ABI)
+3208	ansi	X25519	MODERATE	whole	N8CryptoPP6x25519E	type name of CryptoPP::x25519 (Itanium C++ ABI)

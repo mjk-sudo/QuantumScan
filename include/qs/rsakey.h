@@ -82,7 +82,8 @@ typedef struct qs_rsa_cursor {
 } qs_rsa_cursor;
 
 /* Next key at or after c->pos (start with a zeroed cursor). QS_RC_OK and *found = 1 with a key, or
- * *found = 0 at the end. Linear in f.len: accepted objects never overlap. */
+ * *found = 0 at the end. Linear in f.len: accepted objects never overlap,
+ * except that the readable objects inside a PKCS#12 store follow the store (SPEC D64). */
 qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *found);
 
 int qs_key_is_private(uint32_t form); /* readable private key: not the encrypted forms */

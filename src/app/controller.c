@@ -249,7 +249,7 @@ static int is_program(const wchar_t *ext) {
     static const wchar_t *const E[] = {L".exe", L".dll", L".sys", L".pyd", L".node", L".ocx", L".cpl", L".scr", L".drv", L".ax", L".acm", L".efi", L".com"};
     for (size_t i = 0; i < _countof(E); i++)
         if (_wcsicmp(ext, E[i]) == 0) return 1;
-    static const wchar_t *const K[] = {L".pem", L".crt", L".cer", L".der", L".key", L".pfx", L".p12", L".p7b", L".so"}; /* SPEC D56 */
+    static const wchar_t *const K[] = {L".pem", L".crt", L".cer", L".der", L".key", L".pfx", L".p12", L".p7b", L".so", L".jks", L".jceks"}; /* SPEC D56, D64 */
     for (size_t i = 0; i < _countof(K); i++)
         if (_wcsicmp(ext, K[i]) == 0) return 1;
     return 0;
@@ -265,24 +265,30 @@ static int known_start(const wchar_t *path) {
     if (h == INVALID_HANDLE_VALUE) return 0;
     BOOL ok = ReadFile(h, b, sizeof b, &got, NULL);
     CloseHandle(h);
-    return ok && ((got >= 4 && memcmp(b, "\x7f" "ELF", 4) == 0) || (got == sizeof b && memcmp(b, "-----BEGIN ", sizeof b) == 0));
+    return ok && ((got >= 4 && (memcmp(b, "\x7f" "ELF", 4) == 0 || memcmp(b, "\xFE\xED\xFE\xED", 4) == 0 || memcmp(b, "\xCE\xCE\xCE\xCE", 4) == 0)) || (got == sizeof b && memcmp(b, "-----BEGIN ", sizeof b) == 0));
 }
 
 /* SPEC D58. Files with these names are opened as archives when they start like a ZIP file; so is any file named on the command line. */
-static int is_archive(const wchar_t *ext) {
-    static const wchar_t *const A[] = {L".zip", L".jar", L".war", L".ear", L".aar", L".apk", L".whl", L".nupkg", L".vsix", L".msix", L".appx", L".xpi", L".msi", L".msp", L".msm", L".cab"};
+static int is_archive(const wchar_t *ext) { /* ext points into the path */
+    if (_wcsicmp(ext, L".gz") == 0 && wcslen(ext) == 3) { /* only .tar.gz: other .gz files are mostly logs and documents */
+        const wchar_t *s = ext;
+        for (int i = 0; i < 4; i++)
+            if (*--s == L'\\' || *s == L'/') return 0; /* a path has a separator or drive in front of the name */
+        return _wcsnicmp(s, L".tar", 4) == 0;
+    }
+    static const wchar_t *const A[] = {L".zip", L".jar", L".war", L".ear", L".aar", L".apk", L".whl", L".nupkg", L".vsix", L".msix", L".appx", L".xpi", L".msi", L".msp", L".msm", L".cab", L".tar", L".tgz", L".crate"};
     for (size_t i = 0; i < _countof(A); i++)
         if (_wcsicmp(ext, A[i]) == 0) return 1;
     return 0;
 }
 static int zip_start(const wchar_t *path) {
-    char b[4];
+    char b[262];
     DWORD got = 0;
     HANDLE h = open_for(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0);
     if (h == INVALID_HANDLE_VALUE) return 0;
     BOOL ok = GetFileType(h) == FILE_TYPE_DISK && ReadFile(h, b, sizeof b, &got, NULL);
     CloseHandle(h);
-    return ok && got == 4 && (memcmp(b, "PK\3\4", 4) == 0 || memcmp(b, "MSCF", 4) == 0 || memcmp(b, "\xD0\xCF\x11\xE0", 4) == 0);
+    return ok && got >= 4 && (memcmp(b, "\x1F\x8B\x08", 3) == 0 || (got == 262 && memcmp(b + 257, "ustar", 5) == 0) || memcmp(b, "PK\3\4", 4) == 0 || memcmp(b, "MSCF", 4) == 0 || memcmp(b, "\xD0\xCF\x11\xE0", 4) == 0);
 }
 
 /* Every file below dir with the extension of a program (is_program), in a fixed order. Reparse points (junctions, links) are not
@@ -314,7 +320,7 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
             const wchar_t *e = wcsrchr(fd.cFileName, L'.');
             const wchar_t *so = wcsstr(fd.cFileName, L".so.");
             if (l->reports ? e && _wcsicmp(e, L".json") == 0
-                           : (e && (is_program(e) || (!g_no_archives && is_archive(e)))) || ((!e || so) && fd.nFileSizeLow && !(fd.dwFileAttributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) && known_start(p)))
+                           : (e && (is_program(e) || (!g_no_archives && is_archive(e)))) || ((!e || so || _wcsicmp(e, L".keystore") == 0) && fd.nFileSizeLow && !(fd.dwFileAttributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) && known_start(p)))
                 list_add(&files, p);
         }
     } while (FindNextFileW(h, &fd));
@@ -737,7 +743,7 @@ static void print_locked_keys(const qs_report_view *v, uint32_t ev_arr) {
         if (n[store]++ == 0 && o && d->v[o].type == QS_JV_INT) at[store] = d->v[o].u;
     }
     if (n[0]) fprintf(g_human, "  note: %u encrypted private key(s), first at file offset 0x%llX. Algorithm and size cannot be read without the password.\n", n[0], (unsigned long long)at[0]);
-    if (n[1]) fprintf(g_human, "  note: %u PKCS#12 key store(s), first at file offset 0x%llX. The content is not read; it usually includes a private key.\n", n[1], (unsigned long long)at[1]);
+    if (n[1]) fprintf(g_human, "  note: %u PKCS#12 key store(s), first at file offset 0x%llX. Encrypted parts are not read; they often include a private key.\n", n[1], (unsigned long long)at[1]);
 }
 
 /* SPEC D61: post-quantum keys are no findings, so they are listed here */

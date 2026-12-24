@@ -20,6 +20,7 @@ typedef struct rd {
     uint8_t pq, in_cert;        /* out: post-quantum parameter set; set while a certificate's key is read */
     uint8_t sig;                /* out, certificates: signature algorithm and validity */
     uint64_t from, to;
+    uint64_t inner;             /* out, PKCS#12: where its content starts */
 } rd;
 
 static uint32_t rd32(const uint8_t *p) {
@@ -565,7 +566,16 @@ static uint32_t certificate(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end
  * cannot be read: neither the algorithm nor the size is reported. */
 static uint32_t pkcs8_encrypted(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
     static const uint8_t PKCS[] = {0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01}; /* 1.2.840.113549.1 */
+    /* SPEC D64, the schemes of OpenJDK's key stores: 1.3.6.1.4.1.42.2.17.1.1 (JKS), 1.3.6.1.4.1.42.2.19.1 (JCEKS) */
+    static const uint8_t JKS[] = {0x2B, 6, 1, 4, 1, 0x2A, 2, 0x11, 1, 1}, JCE[] = {0x2B, 6, 1, 4, 1, 0x2A, 2, 0x13, 1};
     tlv s, a, o, q, t, u;
+    if (elem(r, pos, end, 0x30, &s) && elem(r, s.val, s.end, 0x30, &a) && elem(r, a.val, a.end, 0x06, &o) &&
+        ((o.end - o.val == sizeof JKS && memcmp(r->p + o.val, JKS, sizeof JKS) == 0) ||
+         (o.end - o.val == sizeof JCE && memcmp(r->p + o.val, JCE, sizeof JCE) == 0 && elem(r, o.end, a.end, 0x30, &q) && q.end == a.end)) &&
+        elem(r, a.end, s.end, 0x04, &t) && t.end == s.end && t.end - t.val >= 40) {
+        r->alg = 0, *obj_end = s.end;
+        return ENCRYPTED_SIZE;
+    }
     if (!elem(r, pos, end, 0x30, &s) || !elem(r, s.val, s.end, 0x30, &a) || !elem(r, a.val, a.end, 0x06, &o) ||
         o.end - o.val < sizeof PKCS + 2 || memcmp(r->p + o.val, PKCS, sizeof PKCS) != 0 || !elem(r, o.end, a.end, 0x30, &q) ||
         q.end != a.end || !elem(r, a.end, s.end, 0x04, &t) || t.end != s.end || t.end - t.val < 40) /* the smallest key, Ed25519, takes 48 bytes before padding */
@@ -596,6 +606,7 @@ static uint32_t pkcs12(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
     uint8_t kind = r->p[o.end - 1];
     if ((kind != 1 && kind != 2) || !elem(r, x.val, x.end, kind == 1 ? 0x04 : 0x30, &t) || t.end != x.end) return 0;
     if (kind == 1 && (!elem(r, t.val, t.end, 0x30, &x) || x.end != t.end)) return 0; /* AuthenticatedSafe */
+    r->inner = t.val;
     if (c.end != s.end && !(elem(r, c.end, s.end, 0x30, &t) && t.end == s.end)) return 0;
     r->alg = 0, *obj_end = s.end;
     return ENCRYPTED_SIZE;
@@ -857,7 +868,7 @@ static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *f
 
 qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *found) {
     if (!c || !k || !found || (!f.ptr && f.len)) return QS_RC_BAD_ARG;
-    rd r = {f.ptr, use_asm ? qs_der_header_asm : qs_der_header_c, 0, 0, 0, &c->points, &c->limited, 0, 0, 0, 0, 0};
+    rd r = {f.ptr, use_asm ? qs_der_header_asm : qs_der_header_c, 0, 0, 0, &c->points, &c->limited, 0, 0, 0, 0, 0, 0};
     uint8_t der[PEM_MAX_DER];
     *found = 0;
     for (uint64_t i = c->pos; i < f.len; i++) {
@@ -902,7 +913,7 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
         k->off = start, k->len = end - start, k->bits = bits >= PQ_SIZE ? 0 : bits, k->pq = bits == PQ_SIZE ? r.pq : 0, k->alg = r.alg, k->curve = r.curve;
         if (k->form == QS_KEY_X509_CERTIFICATE) k->sig = r.sig, k->not_before = r.from, k->not_after = r.to;
         k->signing = (uint8_t)(sn || i < c->auth_end);
-        c->pos = end;
+        c->pos = k->form == QS_KEY_PKCS12 && !k->pem ? r.inner : end; /* SPEC D64: what is not encrypted inside is read too */
         *found = 1;
         return qs_hash(QS_HASH_SHA256, k->pem ? der : f.ptr + start, k->pem ? dn : k->len, k->sha256, 32);
     }

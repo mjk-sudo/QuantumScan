@@ -15,6 +15,7 @@
 #include "qs/numscan.h"
 #include "qs/elf.h"
 #include "qs/zip.h"
+#include "qs/keystore.h"
 #include "qs/rsakey.h"
 #include "qs/pe_tables.h"
 
@@ -1023,7 +1024,7 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const q
             z.unreadable += a->java.undecodable;
             char text[400];
             int n = snprintf(text, sizeof text, "%s: %u entries, %u program or key file(s) and %u archive(s) inside, reported separately",
-                             z.format == QS_AF_CAB ? "Cabinet" : z.format == QS_AF_CFB ? (z.msi ? "Windows installer" : "Compound file") : "ZIP archive", z.n, z.files, z.archives);
+                             z.format == QS_AF_TAR ? "tar archive" : z.format == QS_AF_GZ ? "gzip file" : z.format == QS_AF_CAB ? "Cabinet" : z.format == QS_AF_CFB ? (z.msi ? "Windows installer" : "Compound file") : "ZIP archive", z.n, z.files, z.archives);
             if (z.java) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java class file(s) read", z.java);
             if (z.dex) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Android code file(s) (.dex) are not read", z.dex);
             if (a->java.unknown) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java call(s) take their algorithm name from elsewhere", a->java.unknown);
@@ -1053,19 +1054,33 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const q
             if ((c < 0x20 && c != '\t' && c != '\r' && c != '\n') || c == 0x7F) binary = 1; /* UTF-8 text is text */
         }
         if (i < m->n_ev) {
-            pos = m->ev[i].loc.file_offset + m->ev[i].length;
+            uint64_t past = m->ev[i].loc.file_offset + m->ev[i].length;
+            if (past > pos) pos = past; /* what a PKCS#12 store holds lies inside it */
             locked += m->ev[i].rule_id == QS_RULE_ENCRYPTED_KEY;
         }
     }
-    if (m->n_ev == 0 && (blocks == 0 || binary)) { *done = 0; return QS_RC_OK; }
+    qs_keystore ks;
+    if (!qs_keystore_jks(f, &ks) && m->n_ev == 0 && (blocks == 0 || binary)) { *done = 0; return QS_RC_OK; }
     a->format = "KEY_FILE";
     a->have_pq = 1;
-    char text[200] = "";
+    char text[500] = "";
     int n = 0;
     if (blocks) n += snprintf(text, sizeof text, "%u PEM block(s) of a kind that is not read; ", blocks);
     if (locked) n += snprintf(text + n, sizeof text - (size_t)n, "%u encrypted object(s); ", locked);
     if (binary) n += snprintf(text + n, sizeof text - (size_t)n, "other data in the file was only searched for keys; ");
     if (n >= 2) text[n - 2] = 0;
+    /* SPEC D64: a key store is described by its own structure. The same certificate can be there twice, so evidence counts them all. */
+    if (ks.kind || (m->n_ev && m->ev[0].loc.file_offset == 0 && (m->ev[0].subtype & QS_KEY_FORM_MASK) == QS_KEY_PKCS12 && !(m->ev[0].subtype & QS_KEY_PEM))) {
+        if (!ks.kind) qs_keystore_pkcs12(f, 0, &ks);
+        uint32_t read = 0;
+        for (uint32_t i = 0; i < m->n_ev; i++) read += (m->ev[i].subtype & QS_KEY_FORM_MASK) == QS_KEY_X509_CERTIFICATE;
+        n = snprintf(text, sizeof text, "%s key store: %u certificate(s), %u encrypted and %u open private key(s), %u secret key(s)", ks.kind == QS_KS_JKS ? "JKS" : ks.kind == QS_KS_JCEKS ? "JCEKS" : "PKCS#12",
+                     ks.certs, ks.keys, ks.open_keys, ks.secrets);
+        if (ks.locked) n += snprintf(text + n, sizeof text - (size_t)n, ", %u part(s) not read", ks.locked);
+        if (!ks.complete) n += snprintf(text + n, sizeof text - (size_t)n, "; not read to its end");
+        if (read < ks.certs) n += snprintf(text + n, sizeof text - (size_t)n, "; %u certificate(s) of a kind that is not read", ks.certs - read);
+        blocks = 0, binary = !ks.complete || read < ks.certs, locked = ks.keys + ks.secrets + ks.locked;
+    }
     int partial = blocks || locked || binary || limited || m->truncated;
     rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                limited || m->truncated ? QS_CR_BUDGET_EXHAUSTED : partial ? QS_CR_OPAQUE : QS_CR_NONE, 0, 0, n ? text : NULL);

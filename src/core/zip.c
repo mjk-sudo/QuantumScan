@@ -1,6 +1,7 @@
 /* ZIP reader and DEFLATE decoder (SPEC D58); contract: include/qs/zip.h. Written from the two specifications. */
 #include "qs/zip.h"
 #include "qs/cab.h"
+#include "qs/tar.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -172,7 +173,7 @@ static uint64_t r64(qs_buf f, uint64_t o) { uint64_t v; qs_rd_u64le(f, o, &v); r
 
 static int pk(qs_buf f) { return r32(f, 0) == 0x04034b50u || (r32(f, 0) == 0x06054b50u && f.len >= 22); }
 
-int qs_zip_is(qs_buf f) { return pk(f) || qs_cab_is(f) || qs_cfb_is(f); }
+int qs_zip_is(qs_buf f) { return pk(f) || qs_cab_is(f) || qs_cfb_is(f) || qs_tar_is(f) || qs_gz_is(f); }
 const uint8_t *qs_zip_name(qs_buf f, const qs_zip *z, uint32_t i) { return (z->names ? z->names : f.ptr) + z->e[i].name_off; }
 
 static int ends(const uint8_t *name, uint32_t len, const char *ext) {
@@ -181,9 +182,15 @@ static int ends(const uint8_t *name, uint32_t len, const char *ext) {
 }
 
 qs_zip_kind qs_zip_kind_of(const uint8_t *b, uint32_t got, const uint8_t *name, uint32_t len) {
-    static const char *const KEY[] = {".der", ".cer", ".crt", ".pem", ".key", ".pfx", ".p12", ".p7b"};
+    static const char *const KEY[] = {".der", ".cer", ".crt", ".pem", ".key", ".pfx", ".p12", ".p7b", ".jks", ".jceks"};
+    static const char *const GZ[] = {".tar.gz", ".tgz", ".crate"};
     if (got >= 4 && memcmp(b, "PK\3\4", 4) == 0) return QS_ZK_ARCHIVE;
     if (got >= 8 && memcmp(b, "MSCF\0\0\0\0", 8) == 0) return QS_ZK_ARCHIVE;
+    if (got >= 512 && qs_tar_is((qs_buf){b, 512})) return QS_ZK_ARCHIVE;
+    if (got >= 3 && b[0] == 0x1F && b[1] == 0x8B && b[2] == 8)
+        for (size_t i = 0; i < sizeof GZ / sizeof *GZ; i++)
+            if (ends(name, len, GZ[i])) return QS_ZK_ARCHIVE;
+    if (got >= 4 && (memcmp(b, "\xFE\xED\xFE\xED", 4) == 0 || memcmp(b, "\xCE\xCE\xCE\xCE", 4) == 0) && got >= 12 && b[4] == 0 && b[5] == 0 && b[6] == 0) return QS_ZK_FILE; /* SPEC D64 */
     if (got >= 8 && memcmp(b, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) == 0) /* also the format of old Office documents */
         return ends(name, len, ".msi") || ends(name, len, ".msp") || ends(name, len, ".msm") ? QS_ZK_ARCHIVE : QS_ZK_OTHER;
     if (got >= 4 && memcmp(b, "\xCA\xFE\xBA\xBE", 4) == 0 && ends(name, len, ".class")) return QS_ZK_JAVA;
@@ -195,7 +202,7 @@ qs_zip_kind qs_zip_kind_of(const uint8_t *b, uint32_t got, const uint8_t *name, 
     return QS_ZK_OTHER;
 }
 static qs_zip_kind kind_of(qs_buf f, const qs_zip_entry *e) {
-    uint8_t b[16];
+    uint8_t b[512];
     uint64_t got = 0;
     const uint8_t *p = f.ptr + e->data_off;
     if (e->method == 0) {
@@ -230,6 +237,8 @@ qs_rc qs_zip_open_quick(qs_buf f, qs_zip *z) { return qs_cab_is(f) ? qs_cab_open
 qs_rc qs_zip_open(qs_buf f, qs_zip *z) {
     if (qs_cab_is(f)) return qs_cab_open(f, 1, z);
     if (qs_cfb_is(f)) return qs_cfb_open(f, z);
+    if (qs_gz_is(f)) return qs_gz_open(f, z);
+    if (qs_tar_is(f)) return qs_tar_open(f, z);
     memset(z, 0, sizeof *z);
     z->damaged = 1;
     if (f.len < 22) return QS_RC_OK;
@@ -294,7 +303,12 @@ qs_rc qs_zip_extract(qs_buf f, const qs_zip *z, uint32_t i, uint8_t **out, uint6
     const qs_zip_entry *t = &z->e[i];
     uint8_t *b = (uint8_t *)malloc((size_t)t->usize);
     if (b == NULL) return QS_RC_NO_MEMORY;
-    if (z->format != QS_AF_ZIP) {
+    if (z->format == QS_AF_TAR) {
+        memcpy(b, f.ptr + t->data_off, (size_t)t->usize);
+        *out = b, *len = t->usize;
+        return QS_RC_OK;
+    }
+    if (z->format != QS_AF_ZIP && z->format != QS_AF_GZ) {
         qs_rc rc = z->format == QS_AF_CAB ? qs_cab_extract(f, t, b) : qs_cfb_extract(f, t, b);
         if (rc != QS_RC_OK) { free(b); return rc; }
         *out = b, *len = t->usize;
