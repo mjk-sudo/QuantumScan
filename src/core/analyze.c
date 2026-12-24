@@ -12,6 +12,7 @@
 #include "qs/upx.h"
 #include "qs/pe_pdata.h"
 #include "qs/pe_security.h"
+#include "qs/numscan.h"
 #include "qs/elf.h"
 #include "qs/zip.h"
 #include "qs/rsakey.h"
@@ -658,16 +659,24 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     qs_cursor cur;
     qs_cursor_init(&cur, f.len, &db->scan);
     qs_status st = QS_OUTPUT_FULL;
-    while (rc == QS_RC_OK && !stop && st != QS_DONE) {
+    uint32_t n_num = 0, next_num = 0; /* SPEC D62: the NUMBER entries, through the same steps */
+    int more_num = 0;
+    qs_num_hit *num = (qs_num_hit *)malloc(QS_NUM_MAX_HITS * sizeof *num);
+    if (rc == QS_RC_OK) rc = num ? qs_num_scan(f, db, num, QS_NUM_MAX_HITS, &n_num, &more_num) : QS_RC_NO_MEMORY;
+    if (more_num) budget_hit = 1;
+    while (rc == QS_RC_OK && !stop && (st != QS_DONE || next_num < n_num)) {
         uint32_t cnt = 0, req = 0;
-        st = qs_scan(impl, f.ptr, f.len, &db->scan, &cur, out, CHUNK, &cnt, UINT64_MAX, &req);
+        const qs_num_hit *nh = st == QS_DONE ? num + next_num : NULL;
+        if (nh)
+            for (; cnt < CHUNK && next_num < n_num; next_num++) out[cnt++] = (qs_match){num[next_num].off, db->entries[num[next_num].entry].id, num[next_num].len};
+        else st = qs_scan(impl, f.ptr, f.len, &db->scan, &cur, out, CHUNK, &cnt, UINT64_MAX, &req);
         if (st == QS_ERR_OUT_CAP) { budget_hit = 1; break; } /* > 4096 matches in one segment */
         if (st != QS_DONE && st != QS_OUTPUT_FULL && st != QS_BUDGET_EXHAUSTED) { rc = QS_RC_BAD_ARG; break; }
         for (uint32_t i = 0; i < cnt && rc == QS_RC_OK; i++) {
             const qs_db_entry *e = entry_by_id(db, out[i].id);
             if (e == NULL) { rc = QS_RC_BAD_ARG; break; }
             int str = e->kind == QS_PK_ANSI || e->kind == QS_PK_UTF16LE;
-            if ((e->flags & QS_PATF_WHOLE_STRING) &&
+            if (!nh && (e->flags & QS_PATF_WHOLE_STRING) &&
                 !is_whole(f, out[i].offset, out[i].len, e->kind == QS_PK_UTF16LE ? 2u : 1u)) {
                 a->n_whole_rejected++;
                 continue;
@@ -699,18 +708,20 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             ev.rule_id = e->id;
             ev.rule_version = QS_RULE_DB_MATCH_VERSION;
             ev.length = out[i].len;
-            if (e->flags & QS_PATF_WHOLE_STRING) ev.flags |= QS_EVF_WHOLE_STRING;
+            if (!nh && (e->flags & QS_PATF_WHOLE_STRING)) ev.flags |= QS_EVF_WHOLE_STRING;
             int signing = 0;
             for (uint32_t c = 0; c < sec->n; c++)
                 if (out[i].offset >= sec->v[c].file_offset && out[i].offset - sec->v[c].file_offset < sec->v[c].length)
                     signing = 1;
+            if (signing && e->id >= 2110 && e->id <= 2115) continue; /* D62: every PKCS #7 signature holds a DigestInfo */
             if (signing) ev.flags |= QS_EVF_CODE_SIGNING_CONTEXT;
             if (pk->outcome != QS_PACK_NOT_INDICATED && (ev.loc.validity & QS_LOC_IN_SECTION))
                 for (uint32_t h = 0; h < pk->n_hits; h++)
                     if (pk->hits[h].ind == QS_PI_HIGH_ENTROPY_EXEC && pk->hits[h].section == ev.loc.section_id)
                         ev.flags |= QS_EVF_IN_PACKED_REGION;
             char text[160];
-            label(e, text, sizeof text);
+            if (nh) qs_num_label(&nh[i], e, text, sizeof text);
+            else label(e, text, sizeof text);
             uint32_t idx;
             rc = qs_model_add_evidence(m, &ev, text, &idx);
             if (rc == QS_RC_TOO_LARGE) { budget_hit = stop = 1; rc = QS_RC_OK; break; }
@@ -720,7 +731,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
         }
     }
-    free(out);
+    free(out), free(num);
     /* SPEC D53: names the code builds. Only names that nothing above found are looked for. */
     char built[200] = "";
     if (rc == QS_RC_OK && code) {

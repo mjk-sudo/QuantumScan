@@ -65,11 +65,13 @@ typedef enum qs_pat_kind {
                             (src/pe/pe_clr.c), never by the byte scanner */
     QS_PK_SYMBOL = 8,    /* SPEC D34: a library function name, compared with the import and export
                             tables only (exact, case-sensitive), never by the byte scanner */
+    QS_PK_NUMBER = 9,    /* SPEC D62: a number of 24..128 bytes, most significant first, looked for in every layout of
+                            qs/numscan.h, never by the byte scanner; flag whole: not only its leading bytes */
     QS_PK_COUNT_
 } qs_pat_kind;
 
 #define QS_SIGDB_MAX_IMMEDIATES 64u
-#define QS_PATF_WHOLE_STRING 0x01u /* only a NUL-delimited whole-string match counts */
+#define QS_PATF_WHOLE_STRING 0x01u /* only a NUL-delimited whole-string match counts; NUMBER: a complete number */
 #define QS_PATF_KNOWN_ 0x01u
 
 typedef enum qs_sigdb_rc {

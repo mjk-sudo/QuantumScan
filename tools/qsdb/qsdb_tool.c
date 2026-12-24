@@ -229,8 +229,8 @@ static int cmd_build(int argc, wchar_t **argv) {
                 pl = dl - 2;
                 memcpy(pat, der + 2, pl);
             }
-        } else if (strcmp(f[1], "hex") == 0) {
-            kind = QS_PK_BYTES;
+        } else if (strcmp(f[1], "hex") == 0 || strcmp(f[1], "num") == 0) {
+            kind = f[1][0] == 'n' ? QS_PK_NUMBER : QS_PK_BYTES;
             size_t hl = strlen(f[5]);
             if (hl % 2 || hl / 2 > sizeof pat) err = 1;
             for (size_t i = 0; i + 1 < hl && !err; i += 2) {

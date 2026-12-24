@@ -74,6 +74,7 @@ add_library(qs_core STATIC
   src/core/libver.c
   src/core/rsakey.c
   src/core/dataflow.c        # constant arguments of Windows crypto calls (SPEC D42)
+  src/core/numscan.c         # numbers of standard curves and groups in every layout (SPEC D62)
   src/core/pqscan.c          # evidence of ML-KEM, ML-DSA, SLH-DSA (SPEC D44)
   src/core/bignum.c          # RSA keys and certificates in the file (SPEC D36)
   src/core/der_header.asm    # MASM x64: DER TLV header decoder (DER walker)
@@ -182,6 +183,7 @@ qs_add_unit_test(test_java tests/unit/test_java.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)
 qs_add_unit_test(test_dataflow tests/unit/test_dataflow.c)
 qs_add_unit_test(test_pqscan tests/unit/test_pqscan.c)
+qs_add_unit_test(test_numscan tests/unit/test_numscan.c)
 qs_add_unit_test(test_upx tests/unit/test_upx.c)
 qs_add_unit_test(test_emu tests/unit/test_emu.c)
 qs_add_unit_test(test_strdec tests/unit/test_strdec.c)
@@ -245,6 +247,9 @@ set_tests_properties(test_sarif_schema PROPERTIES FIXTURES_REQUIRED qs_sarif)
 # The DB's Curve25519 constants must equal what RFC 8032 + the libsodium layouts give (SPEC D18).
 add_test(NAME test_c25519_db
   COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/c25519_constants.py" --check "${CMAKE_SOURCE_DIR}/db/m1_db.tsv")
+# The DB's curve numbers must fit together: G on the curve, n * G = infinity (SPEC D62).
+add_test(NAME test_curve_numbers
+  COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/curve_numbers.py" --check "${CMAKE_SOURCE_DIR}/db/m1_db.tsv")
 
 # Developer tool: what the PE parser saw (cross-checked against dumpbin by tools/xcheck_dumpbin.py).
 # T9: signature DB tool (keygen / build / sign / verify / inspect / pubkey-header).

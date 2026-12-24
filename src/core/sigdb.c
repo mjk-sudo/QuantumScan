@@ -1,5 +1,6 @@
 /* Signed DB container: loader (hostile input) and builder (qsdb-tool, tests). See sigdb.h. */
 #include "qs/sigdb.h"
+#include "qs/numscan.h"
 #include "qs/bytes.h"
 #include "qs/hash.h"
 #include "qs/model.h"
@@ -26,7 +27,7 @@ const char *qs_sigdb_rc_name(qs_sigdb_rc rc) {
 }
 
 const char *qs_pat_kind_name(uint32_t k) {
-    static const char *const t[] = {"UNKNOWN", "ANSI", "UTF16LE", "OID_DER", "BYTES", "OID_VALUE", "IMMEDIATE", "CLR_TYPE", "SYMBOL"};
+    static const char *const t[] = {"UNKNOWN", "ANSI", "UTF16LE", "OID_DER", "BYTES", "OID_VALUE", "IMMEDIATE", "CLR_TYPE", "SYMBOL", "NUMBER"};
     _Static_assert(sizeof t / sizeof t[0] == QS_PK_COUNT_, "kind names");
     return k < QS_PK_COUNT_ ? t[k] : "UNKNOWN";
 }
@@ -106,7 +107,8 @@ static qs_sigdb_rc parse_records(qs_sigdb *db, qs_buf pay) {
         }
         e->pattern = v.ptr + 12;
         e->source = (const char *)(v.ptr + 12 + e->pattern_len);
-        if ((e->flags & QS_PATF_WHOLE_STRING) && e->kind != QS_PK_ANSI && e->kind != QS_PK_UTF16LE) rc = QS_DB_BAD_RECORD;
+        if ((e->flags & QS_PATF_WHOLE_STRING) && e->kind != QS_PK_ANSI && e->kind != QS_PK_UTF16LE && e->kind != QS_PK_NUMBER) rc = QS_DB_BAD_RECORD;
+        if (e->kind == QS_PK_NUMBER && (e->pattern_len < QS_NUM_MIN_LEN || e->pattern_len > QS_NUM_MAX_LEN || e->pattern[0] == 0)) rc = QS_DB_BAD_RECORD;
         if (e->kind == QS_PK_UTF16LE && (e->pattern_len & 1)) rc = QS_DB_BAD_RECORD;
         if (e->kind == QS_PK_OID_DER &&
             (e->pattern_len < 3 || e->pattern[0] != 0x06 || e->pattern[1] != e->pattern_len - 2u))
@@ -126,7 +128,7 @@ static qs_sigdb_rc parse_records(qs_sigdb *db, qs_buf pay) {
             for (uint32_t b = 0; b < e->pattern_len; b++)
                 if (e->pattern[b] <= 0x20 || e->pattern[b] > 0x7E) rc = QS_DB_BAD_RECORD;
         }
-        if (e->kind == QS_PK_CLR_TYPE || e->kind == QS_PK_SYMBOL) { idx[k] = k; continue; }
+        if (e->kind == QS_PK_CLR_TYPE || e->kind == QS_PK_SYMBOL || e->kind == QS_PK_NUMBER) { idx[k] = k; continue; }
         if (e->kind != QS_PK_IMMEDIATE) db->pats[db->n_pats++] = (qs_pattern){e->pattern, e->pattern_len, e->id};
         else if (++n_imm > QS_SIGDB_MAX_IMMEDIATES) rc = QS_DB_TOO_LARGE;
         idx[k] = k;

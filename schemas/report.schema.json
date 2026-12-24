@@ -296,7 +296,7 @@
             "listed": { "type": "array", "maxItems": 64, "items": {
               "type": "object", "additionalProperties": false, "required": ["rva", "length", "kind", "reachable"],
               "properties": { "rva": { "$ref": "#/$defs/u64" }, "length": { "$ref": "#/$defs/u64" },
-                "kind": { "enum": ["CARRY_LOOP", "HALF_WORD_LOOP", "UNROLLED", "IFMA52", "PRODUCT_SUMS"] }, "reachable": { "type": "boolean" } } } }
+                "kind": { "enum": ["CARRY_LOOP", "HALF_WORD_LOOP", "UNROLLED", "IFMA52", "PRODUCT_SUMS", "LIMB_CARRIES"] }, "reachable": { "type": "boolean" } } } }
           }
         },
         "summary": {

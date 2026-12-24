@@ -44,8 +44,39 @@ uint32_t qs_bn_class(const uint8_t *p, uint32_t n, int is32) {
     return QS_BN_NONE;
 }
 
+#define LIMB_NEAR 96u /* bytes between the shift and the mask of one carry step */
+
+uint32_t qs_bn_limb(const uint8_t *p, uint32_t n, int is32, uint8_t *k) {
+    uint32_t i = 0;
+    int w = 0;
+    if (!is32 && n && (p[0] & 0xF0) == 0x40) w = (p[0] >> 3) & 1, i = 1;
+    if (i + 1 >= n) return QS_BN_NONE;
+    uint8_t op = p[i], m = p[i + 1];
+    uint32_t b = 0, cls = QS_BN_NONE;
+    uint64_t v = 0;
+    if (op == 0xC1 && (m >> 3 & 7) == 5 && w) cls = QS_BN_SHIFT, b = p[n - 1];              /* SHR r/m64, k */
+    else if (op == 0x0F && m == 0xAC && (is32 || w)) cls = QS_BN_SHIFT, b = p[n - 1];       /* SHRD, k */
+    else if ((op == 0x81 && (m >> 3 & 7) == 4) || op == 0x25) {                              /* AND r/m, imm32 */
+        if (n < i + 5) return QS_BN_NONE;
+        for (int x = 0; x < 4; x++) v |= (uint64_t)p[n - 4 + x] << 8 * x;
+        cls = QS_BN_MASK;
+    } else if ((op & 0xF8) == 0xB8 && w && n == i + 9) {                                     /* MOV r64, imm64 */
+        for (int x = 0; x < 8; x++) v |= (uint64_t)p[i + 1 + x] << 8 * x;
+        cls = QS_BN_MASK;
+    }
+    if (cls == QS_BN_MASK) {
+        if (v & (v + 1)) return QS_BN_NONE;
+        while (v >> b & 1 && b < 63) b++;
+    }
+    if (!((b >= 25 && b <= 30) || b == 51 || (b >= 54 && b <= 60))) return QS_BN_NONE;
+    *k = (uint8_t)b;
+    return cls;
+}
+
 qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int64_t target, int is32, int reachable) {
     uint32_t c = qs_bn_class(ins, j->ilen, is32);
+    uint8_t k = 0;
+    if (c == QS_BN_NONE) c = qs_bn_limb(ins, j->ilen, is32, &k);
     if (c != QS_BN_NONE) {
         if (b->n_ops >= QS_BN_MAX_OPS) { b->budget_hit = 1; return QS_RC_OK; }
         if (b->n_ops == b->cap_ops) {
@@ -54,7 +85,7 @@ qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva,
             if (!q) return QS_RC_NO_MEMORY;
             b->ops = q, b->cap_ops = nc;
         }
-        b->ops[b->n_ops++] = (qs_bn_op){rva, (uint8_t)c, j->ilen, (uint8_t)(reachable != 0), 0};
+        b->ops[b->n_ops++] = (qs_bn_op){rva, (uint8_t)c, j->ilen, (uint8_t)(reachable != 0), k};
     }
     if ((j->kind == QS_X86_K_JCC || j->kind == QS_X86_K_JMP) && target >= 0 && target <= rva &&
         (uint64_t)rva + j->ilen - (uint64_t)target <= QS_BN_MAX_LOOP) {
@@ -107,6 +138,25 @@ static uint32_t lower(const qs_bn *b, uint32_t rva) {
     return lo;
 }
 
+/* operation i is a shift by k with a mask of k bits near it and a product at most a window away: [*i0, *i1) spans them */
+static int limb_step(const qs_bn *b, uint32_t i, uint32_t *i0, uint32_t *i1) {
+    const qs_bn_op *o = b->ops, *x = &o[i];
+    if (x->cls != QS_BN_SHIFT) return 0;
+    uint32_t m = UINT32_MAX, p = UINT32_MAX, from = i, to = i;
+    while (from && x->rva - o[from - 1].rva <= QS_BN_WINDOW) from--;
+    while (to + 1 < b->n_ops && o[to + 1].rva - x->rva <= QS_BN_WINDOW) to++;
+    for (uint32_t j = from; j <= to; j++) {
+        uint32_t d = o[j].rva < x->rva ? x->rva - o[j].rva : o[j].rva - x->rva;
+        if (o[j].cls == QS_BN_MASK && o[j].k == x->k && d <= LIMB_NEAR && m == UINT32_MAX) m = j;
+        if ((o[j].cls == QS_BN_IMUL || o[j].cls == QS_BN_MUL) && (p == UINT32_MAX || j < i)) p = j; /* the last one before it */
+    }
+    if (m == UINT32_MAX || p == UINT32_MAX) return 0;
+    *i0 = i < m ? i : m, *i1 = (i > m ? i : m) + 1;
+    if (p < *i0) *i0 = p;
+    if (p >= *i1) *i1 = p + 1;
+    return 1;
+}
+
 qs_rc qs_bn_finish(qs_bn *b, int is32, int all) {
     if (b->n_ops == 0) return QS_RC_OK;
     qsort(b->ops, b->n_ops, sizeof *b->ops, op_cmp);
@@ -121,12 +171,16 @@ qs_rc qs_bn_finish(qs_bn *b, int is32, int all) {
     uint32_t cap = 0;
     qs_rc rc = QS_RC_OK;
     uint32_t hi = 0;
-    for (uint64_t k = 0; k < (uint64_t)b->n_loops + b->n_ops && rc == QS_RC_OK; k++) {
+    for (uint64_t k = 0; k < (uint64_t)b->n_loops + 2ull * b->n_ops && rc == QS_RC_OK; k++) {
         int loop = k < b->n_loops;
         uint32_t s, e, i0, i1;
         if (loop) {
             s = b->loops[k].start, e = b->loops[k].end;
             i0 = lower(b, s), i1 = lower(b, e);
+        } else if (k >= (uint64_t)b->n_loops + b->n_ops) { /* D62: product, shift by k, mask of k bits */
+            i0 = (uint32_t)(k - b->n_loops - b->n_ops);
+            if (!limb_step(b, i0, &i0, &i1)) continue;
+            s = b->ops[i0].rva, e = b->ops[i1 - 1].rva + b->ops[i1 - 1].ilen;
         } else { /* window of QS_BN_WINDOW bytes starting at operation i0 */
             i0 = (uint32_t)(k - b->n_loops);
             s = b->ops[i0].rva;
@@ -138,7 +192,7 @@ qs_rc qs_bn_finish(qs_bn *b, int is32, int all) {
         qs_bn_region r;
         memset(&r, 0, sizeof r);
         for (uint32_t c = 0; c < QS_BN_NCLASS; c++) r.n[c] = pre[i1][c] - pre[i0][c];
-        r.kind = (uint8_t)qs_bn_kind(r.n, e - s, loop, is32);
+        r.kind = k >= (uint64_t)b->n_loops + b->n_ops ? (uint8_t)QS_BN_K_LIMBS : (uint8_t)qs_bn_kind(r.n, e - s, loop, is32);
         if (!r.kind && !(all && loop && (r.n[QS_BN_MUL] || r.n[QS_BN_IMUL] >= 3))) continue;
         r.rva = s, r.len = e - s, r.reachable = pre[i1][QS_BN_NCLASS] != pre[i0][QS_BN_NCLASS];
         if (!loop && b->n && b->v[b->n - 1].kind == r.kind && r.kind != QS_BN_K_LOOP && r.kind != QS_BN_K_HALVES && b->v[b->n - 1].rva + b->v[b->n - 1].len >= s) {
@@ -178,7 +232,7 @@ qs_rc qs_bn_finish(qs_bn *b, int is32, int all) {
 }
 
 const char *qs_bn_kind_name(uint32_t k) {
-    static const char *const N[] = {"-", "CARRY_LOOP", "HALF_WORD_LOOP", "UNROLLED", "IFMA52", "PRODUCT_SUMS"};
+    static const char *const N[] = {"-", "CARRY_LOOP", "HALF_WORD_LOOP", "UNROLLED", "IFMA52", "PRODUCT_SUMS", "LIMB_CARRIES"};
     return k < QS_BN_K_COUNT_ ? N[k] : N[0];
 }
 

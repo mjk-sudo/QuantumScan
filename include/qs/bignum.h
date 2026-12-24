@@ -20,11 +20,11 @@
 #define QS_BN_MAX_REGIONS 4096u
 #define QS_BN_MAX_LISTED 64u     /* regions listed in a report; all are counted */
 
-enum { QS_BN_MUL = 0, QS_BN_CARRY, QS_BN_IMUL, QS_BN_SPLIT, QS_BN_IFMA, QS_BN_NCLASS, QS_BN_NONE = 0xFF };
+enum { QS_BN_MUL = 0, QS_BN_CARRY, QS_BN_IMUL, QS_BN_SPLIT, QS_BN_IFMA, QS_BN_SHIFT, QS_BN_MASK, QS_BN_NCLASS, QS_BN_NONE = 0xFF };
 /* region kinds */
-enum { QS_BN_K_LOOP = 1, QS_BN_K_HALVES, QS_BN_K_STRAIGHT, QS_BN_K_IFMA, QS_BN_K_PRODUCTS, QS_BN_K_COUNT_ };
+enum { QS_BN_K_LOOP = 1, QS_BN_K_HALVES, QS_BN_K_STRAIGHT, QS_BN_K_IFMA, QS_BN_K_PRODUCTS, QS_BN_K_LIMBS, QS_BN_K_COUNT_ };
 
-typedef struct qs_bn_op { uint32_t rva; uint8_t cls, ilen, reachable, pad; } qs_bn_op;
+typedef struct qs_bn_op { uint32_t rva; uint8_t cls, ilen, reachable, k; } qs_bn_op; /* k: bits, SHIFT and MASK only */
 typedef struct qs_bn_loop { uint32_t start, end; } qs_bn_loop; /* [start, end): body with its backward branch */
 typedef struct qs_bn_region {
     uint32_t rva, len;
@@ -43,6 +43,9 @@ typedef struct qs_bn {
 
 /* Class of one decoded instruction (ins points at its first byte; ilen from the decoder). */
 uint32_t qs_bn_class(const uint8_t *ins, uint32_t ilen, int is32);
+/* SPEC D62: a right shift by k bits (QS_BN_SHIFT) or the mask of the low k bits (QS_BN_MASK), k = limb sizes that ordinary
+ * code does not use (25..30, 51, 54..60; not 52, the fraction of a double). Else QS_BN_NONE. */
+uint32_t qs_bn_limb(const uint8_t *ins, uint32_t ilen, int is32, uint8_t *k);
 /* Feed a decoded instruction; target_rva: branch target of a direct JMP/JCC, else ignored. */
 qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int64_t target_rva, int is32, int reachable);
 /* Kind of a region with these counts, 0 = none. */

@@ -37,11 +37,19 @@ static const qs_pqc_param KEY_CURVES[] = {
 
 /* DB rule id -> parameter (db/m1_db.tsv) */
 static const qs_pqc_param *param_of(uint64_t rule) {
+    if (rule >= 2000 && rule < 2100) { /* SPEC D62: number (rule % 10) of a curve; brainpool r1 and t1 share p and n */
+        static const char *const BP[] = {"brainpoolP256r1", "brainpoolP320r1", "brainpoolP384r1", "brainpoolP512r1"};
+        uint32_t c = (uint32_t)(rule - 2000) / 10;
+        const char *want = c == 0 ? "P-224" : c == 4 ? "secp256k1" : c >= 5 && c <= 8 && rule % 10 >= 2 ? BP[c - 5] : NULL;
+        for (size_t i = 0; want && i < N_KEY_CURVES; i++)
+            if (strcmp(KEY_CURVES[i].name, want) == 0) return &KEY_CURVES[i];
+        return c == 1 ? &P256 : c == 2 ? &P384 : c == 3 ? &P521 : c == 9 ? &C25519 : NULL;
+    }
     switch (rule) {
     case 105: case 108: case 212: case 312: return &P256; /* ECDSA_P256 ECDH_P256 secp256r1 */
     case 106: case 109: case 213: case 313: return &P384;
     case 107: case 110: case 214: case 314: return &P521;
-    case 240: case 400: case 401: case 402: case 403: case 404: case 405: case 410: case 411: return &C25519;
+    case 240: case 400: case 401: case 402: case 403: case 404: case 405: case 410: case 411: case 2120: return &C25519;
     case 241: case 420: return &ED25519P;
     default: return NULL;
     }
@@ -56,13 +64,14 @@ static unsigned role_of(uint64_t rule) {
     case 202: case 203: case 302: case 303:           /* RSASSA-PSS, sha256WithRSAEncryption */
     case 105: case 106: case 107:                     /* ECDSA_P256/384/521 */
     case 220: case 221: case 222: case 320: case 321: case 322: /* ecdsa-with-SHA* */
+    case 2110: case 2111: case 2112: case 2113: case 2114: case 2115: /* DigestInfo of RSASSA-PKCS1-v1_5 */
     case 241: case 420:                               /* id-Ed25519, Ed25519 dom2 prefix */
     case QS_RULE_PQ_KEY:                              /* SPEC D61: here only for what signed the certificate */
         return R_SIG;
     case 201: case 301:                               /* id-RSAES-OAEP (key transport) */
     case 108: case 109: case 110: case 211: case 311: /* ECDH_P*, id-ecDH */
     case 230: case 330:                               /* dhpublicnumber */
-    case 240: case 410: case 411:                     /* id-X25519, X25519 ladder constant */
+    case 240: case 410: case 411: case 2120:          /* id-X25519, X25519 ladder constant */
         return R_KE;
     default: return 0;
     }
@@ -141,7 +150,7 @@ static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_para
         uint64_t r = rule_id(d, e);
         *roles |= role_of(r);
         const qs_pqc_param *p = param_of(r);
-        for (uint32_t k = 0; p && k < 5; k++)
+        for (uint32_t k = 0; p && k < n_order; k++)
             if (order[k] == p) seen[k]++;
         uint32_t kc = qs_jv_get(d, e, "key_curve");
         for (uint32_t k = 0; kc && k < n_order; k++)
