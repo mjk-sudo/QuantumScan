@@ -191,7 +191,7 @@ const EXIT_TEXT = {
   3: "Analysis failed, or the file type is not supported. No conclusion can be drawn.",
 };
 const ASSET = {
-  API_DEPENDENCY: "uses an operating-system crypto API",
+  API_DEPENDENCY: "calls on the operating system or another library",
   IMPLEMENTATION: "contains an implementation",
   KEY_MATERIAL: "contains key material",
   CERTIFICATE: "contains a certificate",
@@ -664,7 +664,8 @@ function scope(c) {
     el("p", null, "None of the findings above cover these analyses:"), ul);
 }
 /* ---- charts (SPEC D30). Outcome colors are the page's own; identity is always a text label too. ---- */
-const keyText = e => e.key_bits ? (e.key_algorithm || "RSA") + " " + (e.key_curve ? e.key_curve : e.key_bits + "-bit") + " " + e.key_form : (e.key_algorithm ? e.key_algorithm + " " : "") + e.key_form;
+const keyText = e => e.key_bits ? (e.key_algorithm || "RSA") + " " + (e.key_curve ? e.key_curve : e.key_bits + "-bit") + " " + e.key_form +
+  (e.cert_signature ? ", signed with " + e.cert_signature : "") + (e.cert_not_after ? ", valid " + e.cert_not_before.slice(0, 10) + " to " + e.cert_not_after.slice(0, 10) : "") : (e.key_algorithm ? e.key_algorithm + " " : "") + e.key_form;
 const aKey = f => (/^[AEFRX]/.test(f.algorithm) ? "an " : "a ") + f.algorithm + "-" + f.param;
 const ALG_ORDER = ["RSA", "FFDH", "DSA", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "CURVE25519_UNSPECIFIED"];
 const ALG_SHORT = { EC_UNSPECIFIED: "EC (curve)", CURVE25519_UNSPECIFIED: "Curve25519", ED25519: "Ed25519" };
@@ -796,7 +797,7 @@ function showOverview() {
   }
   const tv = el("section", null, el("details", null, el("summary", null, "Show the data as a table"),
     table(["File", "Algorithm", "Outcome", "Evidence", "Parameters", "NIST deprecated / disallowed"], rows)));
-  finish(head, stats, matrix, pqReady(reps), bars, tl, tv);
+  finish(head, stats, matrix, pqReady(reps), certTable(reps), libTable(reps), bars, tl, tv);
 }
 
 /* SPEC D44: which files also hold post-quantum algorithms */
@@ -818,6 +819,59 @@ function pqReady(reps) {
     el("p", null, `Files with only quantum-vulnerable algorithms: ${n.VULNERABLE_ONLY}. With both kinds: ${n.BOTH}. With only post-quantum ones: ${n.POST_QUANTUM_ONLY}. With neither: ${n.NO_EVIDENCE}.`),
     el("p", { class: "note" }, "A file with both kinds can use either one: this scan does not show which. Files in the first group are where a migration has not started, as far as this evidence goes."),
     rows.length ? el("div", { style: "overflow-x:auto" }, table(["File", "ML-KEM", "ML-DSA", "SLH-DSA", "Quantum-vulnerable too"], rows)) : null);
+}
+
+const fileButton = (r, i) => {
+  const b = el("button", { type: "button", class: "linkish" }, fileLabel(r));
+  b.addEventListener("click", () => show(i));
+  return b;
+};
+
+/* SPEC D56: certificates by how far they reach past NIST's dates; the ones that need planning first come first */
+function certTable(reps) {
+  const m = new Map(), now = new Date().toISOString();
+  reps.forEach(({ r, i }) => arr(r.doc.canonical.evidence).forEach(e => {
+    if (!e.cert_not_after || arr(e.flags).includes("CODE_SIGNING_CONTEXT")) return;
+    const c = m.get(e.sha256) || { e, files: new Map() };
+    c.files.set(i, r);
+    m.set(e.sha256, c);
+  }));
+  if (!m.size) return null;
+  const rank = e => e.cert_not_after < now ? 3 : e.cert_not_after >= "2036" ? 0 : e.cert_not_after >= "2031" ? 1 : 2;
+  const SAY = ["valid after 2035, when NIST disallows its key", "valid after 2030, when NIST deprecates its key", "expires before NIST's dates", "expired"];
+  const all = [...m.values()].sort((a, b) => rank(a.e) - rank(b.e) || (a.e.cert_not_after < b.e.cert_not_after ? 1 : -1)), n = [0, 0, 0, 0];
+  for (const c of all) n[rank(c.e)]++;
+  const rows = all.slice(0, 200).map(({ e, files }) => {
+    const [i, r] = files.entries().next().value, f = el("span", null, fileButton(r, i), files.size > 1 ? ` and ${files.size - 1} more file(s)` : "");
+    return [f, `${e.key_algorithm} ${e.key_curve || e.key_bits + "-bit"}`, e.cert_not_after.slice(0, 10), SAY[rank(e)],
+      e.cert_signature + (/^(md2|md5|sha1)|-SHA1$/.test(e.cert_signature) ? " (outdated hash)" : "")];
+  });
+  return el("section", null, el("h3", null, "Certificates"),
+    el("p", null, `${all.length} different certificate(s): ${n[0]} valid after 2035, ${n[1]} valid after 2030, ${n[2]} expiring earlier, ${n[3]} expired.`),
+    el("p", { class: "note" }, "All of these hold a key that a quantum computer breaks. Plan the ones at the top first: they outlive the dates in NIST IR 8547. Certificates that only serve code signing are left out. Expiry is compared with this PC's clock."),
+    el("div", { style: "overflow-x:auto" }, table(["File", "Key", "Valid until (UTC)", "What it means", "Signed with"], rows)),
+    all.length > rows.length ? el("p", { class: "note" }, `Only the first ${rows.length} are listed. The JSON reports hold all of them.`) : null);
+}
+
+/* SPEC D57 */
+function libTable(reps) {
+  const m = new Map();
+  reps.forEach(({ r, i }) => arr(r.doc.canonical.crypto_libraries).forEach(l => {
+    const k = l.library + " " + l.version, c = m.get(k) || { l, files: [] };
+    if (!c.files.some(x => x.i === i)) c.files.push({ r, i });
+    m.set(k, c);
+  }));
+  if (!m.size) return null;
+  const key = c => (c.l.post_quantum === false ? "0" : c.l.post_quantum === undefined ? "1" : "2") + c.l.library + c.l.version;
+  const rows = [...m.values()].sort((a, b) => key(a) < key(b) ? -1 : 1).map(({ l, files }) => {
+    const f = el("span");
+    files.slice(0, 5).forEach((x, k) => f.append(k ? ", " : "", fileButton(x.r, x.i)));
+    if (files.length > 5) f.append(` and ${files.length - 5} more`);
+    return [l.library, l.version, l.post_quantum === undefined ? "not known to this tool" : l.post_quantum ? "yes" : `no: needs ${l.post_quantum_since} or later`, f];
+  });
+  return el("section", null, el("h3", null, "Crypto library versions"),
+    el("p", { class: "note" }, "Read from version texts in the files. A program that was built against a library can carry its text without holding its code."),
+    el("div", { style: "overflow-x:auto" }, table(["Library", "Version", "Offers post-quantum algorithms", "Files"], rows)));
 }
 
 function legendOutcome() {

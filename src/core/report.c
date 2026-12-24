@@ -3,6 +3,7 @@
 #include "qs/report.h"
 #include "qs/version.h"
 
+#include <stdio.h>
 #include <string.h>
 
 const char *qs_file_result_name(uint32_t r) {
@@ -34,6 +35,17 @@ static const char *const k_performed[] = {
 static const char *const k_not_performed[] = {
     "INDIRECT_CONTROL_FLOW_RESOLUTION_OTHER_THAN_SWITCH_TABLES", "DATA_FLOW_BEYOND_CRYPTO_CALL_ARGUMENTS", "KEYS_OF_OTHER_CURVES_AND_ENCRYPTED_KEYS", "DOTNET_DATA_FLOW", "DOTNET_CRYPTO_CODE_OF_ITS_OWN",
     "RUNTIME_OBSERVATION", "NON_ASCII_STRINGS", "SIGNATURE_VALIDITY"};
+
+static const char *const k_performed_key[] = {"RSA_KEY_AND_CERTIFICATE_SIZES"};
+static const char *const k_performed_elf[] = {"ELF_SYMBOL_NAMES", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "RSA_KEY_AND_CERTIFICATE_SIZES"};
+
+/* YYYYMMDDhhmmss -> RFC 3339 */
+static void utc(qs_json *j, const char *key, uint64_t v) {
+    char t[32];
+    snprintf(t, sizeof t, "%04u-%02u-%02uT%02u:%02u:%02uZ", (unsigned)(v / 10000000000u), (unsigned)(v / 100000000 % 100), (unsigned)(v / 1000000 % 100),
+             (unsigned)(v / 10000 % 100), (unsigned)(v / 100 % 100), (unsigned)(v % 100));
+    qs_json_kstr(j, key, t);
+}
 
 static void location(qs_json *j, const qs_location *l) {
     qs_json_key(j, "location");
@@ -149,6 +161,10 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
         qs_json_obj_end(j);
     }
 
+    if (in->format) {
+        qs_json_kstr(j, "file_format", in->format);
+        if (in->elf_machine) qs_json_ku64(j, "elf_machine", in->elf_machine);
+    }
     qs_json_kstr(j, "result", qs_file_result_name(in->result));
     qs_json_kstr(j, "result_reason", in->result_reason);
 
@@ -156,7 +172,12 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     qs_json_obj_begin(j);
     qs_json_key(j, "performed");
     qs_json_arr_begin(j);
-    for (size_t i = 0; i < sizeof k_performed / sizeof k_performed[0]; i++) qs_json_str(j, k_performed[i]);
+    if (in->format && strcmp(in->format, "ELF") == 0)
+        for (size_t i = 0; i < sizeof k_performed_elf / sizeof k_performed_elf[0]; i++) qs_json_str(j, k_performed_elf[i]);
+    else if (in->format)
+        qs_json_str(j, k_performed_key[0]);
+    else
+        for (size_t i = 0; i < sizeof k_performed / sizeof k_performed[0]; i++) qs_json_str(j, k_performed[i]);
     qs_json_arr_end(j);
     qs_json_key(j, "not_performed");
     qs_json_arr_begin(j);
@@ -208,6 +229,8 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
             qs_json_kstr(j, "key_encoding", e->subtype & QS_KEY_PEM ? "PEM" : form >= QS_KEY_CAPI_PUBLIC && form <= QS_KEY_CNG_PRIVATE ? "BLOB" : "DER");
             if (e->param) qs_json_ku64(j, "key_bits", e->param & 0xFFFFu);
             if (e->param >> QS_KEY_CURVE_SHIFT) qs_json_kstr(j, "key_curve", qs_key_curve_name(e->param >> QS_KEY_CURVE_SHIFT));
+            if (e->cert_sig) qs_json_kstr(j, "cert_signature", qs_cert_sig_name(e->cert_sig));
+            if (e->not_after) utc(j, "cert_not_before", e->not_before), utc(j, "cert_not_after", e->not_after);
         }
         if (e->has_sha256) qs_json_khex(j, "sha256", e->sha256, 32);
         qs_json_obj_end(j);
@@ -279,6 +302,10 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     if (in->il_json) {
         qs_json_key(j, "managed_code");
         qs_json_raw(j, in->il_json, in->il_len);
+    }
+    if (in->libs) {
+        qs_json_key(j, "crypto_libraries");
+        qs_libver_write(j, in->libs);
     }
     if (in->pq) {
         qs_json_key(j, "post_quantum");

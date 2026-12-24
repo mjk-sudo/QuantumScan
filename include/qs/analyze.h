@@ -23,6 +23,7 @@
 #include "qs/pqscan.h"
 #include "qs/input.h"
 #include "qs/json.h"
+#include "qs/libver.h"
 #include "qs/model.h"
 #include "qs/pe.h"
 #include "qs/report.h"
@@ -50,6 +51,9 @@ typedef struct qs_analysis {
     qs_model m;
     qs_pe pe;
     int have_pe;
+    const char *format;       /* SPEC D56: "KEY_FILE" or "ELF"; NULL for a Windows program or an unknown file */
+    uint32_t elf_machine;
+    qs_libvers libs;          /* SPEC D57 */
     qs_file_result result;
     const char *reason; /* static string or NULL */
     int has_input;

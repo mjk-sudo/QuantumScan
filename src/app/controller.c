@@ -238,7 +238,23 @@ static int is_program(const wchar_t *ext) {
     static const wchar_t *const E[] = {L".exe", L".dll", L".sys", L".pyd", L".node", L".ocx", L".cpl", L".scr", L".drv", L".ax", L".acm", L".efi", L".com"};
     for (size_t i = 0; i < _countof(E); i++)
         if (_wcsicmp(ext, E[i]) == 0) return 1;
+    static const wchar_t *const K[] = {L".pem", L".crt", L".cer", L".der", L".key", L".pfx", L".p12", L".p7b", L".so"}; /* SPEC D56 */
+    for (size_t i = 0; i < _countof(K); i++)
+        if (_wcsicmp(ext, K[i]) == 0) return 1;
     return 0;
+}
+
+/* Linux programs and SSH keys have no extension, libraries end in .so.1: such files are known by their first bytes. */
+static int known_start(const wchar_t *path) {
+    char b[11];
+    DWORD got = 0;
+    wchar_t *q = os_path(path);
+    HANDLE h = q ? CreateFileW(q, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
+    free(q);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BOOL ok = ReadFile(h, b, sizeof b, &got, NULL);
+    CloseHandle(h);
+    return ok && ((got >= 4 && memcmp(b, "\x7f" "ELF", 4) == 0) || (got == sizeof b && memcmp(b, "-----BEGIN ", sizeof b) == 0));
 }
 
 /* Every file below dir with the extension of a program (is_program), in a fixed order. Reparse points (junctions, links) are not
@@ -268,8 +284,9 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) list_add(&subs, p);
         } else {
             const wchar_t *e = wcsrchr(fd.cFileName, L'.');
-            if (e && (l->reports ? _wcsicmp(e, L".json") == 0
-                                 : is_program(e)))
+            const wchar_t *so = wcsstr(fd.cFileName, L".so.");
+            if (l->reports ? e && _wcsicmp(e, L".json") == 0
+                           : (e && is_program(e)) || ((!e || so) && fd.nFileSizeLow && !(fd.dwFileAttributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) && known_start(p)))
                 list_add(&files, p);
         }
     } while (FindNextFileW(h, &fd));
@@ -649,6 +666,13 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
                     size_t tl = strlen(text);
                     text[tl] = ' ';
                     qs_jv_str_copy(d, ke, text + tl + 1, sizeof text - tl - 1);
+                    uint32_t na = qs_jv_get(d, x, "cert_not_after");
+                    if (na) { /* SPEC D56 */
+                        char day[11];
+                        qs_jv_str_copy(d, na, day, sizeof day);
+                        tl = strlen(text);
+                        snprintf(text + tl, sizeof text - tl, ", valid to %.10s", day);
+                    }
                 }
                 qs_jv_str_copy(d, qs_jv_get(d, x, "kind"), kind, sizeof kind);
                 uint32_t loc = qs_jv_get(d, x, "location"), fo = qs_jv_get(d, loc, "file_offset");
@@ -933,6 +957,17 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
         print_human(&v, rr[0] ? rr : NULL);
         print_locked_keys(&v, qs_jv_get(&v.doc, v.canonical, "evidence"));
         if (v.pq) print_pq(&v);
+        for (uint32_t s = v.libs ? v.doc.v[v.libs].first : 0; s; s = v.doc.v[s].next) { /* SPEC D57 */
+            char nm[16], ve[16], si[8];
+            uint32_t pb = qs_jv_get(&v.doc, s, "post_quantum");
+            qs_jv_str_copy(&v.doc, qs_jv_get(&v.doc, s, "library"), nm, sizeof nm);
+            qs_jv_str_copy(&v.doc, qs_jv_get(&v.doc, s, "version"), ve, sizeof ve);
+            qs_jv_str_copy(&v.doc, qs_jv_get(&v.doc, s, "post_quantum_since"), si, sizeof si);
+            fprintf(g_human, "  library text: %s %s", nm, ve);
+            if (pb && v.doc.v[pb].type == QS_JV_TRUE) fprintf(g_human, " (this version offers post-quantum algorithms)\n");
+            else if (pb) fprintf(g_human, " (no post-quantum algorithms before %s: update it)\n", si);
+            else fprintf(g_human, "\n");
+        }
         if (v.calls) print_calls(&v);
         if (v.il) print_managed(&v);
         if (v.bn_regions)

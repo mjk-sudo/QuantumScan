@@ -10,6 +10,9 @@ From a command prompt:
 
 `C:\out\report.html` is the report; `json\` and `cbom\` hold the same results for other tools.
 
+Key and certificate files (.pem .crt .cer .der .key .pfx .p12 .p7b, SSH private keys) are scanned too. The overview page of the
+report lists certificates by how long they outlive the NIST dates, and the versions of crypto libraries.
+
 ## Read a finding
 
     SUPPORTED  API_DEPENDENCY  ECDH   MODERATE evidence=4  reach=REFERENCED
@@ -50,17 +53,19 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
 - Encrypted names: the scanner interprets each function for a moment and finds names that it decodes by itself
   (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm. ARM64 programs are not supported.
 - Values that come from variables or other functions are often not determined; the report says so.
-- Only Windows program files are read. Not opened: installers (.msi), archives (.zip, .jar, .nupkg), scripts and Java or
+- Linux programs and libraries (ELF) are searched for function names, constants and keys; their machine code is not read, so the
+  result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers (.msi), archives (.zip, .jar, .nupkg), scripts and Java or
   Python code. Unpack them first; Java and Python source stays unread.
 - Go programs changed by an obfuscator such as garble: their function names are gone.
-- Not read: Java key stores, one-line OpenSSH public keys, keys on other curves than those listed in `docs/SPEC.md` (D43, D48, D51).
+- Not read: the content of encrypted keys and PKCS#12 stores (they are reported as present), certificates with post-quantum keys,
+  Java key stores, one-line OpenSSH public keys, keys on other curves than those listed in `docs/SPEC.md` (D43, D48, D51).
 
 ## Problems
 
 | Message | What to do |
 |---|---|
 | signature DB refused (65) | the database is expired or damaged: get a new `m1.qsdb`, check the clock |
-| NOT_PE, ARCH | the file is not a supported Windows program |
+| NOT_PE, ARCH | the file is not a supported program, key or certificate file |
 | ACCESS_DENIED | run from an account that may read the file |
 | SHARING_VIOLATION | another program has the file open for writing: close it and scan again |
 | TOO_LARGE | files above 2 GB are not read |

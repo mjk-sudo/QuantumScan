@@ -65,6 +65,8 @@ typedef struct qs_rsa_key {
     uint8_t pem;
     uint8_t signing;    /* inside an Authenticode SignedData, or a .NET strong-name key */
     uint8_t curve;      /* EC keys: for qs_key_curve_name; else 0 */
+    uint8_t sig;        /* certificates: what signed it, for qs_cert_sig_name; 0 = not a certificate */
+    uint64_t not_before, not_after; /* certificates: UTC as the number YYYYMMDDhhmmss; 0 = not readable (SPEC D56) */
     uint8_t sha256[32]; /* of the DER object or the blob */
 } qs_rsa_key;
 
@@ -80,6 +82,7 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
 int qs_key_is_private(uint32_t form); /* readable private key: not the encrypted forms */
 const char *qs_key_curve_name(uint32_t curve); /* "P-256", "secp256k1", ...; "?" when unknown */
 const char *qs_key_form_name(uint32_t form); /* "?" when unknown */
+const char *qs_cert_sig_name(uint32_t sig); /* "sha256WithRSAEncryption", ...; "OTHER" when not in the list */
 
 #ifdef __cplusplus
 }

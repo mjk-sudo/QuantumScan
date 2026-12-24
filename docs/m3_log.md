@@ -674,3 +674,11 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - ASan suite: 46 of 47; `test_strdec` read one byte behind its own test string. Fixed; that test and `test_analyze` pass.
 - Also fixed: `--json-dir` with a missing folder lost all reports at the end of the scan; direction marks in file names reached the terminal.
 - 30 minutes of fuzzing per harness on f03d66b (D53 to D55): fuzz_pe 65,729 inputs (36/s, other work running at the same time), fuzz_emu 102,088, fuzz_worker_proto 16,497,392; 0 crashes, 0 timeouts. The 10 lines added to `analyze.c` afterwards (name-only findings) are not covered.
+
+## Market review, key files, ELF, library versions (SPEC D56, D57, 2026-12-24)
+
+- Review: `docs/MARKET_REVIEW.md`.
+- Certificates against OpenSSL (`tools/check_certs.py`): all certificate files on this PC, 2,930 certificates (637 different): dates and signature algorithm equal, none missed. The first run missed every `TRUSTED CERTIFICATE` block; fixed.
+- ELF against readelf (`tools/check_elf.py`): 121 files (ARM, ARM64, x86, x64, PowerPC, MIPS, AVR), 0 differences. Only the 7 made for this test hold DB names, so the positive side rests on them. One big-endian file is refused.
+- Planted bugs: 48 of 53 caught; the other 5: three checks that another check repeats, an overflow guard, and which of two symbol tables of one type is used.
+- 380 Windows and Git files: only the 4 that D55 had already changed differ from the older build.

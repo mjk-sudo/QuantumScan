@@ -12,6 +12,7 @@
 #include "qs/upx.h"
 #include "qs/pe_pdata.h"
 #include "qs/pe_security.h"
+#include "qs/elf.h"
 #include "qs/rsakey.h"
 #include "qs/pe_tables.h"
 
@@ -219,6 +220,9 @@ static const qs_db_entry *symbol_entry(const qs_sigdb *db, const qs_pe_tables *t
     return NULL;
 }
 
+/* SPEC D56: function names of an ELF file; each DB name once, first in .dynsym */
+static qs_rc elf_symbols(qs_analysis *a, qs_buf f, const qs_elf *elf, const qs_sigdb *db, group *api, group *impl_g, uint8_t *exported, int *budget_hit);
+
 static qs_rc add_symbol(qs_analysis *a, const qs_db_entry *e, qs_ev_kind kind, const qs_location *loc, uint32_t length,
                         const char *other, group *g, int *budget_hit) {
     if (++a->n_matches > QS_ANALYZE_MAX_MATCHES) { *budget_hit = 1; return QS_RC_OK; }
@@ -240,6 +244,40 @@ static qs_rc add_symbol(qs_analysis *a, const qs_db_entry *e, qs_ev_kind kind, c
     qs_rc rc = qs_model_add_evidence(&a->m, &ev, text, &idx);
     if (rc == QS_RC_TOO_LARGE) { *budget_hit = 1; return QS_RC_OK; }
     if (rc == QS_RC_OK && group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+    return rc;
+}
+
+static qs_rc elf_symbols(qs_analysis *a, qs_buf f, const qs_elf *elf, const qs_sigdb *db, group *api, group *impl_g, uint8_t *exported, int *budget_hit) {
+    uint8_t *seen = (uint8_t *)calloc((size_t)db->n + 1, 1), *want = (uint8_t *)calloc(65536, 1); /* by length and first byte */
+    qs_rc rc = seen && want ? QS_RC_OK : QS_RC_NO_MEMORY;
+    for (uint32_t k = 0; rc == QS_RC_OK && k < db->n; k++)
+        if (db->entries[k].kind == QS_PK_SYMBOL && db->entries[k].pattern_len && db->entries[k].pattern_len <= QS_ELF_MAX_NAME)
+            want[db->entries[k].pattern_len << 8 | db->entries[k].pattern[0]] = 1;
+    for (int tab = 0; tab < 2; tab++) {
+        const qs_elf_table *t = tab ? &elf->sym : &elf->dyn;
+        const uint8_t *s;
+        uint32_t len;
+        uint64_t off;
+        for (uint32_t i = 0; rc == QS_RC_OK && !*budget_hit && i < t->n; i++) {
+            int kind = qs_elf_symbol(f, elf, t, i, &s, &len, &off);
+            if (!kind || !want[len << 8 | s[0]]) continue;
+            for (uint32_t k = 0; k < db->n; k++) {
+                const qs_db_entry *e = &db->entries[k];
+                if (e->kind != QS_PK_SYMBOL || e->pattern_len != len || memcmp(e->pattern, s, len) != 0) continue;
+                if (seen[k]) break;
+                seen[k] = 1;
+                qs_location loc;
+                memset(&loc, 0, sizeof loc);
+                loc.file_offset = off, loc.validity = QS_LOC_HAS_FILE_OFFSET, loc.section_id = QS_SECTION_NONE;
+                rc = add_symbol(a, e, kind == 2 ? QS_EV_IMPORT : tab ? QS_EV_SYMBOL : QS_EV_EXPORT, &loc, elf->is64 ? 24u : 16u, NULL,
+                                kind == 2 ? &api[e->algorithm] : &impl_g[e->algorithm], budget_hit);
+                if (kind == 1) exported[e->algorithm] = 1;
+                break;
+            }
+        }
+    }
+    free(seen);
+    free(want);
     return rc;
 }
 
@@ -280,6 +318,7 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
         ev.param = k.bits | (uint32_t)k.curve << QS_KEY_CURVE_SHIFT;
         ev.has_sha256 = 1;
         memcpy(ev.sha256, k.sha256, 32);
+        ev.cert_sig = k.sig, ev.not_before = k.not_before, ev.not_after = k.not_after;
         if (k.signing) ev.flags |= QS_EVF_CODE_SIGNING_CONTEXT;
         uint32_t idx;
         rc = qs_model_add_evidence(m, &ev, NULL, &idx);
@@ -392,15 +431,15 @@ static uint32_t defined_types(qs_buf f, const qs_pe_clr *clr, const qs_sigdb *db
 
 static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
                                const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code,
-                               const qs_pe_clr *clr, const qs_pe_tables *t, const uint32_t *starts, uint32_t n_starts) {
+                               const qs_pe_clr *clr, const qs_pe_tables *t, const uint32_t *starts, uint32_t n_starts, const qs_elf *elf) {
     qs_model *m = &a->m;
     group api[QS_ALG_COUNT_], impl_g[QS_ALG_COUNT_];
     memset(api, 0, sizeof api);
     memset(impl_g, 0, sizeof impl_g);
     int cng = imports_cng(t);
     uint8_t exported[QS_ALG_COUNT_] = {0}; /* SPEC D34: the export table offers this algorithm */
-    qs_rc rc = QS_RC_OK;
     int budget_hit = 0;
+    qs_rc rc = elf ? elf_symbols(a, f, elf, db, api, impl_g, exported, &budget_hit) : QS_RC_OK;
 
     /* SPEC D23: instructions whose immediate operand is a DB value (decoded by qs_code_analyze) */
     for (uint32_t i = 0; code && rc == QS_RC_OK && !budget_hit && i < code->n_imms; i++) {
@@ -487,7 +526,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
 
     /* SPEC D54: functions of a Go program by name; the first one of each name */
     qs_go_table go;
-    if (rc == QS_RC_OK && !budget_hit && qs_go_find(f, &a->pe, &go)) {
+    if (rc == QS_RC_OK && !budget_hit && !elf && qs_go_find(f, &a->pe, &go)) {
         uint8_t *seen = (uint8_t *)calloc((size_t)db->n + 1, 1);
         if (!seen) rc = QS_RC_NO_MEMORY;
         char name[QS_GO_MAX_NAME];
@@ -595,6 +634,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         }
         rc = qs_pq_scan(f, lo, hi, &a->pq);
         a->have_pq = rc == QS_RC_OK;
+        qs_libver_scan(f, &a->libs);
     }
     if (rc == QS_RC_OK) rc = find_keys(a, f, impl, sec, code, &budget_hit);
 
@@ -846,6 +886,73 @@ typedef struct pack_note {
     char text[400];
 } pack_note;
 
+static qs_rc finish(qs_analysis *a) {
+    qs_rc rc = qs_model_finalize(&a->m);
+    a->result = QS_FILE_COMPLETE;
+    for (uint32_t i = 0; i < a->m.n_cov; i++)
+        if (a->m.cov[i].status != QS_COV_ANALYZED) a->result = QS_FILE_PARTIAL;
+    return rc;
+}
+
+/* SPEC D56: a file that is not a Windows program. *done = 0 when it is not a kind that can be read. */
+static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl, int *done) {
+    qs_model *m = &a->m;
+    qs_pe_security sec;
+    memset(&sec, 0, sizeof sec);
+    qs_rc rc = QS_RC_OK;
+    qs_elf elf;
+    *done = 1;
+    if (qs_elf_parse(f, &elf) == QS_ELF_OK) {
+        a->format = "ELF", a->elf_machine = elf.machine;
+        qs_pe_tables t;
+        qs_pe_clr clr;
+        memset(&t, 0, sizeof t), memset(&clr, 0, sizeof clr);
+        qs_pe_packing *pk = (qs_pe_packing *)calloc(1, sizeof *pk);
+        if (!pk) return QS_RC_NO_MEMORY;
+        pk->outcome = QS_PACK_NOT_INDICATED;
+        memset(&a->pe, 0, sizeof a->pe);
+        char text[160];
+        int partial = !elf.sections || elf.dyn.partial || elf.sym.partial;
+        snprintf(text, sizeof text, "ELF: %u dynamic and %u other symbols%s", elf.dyn.n, elf.sym.n,
+                 !elf.sections ? "; no section table" : elf.sym.present ? "" : "; stripped, so its own functions have no names");
+        rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED, partial ? QS_CR_MALFORMED : QS_CR_NONE, 0, 0, text);
+        if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, NULL, &clr, &t, NULL, 0, &elf);
+        free(pk);
+        if (rc == QS_RC_OK) rc = qs_model_add_coverage(m, QS_STAGE_INSTRUCTIONS, QS_COV_UNANALYZED, QS_CR_NOT_IMPLEMENTED, 0, 0, "machine code of ELF files is not read");
+        return rc == QS_RC_OK ? finish(a) : rc;
+    }
+    int limited = 0, binary = 0;
+    rc = find_keys(a, f, impl, &sec, NULL, &limited);
+    if (rc != QS_RC_OK) return rc;
+    /* what lies outside the objects read: PEM blocks that could not be read, or bytes that are not text */
+    uint32_t blocks = 0, locked = 0;
+    uint64_t pos = 0;
+    for (uint32_t i = 0; i <= m->n_ev; i++) {
+        uint64_t to = i < m->n_ev ? m->ev[i].loc.file_offset : f.len;
+        for (; pos < to; pos++) {
+            uint8_t c = f.ptr[pos];
+            if (c == '-' && to - pos >= 11 && memcmp(f.ptr + pos, "-----BEGIN ", 11) == 0) blocks++;
+            if ((c < 0x20 && c != '\t' && c != '\r' && c != '\n') || c == 0x7F) binary = 1; /* UTF-8 text is text */
+        }
+        if (i < m->n_ev) {
+            pos = m->ev[i].loc.file_offset + m->ev[i].length;
+            locked += m->ev[i].rule_id == QS_RULE_ENCRYPTED_KEY;
+        }
+    }
+    if (m->n_ev == 0 && (blocks == 0 || binary)) { *done = 0; return QS_RC_OK; }
+    a->format = "KEY_FILE";
+    char text[200] = "";
+    int n = 0;
+    if (blocks) n += snprintf(text, sizeof text, "%u PEM block(s) of a kind that is not read; ", blocks);
+    if (locked) n += snprintf(text + n, sizeof text - (size_t)n, "%u encrypted object(s); ", locked);
+    if (binary) n += snprintf(text + n, sizeof text - (size_t)n, "other data in the file was only searched for keys; ");
+    if (n >= 2) text[n - 2] = 0;
+    int partial = blocks || locked || binary || limited || m->truncated;
+    rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
+                               limited || m->truncated ? QS_CR_BUDGET_EXHAUSTED : partial ? QS_CR_OPAQUE : QS_CR_NONE, 0, 0, n ? text : NULL);
+    return rc == QS_RC_OK ? finish(a) : rc;
+}
+
 static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db,
                            const qs_scan_impl *impl, const qs_analyze_opts *opts, const pack_note *note,
                            qs_analysis *a) {
@@ -867,6 +974,11 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     qs_buf f = qs_input_buf(in);
     qs_rc rc = qs_pe_parse(f, &a->pe);
     if (rc != QS_RC_OK) return rc == QS_RC_NO_MEMORY ? rc : QS_RC_BAD_ARG;
+    if (a->pe.reason == QS_PER_NOT_PE) {
+        int done;
+        rc = analyze_other(a, f, db, impl, &done);
+        if (rc != QS_RC_OK || done) return rc;
+    }
     a->have_pe = 1;
     if (a->pe.outcome == QS_PE_MALFORMED || a->pe.outcome == QS_PE_UNSUPPORTED) {
         a->result = QS_FILE_UNSUPPORTED;
@@ -1018,7 +1130,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     }
     uint32_t *starts = NULL, n_starts = 0;
     if (rc == QS_RC_OK && have_code && clr.info.status != QS_TBL_ANALYZED) rc = function_starts(&a->pe, &pd, &code, &starts, &n_starts);
-    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL, &clr, &t, starts, n_starts);
+    if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have_code ? &code : NULL, &clr, &t, starts, n_starts, NULL);
     free(starts);
     if (rc == QS_RC_OK && m->truncated)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, QS_COV_PARTIAL, QS_CR_BUDGET_EXHAUSTED, 0, 0, "model budget");
@@ -1181,6 +1293,9 @@ void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *
     info->has_input = a->has_input;
     info->input_size = a->input_size;
     memcpy(info->input_sha256, a->input_sha256, 32);
+    info->format = a->format;
+    info->elf_machine = a->elf_machine;
+    info->libs = a->libs.n ? &a->libs : NULL;
     info->pe = a->have_pe ? &a->pe : NULL;
     if (db) {
         info->db.present = 1;

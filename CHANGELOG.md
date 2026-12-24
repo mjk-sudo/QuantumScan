@@ -6,13 +6,16 @@ First version meant for use outside the project.
 
 **Decodes** names that a program hides with simple encryption, by interpreting its functions in software.
 
-**Reads** 64-bit, 32-bit and .NET Windows programs; UPX and many other packed files, without running them.
+**Reads** 64-bit, 32-bit and .NET Windows programs; UPX and many other packed files, without running them; key and
+certificate files; Linux ELF programs and libraries by their function names, constants and keys (always PARTIAL).
 
 **Finds** RSA, DH, DSA, ECDH, ECDSA, X25519 and Ed25519 by Windows API names, function names, object
 identifiers, curve constants, .NET and BouncyCastle calls; the algorithm and key size passed to Windows key
 functions; stored keys and certificates with their size (PEM, DER, Windows blobs, OpenSSH); encrypted keys and
 PKCS#12 stores as notes; the crypto functions of Go programs, also stripped ones; names of SSH methods and TLS
 cipher suites (as weak evidence); ML-KEM, ML-DSA and SLH-DSA where they are present.
+
+**Shows** how long each certificate stays valid compared with the NIST dates, and the versions of crypto libraries.
 
 **Reports** in the terminal, HTML, JSON, CycloneDX 1.6 and SARIF 2.1.0: call graph, paths from the entry point,
 dependency map, comparison of two versions, build check with policy and baseline, inventory of several computers.

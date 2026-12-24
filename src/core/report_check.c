@@ -470,6 +470,31 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
         const char *w = check_il(d, iln, ev, v);
         if (w) FAIL(w);
     }
+    uint32_t lib = qs_jv_get(d, c, "crypto_libraries"); /* SPEC D57 */
+    if (lib) {
+        if (d->v[lib].type != QS_JV_ARR || !d->v[lib].count || d->v[lib].count > QS_LIBVER_MAX) FAIL("crypto_libraries");
+        for (uint32_t s = d->v[lib].first; s; s = d->v[s].next) {
+            uint32_t nm = qs_jv_get(d, s, "library"), ve = qs_jv_get(d, s, "version"), pb = qs_jv_get(d, s, "post_quantum"), ps = qs_jv_get(d, s, "post_quantum_since");
+            qs_libver x = {0};
+            for (uint8_t k = 1; k < QS_LIB_COUNT_; k++)
+                if (qs_jv_str_is(d, nm, qs_libver_name(k))) x.lib = k;
+            if (!x.lib || !ve || d->v[ve].type != QS_JV_STR || !d->v[ve].len || d->v[ve].len >= sizeof x.version || !is_u(d, qs_jv_get(d, s, "file_offset"), UINT64_MAX)) FAIL("crypto_libraries item");
+            qs_jv_str_copy(d, ve, x.version, sizeof x.version);
+            for (const char *q = x.version; *q; q++)
+                if (!(*q == '.' || (*q >= '0' && *q <= '9') || (*q >= 'a' && *q <= 'z'))) FAIL("crypto_libraries version");
+            int has;
+            const char *since = qs_libver_pq_since(&x, &has);
+            if (since ? !qs_jv_str_is(d, ps, since) || !is_bool(d, pb) || (d->v[pb].type == QS_JV_TRUE) != has : ps || pb) FAIL("crypto_libraries post_quantum");
+        }
+        v->libs = lib;
+    }
+    uint32_t ff = qs_jv_get(d, c, "file_format"); /* SPEC D56 */
+    if (ff) {
+        static const char *const fmt[] = {"KEY_FILE", "ELF"};
+        uint32_t pe = qs_jv_get(d, c, "pe");
+        if (!one_of(d, ff, fmt, 2) || !pe || d->v[pe].type != QS_JV_NULL || qs_jv_get(d, c, "bignum_code") || unn) FAIL("file_format");
+        if (qs_jv_str_is(d, ff, "ELF") && v->exit_class != 2) FAIL("an ELF file is never analysed in full");
+    }
     uint32_t bnn = qs_jv_get(d, c, "bignum_code");
     if (bnn) {
         const char *w = check_bignum(d, bnn, v);

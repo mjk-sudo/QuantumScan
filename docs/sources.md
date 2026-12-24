@@ -400,3 +400,9 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 
 - **S50** RFC 4253, 5246, 5656, 8332, 8422, 8709, 8731 from rfc-editor.org (read 2026-12-24); the line of each name is in `db/m1_db.tsv`. SHA-256 of the new ones: 5246 2ebe1b8e..., 8332 b194d8da..., 8422 cac45754..., 8731 26dcf1e8...
 - **S51** OpenSSL 1.0.2u ssl/tls1.h from github.com/openssl/openssl (tag OpenSSL_1_0_2u), SHA-256 0f950bcbde92dcde6eddefe9d31b3f338e8c5e4991c6eacf0aa9b56361fc928c. Names only.
+
+## 26. ELF files, certificates, library versions (SPEC D56, D57), sources S52-S54
+
+- **S52** ELF header, section and symbol layouts and constants: `src/debug/elf/elf.go` of S48. Signature algorithm identifiers: RFC 8017 App. A.2.4, RFC 5480 App. A, RFC 8410 Sec. 3, RFC 9881 Sec. 2; certificate dates: RFC 5280 Sec. 4.1.2.5.
+- **S53** OpenSSL 3.5.0 NEWS.md from github.com/openssl/openssl (tag openssl-3.5.0), SHA-256 3a0061fc1492f9569a14a1a2aee638b8d83923a929ab099b445e15ec3a42d4a8: "Support for PQC algorithms (ML-KEM, ML-DSA and SLH-DSA)".
+- **S54** Go: `api/go1.24.txt` (crypto/mlkem is new in 1.24) and `src/debug/buildinfo/buildinfo.go` of S48. Mbed TLS text: `include/mbedtls/build_info.h` of 3.6.8. LibreSSL's text form is assumed to be like OpenSSL's: TODO-VERIFY.

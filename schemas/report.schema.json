@@ -183,6 +183,8 @@
             }
           ]
         },
+        "file_format": { "description": "SPEC D56; absent for Windows programs and unknown files", "enum": ["KEY_FILE", "ELF"] },
+        "elf_machine": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "result": { "enum": ["COMPLETE", "PARTIAL", "UNSUPPORTED", "FAILED"] },
         "result_reason": { "type": ["string", "null"] },
         "scope": {
@@ -219,6 +221,13 @@
             "size": { "$ref": "#/$defs/u64" }, "signature_dropped": { "type": "boolean" }
           }
         }] },
+        "crypto_libraries": {
+          "description": "SPEC D57; version texts, an observation", "type": "array", "minItems": 1, "maxItems": 16,
+          "items": { "type": "object", "additionalProperties": false, "required": ["library", "version", "file_offset"],
+            "properties": { "library": { "enum": ["OpenSSL", "LibreSSL", "Mbed TLS", "wolfSSL", "Go"] }, "version": { "type": "string", "pattern": "^[0-9][0-9a-z.]{2,14}$" },
+              "file_offset": { "$ref": "#/$defs/u64" }, "post_quantum_since": { "type": "string" }, "post_quantum": { "type": "boolean" } },
+            "dependentRequired": { "post_quantum": ["post_quantum_since"], "post_quantum_since": ["post_quantum"] } }
+        },
         "post_quantum": {
           "type": "object", "additionalProperties": false, "required": ["status", "items"],
           "description": "Evidence of ML-KEM, ML-DSA and SLH-DSA in the file (SPEC D44). It shows that the algorithm is present, not that it is used. status combines it with the findings: BOTH does not say which one a connection uses.",
@@ -332,7 +341,7 @@
         "id": { "$ref": "#/$defs/u64" },
         "kind": { "enum": ["IMPORT", "DELAY_IMPORT", "BOUND_IMPORT", "EXPORT", "FORWARDER", "STRING_ANSI", "STRING_UTF16",
                            "BYTE_PATTERN", "DER_OBJECT", "AUTHENTICODE", "PDATA_FUNCTION", "KEY_MATERIAL",
-                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF", "CALL_ARGUMENT", "CLR_CALL", "CLR_TYPEDEF", "BUILT_STRING", "GO_FUNCTION"] },
+                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF", "CALL_ARGUMENT", "CLR_CALL", "CLR_TYPEDEF", "BUILT_STRING", "GO_FUNCTION", "SYMBOL"] },
         "subtype": { "$ref": "#/$defs/u64" },
         "strength": { "$ref": "#/$defs/strength" },
         "flags": { "type": "array", "items": { "enum": ["CODE_SIGNING_CONTEXT", "WHOLE_STRING", "IN_PACKED_REGION", "TOOL_DERIVED", "DECODED_FROM_ENTRY_ROOT"] } },
@@ -352,6 +361,10 @@
                                "PKCS8_ENCRYPTED", "PEM_ENCRYPTED", "PKCS12", "OPENSSH_PRIVATE", "OPENSSH_ENCRYPTED"] },
         "key_curve": { "description": "SPEC D48; EC keys only", "enum": ["P-224", "P-256", "P-384", "P-521", "secp256k1", "brainpoolP256r1", "brainpoolP256t1", "brainpoolP320r1",
                                "brainpoolP320t1", "brainpoolP384r1", "brainpoolP384t1", "brainpoolP512r1", "brainpoolP512t1"] },
+        "cert_signature": { "enum": ["md2WithRSAEncryption", "md5WithRSAEncryption", "sha1WithRSAEncryption", "RSASSA-PSS", "sha256WithRSAEncryption", "sha384WithRSAEncryption", "sha512WithRSAEncryption", "sha224WithRSAEncryption",
+                               "ecdsa-with-SHA1", "ecdsa-with-SHA224", "ecdsa-with-SHA256", "ecdsa-with-SHA384", "ecdsa-with-SHA512", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "OTHER"] },
+        "cert_not_before": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
+        "cert_not_after": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
         "key_encoding": { "enum": ["DER", "PEM", "BLOB"] },
         "key_algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "DSA"] },
         "key_bits": { "type": "integer", "minimum": 224, "maximum": 16384 },

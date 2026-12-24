@@ -32,6 +32,9 @@ def main():
     for f in sorted(glob.glob(os.path.join(dbg, "testdata", "pe", "*.bin"))):
         shutil.copy(f, os.path.join(out, "pe", os.path.basename(f)))
         n_pe += 1
+    for f in glob.glob(os.path.join(dbg, "test_out", "other_*.bin")):  # ELF files and a certificate (test_other_files)
+        shutil.copy(f, os.path.join(out, "pe", os.path.basename(f)))
+        n_pe += 1
 
     for f in glob.glob(os.path.join(dbg, "test_out", "upx_*.bin")):  # selector byte, then the input (fuzz_upx.c)
         data = open(f, "rb").read()

@@ -209,8 +209,10 @@ static void component(ctx *c, uint32_t f, uint32_t ev_arr, const char *file_name
     /* only an IMPLEMENTATION finding is code inside it */
     if (strcmp(ac, "IMPLEMENTATION") == 0) {
         uint32_t mc = qs_jv_get(d, qs_jv_get(d, qs_jv_get(d, 0, "canonical"), "pe"), "machine");
+        uint32_t em = qs_jv_get(d, qs_jv_get(d, 0, "canonical"), "elf_machine"); /* SPEC D56: EM_386, EM_X86_64 */
+        uint64_t e = is_type(d, em, QS_JV_INT) ? d->v[em].u : 0;
         int is32 = is_type(d, mc, QS_JV_INT) && d->v[mc].u == QS_PE_MACHINE_I386;
-        qs_json_kstr(c->j, "implementationPlatform", is32 ? "x86_32" : "x86_64");
+        qs_json_kstr(c->j, "implementationPlatform", is32 || e == 3 ? "x86_32" : e && e != 62 ? "other" : "x86_64");
     }
     if (m && m->ir8547) qs_json_ku64(c->j, "nistQuantumSecurityLevel", 0);
     { /* SPEC D30: curves the evidence names (pqc.h); the weakest one when there are several */

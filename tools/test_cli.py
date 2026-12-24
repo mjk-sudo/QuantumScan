@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -366,6 +367,46 @@ def main():
         check("direction marks in a name are not printed", rc == 0 and "\u202e" not in out + err and "a?gnp.exe" in out + err, f"rc={rc}")
         rc, out, err = run(["--db", DB, "--jsonl", bidi], state)
         check("the report keeps the real name", jsonl_reports(out)[0]["run_metadata"]["input_path"] == bidi)
+        # --- SPEC D56, D57: key files and Linux files ---
+        kd = os.path.join(work, "keys")
+        os.makedirs(kd)
+        pem = b"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=\n-----END PUBLIC KEY-----\n"  # RFC 8410 Sec. 10.1
+        other_pem = b"-----BEGIN CERTIFICATE REQUEST-----\nMAA=\n-----END CERTIFICATE REQUEST-----\n"
+        names = b"\0RSA_sign\0ECDSA_do_sign\0"
+        sym = struct.pack("<IBBHQQ", 0, 0, 0, 0, 0, 0) + struct.pack("<IBBHQQ", 1, 0x10, 0, 0, 0, 0) + struct.pack("<IBBHQQ", 10, 0x12, 0, 5, 4096, 9)
+        text = b"\0OpenSSL 3.0.2 15 Mar 2022\0"
+        sec = lambda typ, off, size, link, ent: struct.pack("<IIQQQQIIQQ", 0, typ, 0, 0, off, size, link, 0, 8, ent)
+        body = 64 + 3 * 64
+        elf = (b"\x7fELF\2\1\1" + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, 64, 0, 64, 56, 0, 64, 3, 0) + sec(0, 0, 0, 0, 0) +
+               sec(11, body, len(sym), 2, 24) + sec(3, body + len(sym), len(names), 0, 0) + sym + names + text)
+        files = {"a.pem": pem, "b.crt": pem + b"\0\1\2", "c.key": pem + other_pem, "d.pem": other_pem, "id_test": pem, "e.pem": b"only text\n",
+                 "libx.so.1.1": elf, "prog": elf, "note.txt": pem, "readme": b"no key here, just words\n"}
+        for n, b in files.items():
+            with open(os.path.join(kd, n), "wb") as f:
+                f.write(b)
+        rd = os.path.join(work, "out_keys")
+        rc, out, err = run(["--db", DB, "--recurse", "--report-dir", rd, kd], state)
+        want = {"a.pem": ("COMPLETE", 1, 1), "b.crt": ("PARTIAL", 2, 1), "c.key": ("PARTIAL", 2, 1), "d.pem": ("PARTIAL", 2, 0), "id_test": ("COMPLETE", 1, 1),
+                "e.pem": ("UNSUPPORTED", 3, 0), "libx.so.1.1": ("PARTIAL", 2, 2), "prog": ("PARTIAL", 2, 2)}
+        got, reps = {}, {}
+        for n in os.listdir(os.path.join(rd, "json")) if os.path.isdir(rd) else []:
+            with open(os.path.join(rd, "json", n), encoding="utf-8") as f:
+                c = json.load(f)["canonical"]
+            got[n[5:-5]] = (c["result"], c["summary"]["exit_class"], len(c["findings"]))
+            reps[n[5:-5]] = c
+        check("key and ELF files: found by name or first bytes, right result", got == want, str(got))
+        if got == want:
+            c = reps["prog"]
+            check("ELF: names, format and library version", c["file_format"] == "ELF" and c["pe"] is None and
+                  sorted((e["kind"], e["text"]) for e in c["evidence"]) == [("EXPORT", "ECDSA_do_sign"), ("IMPORT", "RSA_sign")] and
+                  [(x["library"], x["version"], x["post_quantum"]) for x in c["crypto_libraries"]] == [("OpenSSL", "3.0.2", False)], str(c["evidence"]))
+            check("key file: format and algorithm", reps["a.pem"]["file_format"] == "KEY_FILE" and reps["a.pem"]["findings"][0]["algorithm"] == "ED25519")
+            check("unknown file: no format is claimed", "file_format" not in reps["e.pem"])
+            check("key file: only the key search is listed as performed", reps["a.pem"]["scope"]["performed"] == ["RSA_KEY_AND_CERTIFICATE_SIZES"])
+        check("library version is shown", "library text: OpenSSL 3.0.2 (no post-quantum algorithms before 3.5: update it)" in out)
+        r = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, os.path.join(rd, "json")], capture_output=True, text=True)
+        check("key and ELF reports follow the schema", r.returncode == 0, r.stdout[-300:])
+
         # --- paths longer than Windows' old limit of 260 characters, and long file names ---
         deep = os.path.join(work, "long", *["d" * 60] * 5)
         os.makedirs("\\\\?\\" + deep)

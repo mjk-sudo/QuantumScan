@@ -17,6 +17,8 @@ typedef struct rd {
     int whole;                  /* the object's end is known (PEM), so weaker forms may be read */
     uint8_t alg, curve;         /* out: qs_algorithm of the accepted key (0 = encrypted, not known); its curve */
     uint32_t *points, *limited; /* curve checks done; set when they ran out */
+    uint8_t sig;                /* out, certificates: signature algorithm and validity */
+    uint64_t from, to;
 } rd;
 
 static uint32_t rd32(const uint8_t *p) {
@@ -412,16 +414,60 @@ static uint32_t sec1_any(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
     return sec1_private(r, pos, end, NULL, obj_end);
 }
 
+/* Signature algorithms: RFC 8017 App. A.2.4, RFC 5480 App. A, RFC 8410 Sec. 3, RFC 9881 Sec. 2 */
+static const struct { uint8_t n; uint8_t oid[9]; const char *name; } SIGS[] = {
+#define PKCS1(k, s) {9, {0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, k}, s}
+    PKCS1(2, "md2WithRSAEncryption"), PKCS1(4, "md5WithRSAEncryption"), PKCS1(5, "sha1WithRSAEncryption"), PKCS1(10, "RSASSA-PSS"),
+    PKCS1(11, "sha256WithRSAEncryption"), PKCS1(12, "sha384WithRSAEncryption"), PKCS1(13, "sha512WithRSAEncryption"),
+    PKCS1(14, "sha224WithRSAEncryption"),
+#undef PKCS1
+    {7, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 1}, "ecdsa-with-SHA1"}, {8, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 3, 1}, "ecdsa-with-SHA224"},
+    {8, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 3, 2}, "ecdsa-with-SHA256"}, {8, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 3, 3}, "ecdsa-with-SHA384"},
+    {8, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 3, 4}, "ecdsa-with-SHA512"}, {3, {0x2B, 0x65, 0x70}, "Ed25519"}, {3, {0x2B, 0x65, 0x71}, "Ed448"},
+    {9, {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 17}, "ML-DSA-44"}, {9, {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 18}, "ML-DSA-65"},
+    {9, {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 19}, "ML-DSA-87"}};
+#define N_SIGS (sizeof SIGS / sizeof SIGS[0])
+
+/* RFC 5280 Sec. 4.1.2.5: UTCTime YYMMDDHHMMSSZ (YY >= 50 is 19YY) or GeneralizedTime YYYYMMDDHHMMSSZ. 0 = not such a time. */
+static uint64_t cert_time(const rd *r, uint64_t pos, uint64_t end, uint64_t *next) {
+    tlv t;
+    int utc = elem(r, pos, end, 0x17, &t);
+    if (!utc && !elem(r, pos, end, 0x18, &t)) return 0;
+    uint64_t n = utc ? 12 : 14, v = 0;
+    if (t.end - t.val != n + 1 || r->p[t.val + n] != 'Z') return 0;
+    for (uint64_t i = 0; i < n; i++) {
+        uint8_t c = r->p[t.val + i];
+        if (c < '0' || c > '9') return 0;
+        v = v * 10 + (c - '0');
+    }
+    if (utc) v += (v / 10000000000u >= 50 ? 19u : 20u) * 1000000000000u;
+    uint32_t mo = (uint32_t)(v / 100000000 % 100), d = (uint32_t)(v / 1000000 % 100);
+    *next = t.end;
+    return mo < 1 || mo > 12 || d < 1 || d > 31 || v / 10000 % 100 > 23 || v / 100 % 100 > 59 || v % 100 > 59 || v < 10000000000000u ? 0 : v;
+}
+
 static uint32_t certificate(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
     tlv s, tbs, t;
     if (!elem(r, pos, end, 0x30, &s) || !elem(r, s.val, s.end, 0x30, &tbs)) return 0;
     uint64_t at = tbs.val, e;
     if (elem(r, at, tbs.end, 0xA0, &t)) at = t.end;    /* version */
     if (!elem(r, at, tbs.end, 0x02, &t)) return 0;     /* serialNumber */
-    for (int i = 0; i < 4; i++)                        /* signature, issuer, validity, subject */
+    uint64_t from = 0, to = 0;
+    for (int i = 0; i < 4; i++) {                      /* signature, issuer, validity, subject */
         if (!elem(r, t.end, tbs.end, 0x30, &t)) return 0;
+        if (i == 2) {
+            uint64_t q = t.val;
+            from = cert_time(r, t.val, t.end, &q);
+            if (from) to = cert_time(r, q, t.end, &q);
+            if (!to || q != t.end) from = to = 0;
+        }
+    }
     uint32_t bits = spki_any(r, t.end, tbs.end, &e);
     if (!bits || !elem(r, tbs.end, s.end, 0x30, &t) || !elem(r, t.end, s.end, 0x03, &t) || t.end != s.end) return 0;
+    r->sig = (uint8_t)(N_SIGS + 1), r->from = from, r->to = to;
+    if (elem(r, tbs.end, s.end, 0x30, &t) && elem(r, t.val, t.end, 0x06, &t))
+        for (uint32_t i = 0; i < N_SIGS; i++)
+            if (t.end - t.val == SIGS[i].n && memcmp(r->p + t.val, SIGS[i].oid, SIGS[i].n) == 0) r->sig = (uint8_t)(i + 1);
     *obj_end = s.end;
     return bits;
 }
@@ -676,7 +722,8 @@ static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *f
         {"RSA PUBLIC KEY-----", QS_KEY_PKCS1_PUBLIC},  {"RSA PRIVATE KEY-----", QS_KEY_PKCS1_PRIVATE, QS_ALG_RSA},
         {"PRIVATE KEY-----", QS_KEY_PKCS8_PRIVATE},    {"EC PRIVATE KEY-----", QS_KEY_SEC1_PRIVATE, QS_ALG_EC_UNSPECIFIED},
         {"DSA PRIVATE KEY-----", 0, QS_ALG_DSA},       {"ENCRYPTED PRIVATE KEY-----", QS_KEY_PKCS8_ENCRYPTED},
-        {"OPENSSH PRIVATE KEY-----", QS_KEY_OPENSSH_PRIVATE}};
+        {"OPENSSH PRIVATE KEY-----", QS_KEY_OPENSSH_PRIVATE},
+        {"TRUSTED CERTIFICATE-----", QS_KEY_X509_CERTIFICATE}}; /* OpenSSL: the certificate, then its trust settings */
     if (!lit(f, &pos, "-----BEGIN ")) return 0;
     size_t l = 0;
     while (l < sizeof L / sizeof L[0] && !lit(f, &pos, L[l].label)) l++;
@@ -710,15 +757,19 @@ static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *f
     uint64_t e = n;
     int ssh = L[l].form == QS_KEY_OPENSSH_PRIVATE;
     uint32_t bits = ssh ? openssh_key(&r, n, form) : der_key(&r, 0, n, form, &e);
+    if (bits && e < n && L[l].label[0] == 'T') {
+        tlv aux;
+        if (elem(&r, e, n, 0x30, &aux) && aux.end == n) n = (uint32_t)e; /* the hash is of the certificate alone */
+    }
     if (!bits || e != n || (!ssh && *form != L[l].form)) return 0;
-    in->alg = r.alg, in->curve = r.curve;
+    in->alg = r.alg, in->curve = r.curve, in->sig = r.sig, in->from = r.from, in->to = r.to;
     *der_len = n, *obj_end = pos;
     return bits;
 }
 
 qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *found) {
     if (!c || !k || !found || (!f.ptr && f.len)) return QS_RC_BAD_ARG;
-    rd r = {f.ptr, use_asm ? qs_der_header_asm : qs_der_header_c, 0, 0, 0, &c->points, &c->limited};
+    rd r = {f.ptr, use_asm ? qs_der_header_asm : qs_der_header_c, 0, 0, 0, &c->points, &c->limited, 0, 0, 0};
     uint8_t der[PEM_MAX_DER];
     *found = 0;
     for (uint64_t i = c->pos; i < f.len; i++) {
@@ -727,10 +778,17 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
         uint64_t end = 0, start = i, dn = 0;
         uint32_t bits = 0;
         int sn = 0;
-        r.curve = 0;
+        r.curve = 0, r.sig = 0;
         memset(k, 0, sizeof *k);
         if (b == 0x30) {
+            if (i == 0) { /* a DER file: one object that ends with the file, so weaker forms may be read (SPEC D56) */
+                r.whole = 1;
+                bits = der_key(&r, 0, f.len, &k->form, &end);
+                r.whole = 0;
+                if (end != f.len) bits = 0, r.curve = 0, r.sig = 0;
+            }
             /* the smallest accepted object is longer than 63 bytes; long-form lengths start 81..84 */
+            if (bits) goto accepted;
             if (f.len - i < 64 || f.ptr[i + 1] < 0x40) continue;
             if (authenticode(&r, i, f.len, &end)) {
                 if (end > c->auth_end) c->auth_end = end;
@@ -751,8 +809,10 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
             bits = pem_key(f, i, &r, der, &k->form, &dn, &end);
             k->pem = bits != 0;
         }
+    accepted:
         if (!bits) continue;
         k->off = start, k->len = end - start, k->bits = bits == ENCRYPTED_SIZE ? 0 : bits, k->alg = r.alg, k->curve = r.curve;
+        if (k->form == QS_KEY_X509_CERTIFICATE) k->sig = r.sig, k->not_before = r.from, k->not_after = r.to;
         k->signing = (uint8_t)(sn || i < c->auth_end);
         c->pos = end;
         *found = 1;
@@ -766,6 +826,8 @@ int qs_key_is_private(uint32_t form) {
     return form == QS_KEY_PKCS1_PRIVATE || form == QS_KEY_PKCS8_PRIVATE || form == QS_KEY_CAPI_PRIVATE || form == QS_KEY_CNG_PRIVATE ||
            form == QS_KEY_SEC1_PRIVATE || form == QS_KEY_OPENSSH_PRIVATE;
 }
+
+const char *qs_cert_sig_name(uint32_t sig) { return sig && sig <= N_SIGS ? SIGS[sig - 1].name : "OTHER"; }
 
 const char *qs_key_curve_name(uint32_t curve) { return curve && curve <= N_CURVES ? CURVES[curve - 1].name : "?"; }
 

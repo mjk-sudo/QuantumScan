@@ -11,6 +11,7 @@
 
 #include "qs/pqscan.h"
 #include "qs/json.h"
+#include "qs/libver.h"
 #include "qs/model.h"
 #include "qs/pe.h"
 
@@ -67,6 +68,9 @@ typedef struct qs_report_info {
     uint64_t input_size;
     uint8_t input_sha256[32];
     const qs_pe *pe;             /* NULL if not parsed */
+    const char *format;          /* SPEC D56: canonical "file_format" when not NULL */
+    uint32_t elf_machine;
+    const qs_libvers *libs;      /* SPEC D57: canonical "crypto_libraries" when it holds any */
     qs_report_db db;
     qs_report_options options;
     qs_report_run run;

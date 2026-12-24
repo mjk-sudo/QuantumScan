@@ -66,6 +66,8 @@ add_library(qs_core STATIC
   src/core/histogram.asm     # MASM x64: byte histogram (entropy)
   src/core/textrun.asm       # MASM x64: text-run search (strings)
   src/core/der.c
+  src/core/elf.c
+  src/core/libver.c
   src/core/rsakey.c
   src/core/dataflow.c        # constant arguments of Windows crypto calls (SPEC D42)
   src/core/pqscan.c          # evidence of ML-KEM, ML-DSA, SLH-DSA (SPEC D44)
@@ -169,6 +171,7 @@ qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_rsakey tests/unit/test_rsakey.c)
+qs_add_unit_test(test_other_files tests/unit/test_other_files.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)
 qs_add_unit_test(test_dataflow tests/unit/test_dataflow.c)
 qs_add_unit_test(test_pqscan tests/unit/test_pqscan.c)
@@ -202,6 +205,7 @@ target_compile_definitions(test_pe_packing PRIVATE "QS_PE_TESTDATA_DIR=\"${QS_PE
 set(QS_TEST_OUT_DIR "${CMAKE_BINARY_DIR}/test_out")
 file(MAKE_DIRECTORY "${QS_TEST_OUT_DIR}")
 qs_add_unit_test(test_model tests/unit/test_model.c)
+target_compile_definitions(test_other_files PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_upx PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_emu PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_model PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")

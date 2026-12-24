@@ -39,6 +39,7 @@ typedef enum qs_ev_kind {
     QS_EV_CLR_TYPEDEF,    /* SPEC D47: a DB type that the .NET file itself defines, with code; param: 1 = code outside the type uses it */
     QS_EV_BUILT_STRING,   /* SPEC D53: a function that, interpreted from its start, writes a DB name the file does not hold */
     QS_EV_GO_FUNCTION,    /* SPEC D54: a DB function name in the Go function table; located at the function (or at the name) */
+    QS_EV_SYMBOL,         /* SPEC D56: a DB function name that an ELF file's .symtab defines */
     QS_EV_KIND_COUNT_
 } qs_ev_kind;
 
@@ -150,6 +151,8 @@ typedef struct qs_evidence {
     uint32_t param;       /* KEY_MATERIAL: modulus bits (SPEC D36), else 0 */
     uint32_t text;        /* pool offset of a NUL-terminated label, or QS_NO_TEXT */
     uint8_t sha256[32];
+    uint8_t cert_sig;     /* certificates (SPEC D56): signature algorithm; 0 = not a certificate */
+    uint64_t not_before, not_after; /* certificates: YYYYMMDDhhmmss UTC, 0 = not readable */
 } qs_evidence;
 
 typedef struct qs_relation {
