@@ -34,6 +34,7 @@ typedef struct qs_bn_region {
 
 /* SPEC D63: code that writes the padding of an RSA PKCS #1 v1.5 signature or key wrap block, 00 01 FF ... FF 00
  * (RFC 8017 Sec. 9.2): an FF fill value next to a store of 01 or 00 01 through a pointer. */
+/* A store of 00 02 (the encryption block, Sec. 7.2.1) was tried and dropped: message headers look the same. */
 enum { QS_BN_M_FILL = 1, QS_BN_M_ONE };
 #define QS_BN_PAD_NEAR 48u /* bytes between the two instructions */
 typedef struct qs_bn_mark { uint32_t rva; uint8_t kind, ilen, reachable, pad; } qs_bn_mark;
@@ -47,6 +48,8 @@ typedef struct qs_bn {
     int budget_hit;
     qs_bn_region *v; /* result: sorted by rva, not overlapping */
     uint32_t n;
+    uint32_t word_loops; /* SPEC D63: short loops with a 64-bit product and a shift by 32: too common for a region of their own,
+                          * enough next to the padding */
 } qs_bn;
 
 /* Class of one decoded instruction (ins points at its first byte; ilen from the decoder). */

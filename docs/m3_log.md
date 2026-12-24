@@ -753,3 +753,25 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Debug 54 of 54, Release 50 of 50, ASan 54 of 54 (test_numscan after its own buffer was fixed), preview package 54 of 54, corpus 48 of 48; the package gives the same counts on all 123 programs.
 - Fuzzing, 60 s with number seeds: fuzz_pe 10,422, fuzz_db 12,892,073, fuzz_worker_proto 859,033 inputs, 0 crashes.
 - 30 minutes of the version before (1946be2, post-quantum keys): fuzz_pe 103,772 inputs (57/s), fuzz_worker_proto 37,769,281; 0 crashes, 0 timeouts.
+
+## 2026-12-25: RSA code without names (D63)
+
+- Rule: the padding of a PKCS #1 v1.5 signature written by code, next to big-number code. Built on the D62 programs, committed (2023fea), then measured once on a second set of libraries that no rule was made from: axTLS, hostap, PuTTY, vboot, libavb (26 programs, cl and gcc, x64). One set, one measurement; no padding code of these libraries was read before.
+
+| RSA programs found | D62 | D63 as frozen (2023fea) | D63 final |
+|---|---|---|---|
+| **second unseen set** | **6 / 16** | **6 / 16** | 8 / 16 (after looking at the misses) |
+| D62 held-out set (known by now) | 3 / 6 | 6 / 6 | 6 / 6 |
+| libtomcrypt (development) | 0 / 3 | 0 / 3 | 0 / 3 |
+
+- **The frozen rule found nothing new in the unseen set.** The 6 programs were already found through the DigestInfo prefixes of D62. The honest figure for unseen RSA code is 6 of 16; 8 of 16 comes after a change made with the misses in view and is not independent.
+- That change: axTLS uses 32-bit words, whose loops are too common for a big-number note; such a loop now supports the padding rule, still without a note. It found the two axTLS signing programs.
+- Still missed (8): hostap (4, with the big-number note), axTLS decryption (2) and PuTTY SSH-1 encryption with cl (2), these four silent.
+- No false finding in the 8 programs of the set without public-key crypto, nor in the 33 of D62. DH: 2 of 2.
+- Dropped again: a store of 00 02 as a sign of the encryption block. It found the two PuTTY programs, but in rdpserverbase.dll the same bytes are a message header.
+- 2,100 installed files: the rule fires in 4 (PCPKsp.dll, quartz.dll, BioIso.exe, tcblaunch.exe), all of which have RSA from other evidence too. 380-file regression: the same 8 differences as D62.
+- `tools/check_refs.py` checks the bytes of the new evidence from the file itself: 441 references and code patterns in the two nameless sets, 0 bad. It first reported 2 in Crypto++ programs: patterns that overlap at one address share a reference; the checker expected exactly one.
+- Planted bugs in numscan.c and bignum.c: 54 of 58 caught.
+- Debug 54 of 54, Release 50 of 50, ASan 54 of 54, preview package 54 of 54, corpus 48 of 48; the package gives the same counts. After the last test line was added only test_bignum was run again in Debug; the package build includes it.
+- Fuzzing, 60 s: fuzz_pe 8,649, fuzz_worker_proto 533,476 inputs, 0 crashes.
+- 30 minutes of the version before (1f68033, D62): fuzz_pe 121,733 inputs (67/s), fuzz_worker_proto 18,202,021; 0 crashes, 0 timeouts.

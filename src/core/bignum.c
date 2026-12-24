@@ -252,6 +252,7 @@ qs_rc qs_bn_finish(qs_bn *b, int is32, int all) {
         qs_bn_region r;
         memset(&r, 0, sizeof r);
         for (uint32_t c = 0; c < QS_BN_NCLASS; c++) r.n[c] = pre[i1][c] - pre[i0][c];
+        if (loop && e - s <= 128 && r.n[QS_BN_SPLIT] && (r.n[QS_BN_IMUL] || r.n[QS_BN_MUL])) b->word_loops++;
         r.kind = k >= (uint64_t)b->n_loops + b->n_ops ? (uint8_t)QS_BN_K_LIMBS : (uint8_t)qs_bn_kind(r.n, e - s, loop, is32);
         if (!r.kind && !(all && loop && (r.n[QS_BN_MUL] || r.n[QS_BN_IMUL] >= 3))) continue;
         r.rva = s, r.len = e - s, r.reachable = pre[i1][QS_BN_NCLASS] != pre[i0][QS_BN_NCLASS];

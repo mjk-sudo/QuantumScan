@@ -189,6 +189,7 @@ static void marks(void) {
     QS_CHECK(M(0, 0xB2, 0xFF) == QS_BN_M_FILL && M(0, 0xB2, 0xFE) == 0 && M(1, 0xB2, 0xFF) == 0);
     QS_CHECK(M(0, 0xBA, 0xFF, 1, 0, 0) == 0 && M(0, 0xB9, 0xFF, 0, 0, 0) == 0);
     QS_CHECK(M(0, 0x66, 0xC7, 0x07, 0, 1) == QS_BN_M_ONE);                   /* mov word ptr [rdi],100h */
+    QS_CHECK(M(0, 0x66, 0xC7, 0x07, 0, 2) == 0 && M(0, 0x66, 0xC7, 0x07, 1, 1) == 0 && M(0, 0x66, 0xC7, 0x07, 0, 3) == 0 && M(0, 0xC6, 0x03, 2) == 0);
     QS_CHECK(M(0, 0x66, 0x41, 0xC7, 0x04, 0x24, 0, 1) == QS_BN_M_ONE);       /* [r12] */
     QS_CHECK(M(0, 0x66, 0xC7, 0x04, 0x24, 0, 1) == 0);                       /* [rsp] */
     QS_CHECK(M(1, 0x66, 0xC7, 0x04, 0x24, 0, 1) == 0);
@@ -218,8 +219,26 @@ static uint32_t pads(int32_t d1, int32_t d2, uint32_t *first) { /* FILL at 0x200
     qs_bn_free(&b);
     return n;
 }
+/* a loop [0x1000, 0x1000 + len) with a product and a shift */
+static uint32_t word_loop(uint32_t len, uint8_t shift) {
+    static const uint8_t mul[] = {0x48, 0x0F, 0xAF, 0xC1}, jcc[] = {0x75, 0x80};
+    uint8_t sh[] = {0x48, 0xC1, 0xE8, shift};
+    qs_bn b;
+    memset(&b, 0, sizeof b);
+    qs_x86_job j;
+    memset(&j, 0, sizeof j);
+    j.ilen = 4;
+    QS_CHECK(qs_bn_add(&b, &j, mul, 0x1000, -1, 0, 0) == QS_RC_OK && qs_bn_add(&b, &j, sh, 0x1004, -1, 0, 0) == QS_RC_OK);
+    j.ilen = 2, j.kind = QS_X86_K_JCC;
+    QS_CHECK(qs_bn_add(&b, &j, jcc, 0x1000 + len - 2, 0x1000, 0, 0) == QS_RC_OK);
+    QS_CHECK(qs_bn_finish(&b, 0, 0) == QS_RC_OK && b.n == 0);
+    uint32_t r = b.word_loops;
+    qs_bn_free(&b);
+    return r;
+}
 static void padding(void) {
     uint32_t r;
+    QS_CHECK(word_loop(128, 32) == 1 && word_loop(129, 32) == 0 && word_loop(128, 28) == 0);
     QS_CHECK(pads(0, 0, &r) == 0);
     QS_CHECK(pads(48, 0, &r) == 1 && r == 0x2000 && pads(49, 0, &r) == 0);
     QS_CHECK(pads(-48, 0, &r) == 1 && r == 0x2000 && pads(-49, 0, &r) == 0);

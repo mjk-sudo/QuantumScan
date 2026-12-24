@@ -113,6 +113,13 @@ def main():
                     or op[:2] in (b"\xFF\x15", b"\xFF\x25") and len(op) == 6):
                 fail(f"evidence {e['id']}: {insn.hex()} is not a call or jump")
             referenced.setdefault(e["id"], set()).add("entry" if "DECODED_FROM_ENTRY_ROOT" in e["flags"] else "other")
+        for e in ev.values():  # SPEC D63: the fill value 0FFh, with a store of 01 or 00 01 through a pointer within 48 bytes
+            if e["kind"] != "CODE_PATTERN": continue
+            checked += 1
+            off, n = e["location"]["file_offset"], e["length"]
+            if data[off:off + n] not in (b"\xBA\xFF\0\0\0", b"\x68\xFF\0\0\0", b"\xB2\xFF"): fail(f"evidence {e['id']}: no fill value")
+            if not re.search(rb"\xC6[\x00-\x03\x06\x07]\x01|\xC6[\x40-\x43\x45-\x47]\x01\x01|\x66(\x41)?\xC7([\x00-\x03\x06\x07]|[\x40-\x43\x45-\x47]\x00|\x04\x24|\x44\x24\x00)\x00\x01|\x41\xC6(\x04\x24|\x44\x24\x01)\x01", data[max(0, off - 48):off + 60], re.S): fail(f"evidence {e['id']}: no 01 near it")
+            referenced.setdefault(e["id"], set()).add("entry" if "DECODED_FROM_ENTRY_ROOT" in e["flags"] else "other")
         for e in ev.values():  # SPEC D53: the evidence is a function; a location inside the image is all that can be checked here
             if e["kind"] in ("BUILT_STRING", "GO_FUNCTION"):
                 checked += 1
@@ -141,14 +148,13 @@ def main():
             else:
                 fail(f"evidence {e['id']}: subtype {e['subtype']}")
             tos = rel_to.get(e["id"], [])
-            if len(tos) != 1:
-                fail(f"evidence {e['id']}: {len(tos)} REFERENCES relations")
-                continue
-            t = ev[tos[0]]
-            tr = t["location"].get("rva")
-            if tr is None or not (tr <= tgt < tr + t["length"]):
-                fail(f"evidence {e['id']}: target {tgt:#x} outside evidence {t['id']}")
-            referenced.setdefault(t["id"], set()).add("entry" if "an entry root" in e.get("text", "") else "other")
+            if not tos:
+                fail(f"evidence {e['id']}: no REFERENCES relation")
+            for t in (ev[k] for k in tos):  # several when patterns overlap at the target
+                tr = t["location"].get("rva")
+                if tr is None or not (tr <= tgt < tr + t["length"]):
+                    fail(f"evidence {e['id']}: target {tgt:#x} outside evidence {t['id']}")
+                referenced.setdefault(t["id"], set()).add("entry" if "an entry root" in e.get("text", "") else "other")
         for hy in c.get("findings", []):
             ids = hy.get("evidence", [])
             kinds = set().union(*[referenced.get(i, set()) for i in ids]) if ids else set()

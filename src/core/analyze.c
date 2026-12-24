@@ -481,7 +481,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     }
 
     /* SPEC D63: the padding of an RSA signature block being written, only next to big-number code */
-    for (uint32_t i = 0; code && code->bn.n && rc == QS_RC_OK && !budget_hit && i < code->bn.n_marks && i < RSA_PADDING_MAX; i++) {
+    for (uint32_t i = 0; code && (code->bn.n || code->bn.word_loops) && rc == QS_RC_OK && !budget_hit && i < code->bn.n_marks && i < RSA_PADDING_MAX; i++) {
         const qs_bn_mark *h = &code->bn.marks[i];
         qs_evidence ev;
         memset(&ev, 0, sizeof ev);
@@ -493,7 +493,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         ev.length = h->ilen;
         if (h->reachable) ev.flags |= QS_EVF_DECODED_FROM_ENTRY;
         uint32_t idx;
-        rc = qs_model_add_evidence(m, &ev, "code that fills with FF next to a 00 01 or 01, as in RSA PKCS #1 v1.5 padding", &idx);
+        rc = qs_model_add_evidence(m, &ev, "code that fills with FF next to a 00 01 or 01, as in RSA PKCS #1 v1.5 signature padding", &idx);
         if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
         if (rc == QS_RC_OK && group_add(&impl_g[QS_ALG_RSA], idx, QS_STR_WEAK) != 0) rc = QS_RC_NO_MEMORY;
     }

@@ -13,7 +13,7 @@ Programs and keys inside ZIP archives (.zip, .jar, .whl, .nupkg, .msix and other
 
 **Finds** RSA, DH, DSA, ECDH, ECDSA, X25519 and Ed25519 by Windows API names, function names, object
 identifiers, curve constants (also in programs without any names: the numbers of the NIST, secp256k1 and Brainpool
-curves and of the standard DH groups in every layout libraries use), .NET and BouncyCastle calls; the algorithm and key size passed to Windows key
+curves and of the standard DH groups in every layout libraries use; for RSA only some programs, by hash prefixes and signature padding), .NET and BouncyCastle calls; the algorithm and key size passed to Windows key
 functions; stored keys and certificates with their size (PEM, DER, Windows blobs, OpenSSH); encrypted keys and
 PKCS#12 stores as notes; the crypto functions of Go programs, also stripped ones; names of SSH methods and TLS
 cipher suites (as weak evidence); ML-KEM, ML-DSA and SLH-DSA where they are present, with their keys and
