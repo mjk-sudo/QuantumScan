@@ -66,7 +66,9 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
   archives, encrypted ZIP members, Java source, scripts and
   Python code. Unpack them first; Java and Python source stays unread.
 - Go programs changed by an obfuscator such as garble: their function names are gone.
-- Not read: the content of encrypted keys and PKCS#12 stores (they are reported as present), certificates with post-quantum keys,
+- Post-quantum keys and certificates (ML-KEM, ML-DSA, SLH-DSA) are listed but are no findings: a file that holds only these gives exit 0.
+  A certificate with such a key that was signed with RSA, ECDSA or Ed25519 is a finding: a quantum computer could forge that signature.
+- Not read: the content of encrypted keys and PKCS#12 stores (they are reported as present), composite (hybrid) certificates,
   Java key stores, one-line OpenSSH public keys, keys on other curves than those listed in `docs/SPEC.md` (D43, D48, D51).
 
 ## Problems

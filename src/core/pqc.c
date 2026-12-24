@@ -7,6 +7,7 @@
  *   RFC5480 Sec. 2.1.1.1 curve OIDs; RFC7748 Sec. 4.1 curve25519 (~128-bit level); RFC8032 Sec. 1 Ed25519
  *           (~128-bit level; EdDSA instance on edwards25519); bcrypt.h CNG names ECDH_P256 ... (S4). */
 #include "qs/pqc.h"
+#include "qs/analyze.h"
 
 #include <string.h>
 
@@ -56,6 +57,7 @@ static unsigned role_of(uint64_t rule) {
     case 105: case 106: case 107:                     /* ECDSA_P256/384/521 */
     case 220: case 221: case 222: case 320: case 321: case 322: /* ecdsa-with-SHA* */
     case 241: case 420:                               /* id-Ed25519, Ed25519 dom2 prefix */
+    case QS_RULE_PQ_KEY:                              /* SPEC D61: here only for what signed the certificate */
         return R_SIG;
     case 201: case 301:                               /* id-RSAES-OAEP (key transport) */
     case 108: case 109: case 110: case 211: case 311: /* ECDH_P*, id-ecDH */

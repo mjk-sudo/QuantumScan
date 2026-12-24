@@ -5,6 +5,7 @@
  *              The library's arithmetic is in the file. The entries are computed here from the standards' formula.
  *   OID        the content bytes of a parameter set's OBJECT IDENTIFIER (RFC 9935, 9881, 9909)
  *   NAME       a name in ASCII or UTF-16; HYBRID_NAME: a name that joins a classical curve and ML-KEM
+ *   KEY        a key or certificate of a parameter set (SPEC D61); found by qs/rsakey.h, counted by the caller
  * None of them shows that the program uses the algorithm. */
 #ifndef QS_PQSCAN_H
 #define QS_PQSCAN_H
@@ -27,7 +28,8 @@ typedef struct qs_pq_result {
 uint32_t qs_pq_n_items(void);
 const qs_pq_item *qs_pq_item_at(uint32_t i); /* i < qs_pq_n_items() */
 
-/* Counts every item in f; matches starting in [skip_lo, skip_hi) (the code signature) are left out. */
+uint32_t qs_pq_key_item(uint32_t set); /* item of a key; set: 1..18, qs_rsa_key.pq */
+/* Counts every item in f but keys; matches starting in [skip_lo, skip_hi) (the code signature) are left out. */
 qs_rc qs_pq_scan(qs_buf f, uint64_t skip_lo, uint64_t skip_hi, qs_pq_result *r);
 
 /* VULNERABLE_ONLY, BOTH, POST_QUANTUM_ONLY or NO_EVIDENCE */

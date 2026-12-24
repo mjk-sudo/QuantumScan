@@ -412,7 +412,7 @@ function showInventory(d) {
   const ks = keys.length ? el("section", null, el("h3", null, "Private keys stored in files"),
     el("p", { class: "note" }, "Anyone who has the file has the key. A key on several computers is one secret shared by all of them. Some are test keys that ship with a library."),
     cut(keys, "keys"), el("div", { class: "scroll" }, table(["Computers", "Size", "Key SHA-256", "Where"],
-      keys.slice(0, MAX).map(k => [k.hosts, k.key_bits + "-bit", el("span", { class: "mono" }, String(k.sha256).slice(0, 16) + "…"), where(k.seen)])))) : null;
+      keys.slice(0, MAX).map(k => [k.hosts, k.key_bits ? k.key_bits + "-bit" : "post-quantum", el("span", { class: "mono" }, String(k.sha256).slice(0, 16) + "…"), where(k.seen)])))) : null;
   const rank = p => arr(p.findings).some(f => f.outcome === "SUPPORTED") ? 1 : 0;
   const pr = arr(d.programs).slice().sort((a, b) => rank(b) - rank(a) || b.hosts - a.hosts);
   const ps = pr.length ? el("section", null, el("h3", null, "Files to look at first"),
@@ -584,7 +584,7 @@ function findings(c, evById, read) {
     sec.append(el("p", { class: "note" }, `${locked.length - stores} encrypted private key(s), first at file offset ${at(locked.find(e => e.key_form !== "PKCS12"))}. Algorithm and size cannot be read without the password.`));
   if (stores)
     sec.append(el("p", { class: "note" }, `${stores} PKCS#12 key store(s), first at file offset ${at(locked.find(e => e.key_form === "PKCS12"))}. The content is not read; it usually includes a private key.`));
-  const pqs = c.post_quantum, PQE = { NTT_TABLE: "library code (its number table)", OID: "object identifier", NAME: "name", HYBRID_NAME: "hybrid key exchange name" };
+  const pqs = c.post_quantum, PQE = { NTT_TABLE: "library code (its number table)", OID: "object identifier", NAME: "name", HYBRID_NAME: "hybrid key exchange name", KEY: "key or certificate" };
   if (pqs && arr(pqs.items).length)
     sec.append(el("p", { class: "note" }, "Post-quantum algorithms in this file. They are present; that the program uses them is not shown."),
       el("div", { style: "overflow-x:auto" }, el("table", null,
@@ -677,7 +677,7 @@ function scope(c) {
     el("p", null, "None of the findings above cover these analyses:"), ul);
 }
 /* ---- charts (SPEC D30). Outcome colors are the page's own; identity is always a text label too. ---- */
-const keyText = e => e.key_bits ? (e.key_algorithm || "RSA") + " " + (e.key_curve ? e.key_curve : e.key_bits + "-bit") + " " + e.key_form +
+const keyText = e => e.key_bits || e.key_parameter_set ? (e.key_parameter_set || (e.key_algorithm || "RSA") + " " + (e.key_curve ? e.key_curve : e.key_bits + "-bit")) + " " + e.key_form +
   (e.cert_signature ? ", signed with " + e.cert_signature : "") + (e.cert_not_after ? ", valid " + e.cert_not_before.slice(0, 10) + " to " + e.cert_not_after.slice(0, 10) : "") : (e.key_algorithm ? e.key_algorithm + " " : "") + e.key_form;
 const aKey = f => (/^[AEFRX]/.test(f.algorithm) ? "an " : "a ") + f.algorithm + "-" + f.param;
 const ALG_ORDER = ["RSA", "FFDH", "DSA", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "CURVE25519_UNSPECIFIED"];
@@ -822,7 +822,7 @@ function pqReady(reps) {
   const rows = has.filter(({ r }) => arr(r.doc.canonical.post_quantum.items).length).map(({ r, i }) => {
     const it = arr(r.doc.canonical.post_quantum.items), of = a => {
       const x = it.filter(y => y.algorithm === a);
-      return !x.length ? "-" : x.some(y => y.evidence === "NTT_TABLE") ? "library code" : x.some(y => y.evidence === "HYBRID_NAME") ? "hybrid name" : x.some(y => y.evidence === "OID") ? "identifier" : "name";
+      return !x.length ? "-" : x.some(y => y.evidence === "NTT_TABLE") ? "library code" : x.some(y => y.evidence === "HYBRID_NAME") ? "hybrid name" : x.some(y => y.evidence === "KEY") ? "key or certificate" : x.some(y => y.evidence === "OID") ? "identifier" : "name";
     };
     const link = el("button", { type: "button", class: "linkish" }, fileLabel(r));
     link.addEventListener("click", () => show(i));
@@ -850,18 +850,18 @@ function certTable(reps) {
     m.set(e.sha256, c);
   }));
   if (!m.size) return null;
-  const rank = e => e.cert_not_after < now ? 3 : e.cert_not_after >= "2036" ? 0 : e.cert_not_after >= "2031" ? 1 : 2;
-  const SAY = ["valid after 2035, when NIST disallows its key", "valid after 2030, when NIST deprecates its key", "expires before NIST's dates", "expired"];
-  const all = [...m.values()].sort((a, b) => rank(a.e) - rank(b.e) || (a.e.cert_not_after < b.e.cert_not_after ? 1 : -1)), n = [0, 0, 0, 0];
+  const safe = e => /^(ML|SLH)-DSA/.test(e.cert_signature || ""), rank = e => e.cert_not_after < now ? 3 : e.key_parameter_set && safe(e) ? 4 : e.cert_not_after >= "2036" ? 0 : e.cert_not_after >= "2031" ? 1 : 2;
+  const SAY = ["valid after 2035, when NIST disallows its key", "valid after 2030, when NIST deprecates its key", "expires before NIST's dates", "expired", "post-quantum key and signature"], SIGNED = "post-quantum key, but what signed it can be forged with a quantum computer";
+  const all = [...m.values()].sort((a, b) => rank(a.e) - rank(b.e) || (a.e.cert_not_after < b.e.cert_not_after ? 1 : -1)), n = [0, 0, 0, 0, 0];
   for (const c of all) n[rank(c.e)]++;
   const rows = all.slice(0, 200).map(({ e, files }) => {
     const [i, r] = files.entries().next().value, f = el("span", null, fileButton(r, i), files.size > 1 ? ` and ${files.size - 1} more file(s)` : "");
-    return [f, `${e.key_algorithm} ${e.key_curve || e.key_bits + "-bit"}`, e.cert_not_after.slice(0, 10), SAY[rank(e)],
+    return [f, e.key_parameter_set || `${e.key_algorithm} ${e.key_curve || e.key_bits + "-bit"}`, e.cert_not_after.slice(0, 10), e.key_parameter_set && rank(e) < 3 ? (e.cert_signature === "OTHER" ? "post-quantum key; what signed it is not known here" : SIGNED) : SAY[rank(e)],
       e.cert_signature + (/^(md2|md5|sha1)|-SHA1$/.test(e.cert_signature) ? " (outdated hash)" : "")];
   });
   return el("section", null, el("h3", null, "Certificates"),
-    el("p", null, `${all.length} different certificate(s): ${n[0]} valid after 2035, ${n[1]} valid after 2030, ${n[2]} expiring earlier, ${n[3]} expired.`),
-    el("p", { class: "note" }, "All of these hold a key that a quantum computer breaks. Plan the ones at the top first: they outlive the dates in NIST IR 8547. Certificates that only serve code signing are left out. Expiry is compared with this PC's clock."),
+    el("p", null, `${all.length} different certificate(s): ${n[0]} valid after 2035, ${n[1]} valid after 2030, ${n[2]} expiring earlier, ${n[3]} expired` + (n[4] ? `, ${n[4]} fully post-quantum.` : ".")),
+    el("p", { class: "note" }, "Unless the table says post-quantum, a quantum computer breaks the key. Plan the ones at the top first: they outlive the dates in NIST IR 8547. Certificates that only serve code signing are left out. Expiry is compared with this PC's clock."),
     el("div", { style: "overflow-x:auto" }, table(["File", "Key", "Valid until (UTC)", "What it means", "Signed with"], rows)),
     all.length > rows.length ? el("p", { class: "note" }, `Only the first ${rows.length} are listed. The JSON reports hold all of them.`) : null);
 }

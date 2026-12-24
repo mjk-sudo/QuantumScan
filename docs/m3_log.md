@@ -714,3 +714,14 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Debug 52 of 52, Release 48 of 48, ASan 52 of 52 (test_cli needed the file that test_cab writes; the order is now fixed in CMake), command line 166 of 166; 380 Windows and Git files: only the 4 known differences; corpus 48 of 48; 133 reports and 133 CBOMs valid. UPX pairs not rerun (code unchanged).
 - Fuzzing, 60 s: fuzz_zip 156,377, fuzz_pe 8,976, fuzz_worker_proto 827,692 inputs, 0 crashes.
 - 30 minutes of the version before (9451175, Java): fuzz_zip 7,049,207 inputs, fuzz_pe 88,273 (49/s); 0 crashes, 0 timeouts.
+
+## 2026-12-25: post-quantum keys and certificates (D61)
+
+- `tools/check_key_forms.py`: OpenSSL 3.5.4 makes keys of all 18 parameter sets in every form (public, private as seed / expanded / both, self-signed certificates, certificates signed with RSA, ECDSA, Ed25519), plus damaged ones and templates: 521 objects (379 to report, the others must stay silent), 0 wrong, with the MASM and the C variant.
+- The examples printed in RFC 9881, 9909 and 9935: 40 of 40 read. The certificates among them and four more: dates and signature algorithm equal to OpenSSL.
+- No false key: 453 files of Git for Windows, none with a KEY item; the 380-file regression shows only the 4 known differences.
+- Unit test post_quantum. Planted bugs in the reader: first 34 of 44 caught, after more tests 40 of 44. Of the other 4, three cannot change a result; the fourth reads one entry past the size table and was not run under ASan.
+- Debug 52 of 52, Release 48 of 48, ASan 52 of 52, preview package 52 of 52, command line 166 of 166, corpus 48 of 48.
+- Fuzzing, 60 s with new seeds: fuzz_pe 9,781, fuzz_worker_proto 835,737 inputs, 0 crashes. The first seeds had a wrong length for one certificate, a mistake in the seed script.
+- Not done: no certificate from a real post-quantum authority was available; all test objects come from OpenSSL or the RFCs. Composite certificates are not read.
+- 30 minutes of the version before (ca5e033, installers): fuzz_zip 4,980,801 inputs, fuzz_pe 130,989 (72/s); 0 crashes, 0 timeouts.

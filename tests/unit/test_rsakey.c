@@ -13,7 +13,7 @@
 #include "qs/rsakey.h"
 #include "qs_test.h"
 
-typedef struct buf { uint8_t b[24000]; size_t n; } buf;
+typedef struct buf { uint8_t b[100000]; size_t n; } buf;
 static void put(buf *o, const void *p, size_t n) { memcpy(o->b + o->n, p, n), o->n += n; }
 static void puts_(buf *o, const char *s) { put(o, s, strlen(s)); }
 static void le32(buf *o, uint32_t v) { uint8_t x[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)}; put(o, x, 4); }
@@ -763,6 +763,153 @@ static void openssh(void) {
     o.n = 0, pem(&o, "PRIVATE KEY", &d, "\n"), NONE();
 }
 
+/* ---- SPEC D61: post-quantum keys; sizes written out again from FIPS 203 Table 3, FIPS 204 Table 2, FIPS 205 Table 2 ---- */
+static const struct { uint8_t arc, n; uint16_t pub, priv, seed; } PQT[18] = {
+    {4, 1, 800, 1632, 64}, {4, 2, 1184, 2400, 64}, {4, 3, 1568, 3168, 64}, {3, 17, 1312, 2560, 32}, {3, 18, 1952, 4032, 32}, {3, 19, 2592, 4896, 32},
+    {3, 20, 32, 64, 0}, {3, 21, 32, 64, 0}, {3, 22, 48, 96, 0}, {3, 23, 48, 96, 0}, {3, 24, 64, 128, 0}, {3, 25, 64, 128, 0},
+    {3, 26, 32, 64, 0}, {3, 27, 32, 64, 0}, {3, 28, 48, 96, 0}, {3, 29, 48, 96, 0}, {3, 30, 64, 128, 0}, {3, 31, 64, 128, 0}};
+static void pq_id(buf *to, uint8_t arc, uint8_t n) {
+    uint8_t a[13] = {0x30, 0x0B, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, arc, n};
+    put(to, a, 13);
+}
+static void fill(buf *to, size_t n) { /* every 12-bit number is 0x111 or 0x101, below q */
+    for (size_t i = 0; i < n; i++) put(to, "\x11", 1);
+}
+static void pq_spki(buf *to, int s, size_t len) {
+    static buf t, u;
+    t.n = u.n = 0;
+    put(&u, "\0", 1), fill(&u, len);
+    pq_id(&t, PQT[s].arc, PQT[s].n), wrap(&t, 0x03, &u);
+    wrap(to, 0x30, &t);
+}
+/* how: 0 seed, 1 expanded, 2 both, 3 the key itself; tail: 0 none, 1 attributes, 2 public key, 3 rubbish */
+static void pq_p8(buf *to, int s, int how, size_t seed, size_t full, uint8_t version, int tail) {
+    static buf t, u, v, w;
+    t.n = u.n = v.n = w.n = 0;
+    if (how == 0) fill(&v, seed), wrap(&u, 0x80, &v);
+    if (how == 1) fill(&v, full), wrap(&u, 0x04, &v);
+    if (how == 2) fill(&v, seed), wrap(&w, 0x04, &v), v.n = 0, fill(&v, full), wrap(&w, 0x04, &v), wrap(&u, 0x30, &w);
+    if (how == 3) fill(&u, full);
+    put(&t, "\x02\x01", 2), put(&t, &version, 1);
+    pq_id(&t, PQT[s].arc, PQT[s].n), wrap(&t, 0x04, &u);
+    if (tail) put(&t, tail == 1 ? "\xA0\x01\x05" : tail == 2 ? "\x81\x01\x05" : "\x05\x01\x05", 3);
+    wrap(to, 0x30, &t);
+}
+static int pq_is(const buf *b, int s, uint8_t form) {
+    int n = scan(b->b, b->n, k, 4);
+    return n == 1 && k[0].form == form && k[0].pq == s + 1 && k[0].bits == 0 && k[0].alg == 0 && k[0].curve == 0;
+}
+/* 1 = as a whole DER file, 2 = as PEM, 4 = in the middle of a program */
+static int pq_where(const char *label, int s, uint8_t form) {
+    static buf t;
+    int r = pq_is(&d, s, form);
+    t.n = 0, pem(&t, label, &d, "\n"), r |= pq_is(&t, s, form) << 1;
+    t.n = 0, put(&t, "\1\2\3\4", 4), put(&t, d.b, d.n), put(&t, "\1\2\3\4", 4);
+    return r | pq_is(&t, s, form) << 2;
+}
+static void post_quantum(void) {
+    for (int s = 0; s < 18; s++) {
+        int kem = s < 3;
+        d.n = 0, pq_spki(&d, s, PQT[s].pub);
+        QS_CHECK(pq_where("PUBLIC KEY", s, QS_KEY_SPKI) == (kem ? 7 : 3));
+        for (int by = -1; by <= 1; by += 2) {
+            d.n = 0, pq_spki(&d, s, (size_t)(PQT[s].pub + by));
+            QS_CHECK(pq_where("PUBLIC KEY", s, QS_KEY_SPKI) == 0);
+        }
+        for (int how = PQT[s].seed ? 0 : 3; how <= (PQT[s].seed ? 2 : 3); how++) {
+            d.n = 0, pq_p8(&d, s, how, PQT[s].seed, PQT[s].priv, 0, 0);
+            QS_CHECK(pq_where("PRIVATE KEY", s, QS_KEY_PKCS8_PRIVATE) == (kem && how ? 7 : 3));
+            for (int by = -1; by <= 1; by += 2) {
+                if (how == 0 || how == 2) {
+                    d.n = 0, pq_p8(&d, s, how, (size_t)(PQT[s].seed + by), PQT[s].priv, 0, 0);
+                    QS_CHECK(pq_where("PRIVATE KEY", s, QS_KEY_PKCS8_PRIVATE) == 0);
+                }
+                if (how) {
+                    d.n = 0, pq_p8(&d, s, how, PQT[s].seed, (size_t)(PQT[s].priv + by), 0, 0);
+                    QS_CHECK(pq_where("PRIVATE KEY", s, QS_KEY_PKCS8_PRIVATE) == 0);
+                }
+            }
+        }
+        int how = PQT[s].seed ? 1 : 3;
+        static const uint8_t OKAY[3][4] = {{1, 1, 0, 0}, {1, 1, 1, 0}, {0, 0, 0, 0}}; /* [version][tail] */
+        for (uint8_t v = 0; v < 3; v++)
+            for (int tail = 0; tail < 4; tail++) {
+                d.n = 0, pq_p8(&d, s, how, 0, PQT[s].priv, v, tail);
+                QS_CHECK((pq_where("PRIVATE KEY", s, QS_KEY_PKCS8_PRIVATE) & 3) == (OKAY[v][tail] ? 3 : 0));
+            }
+    }
+    /* neighbours of the known identifiers */
+    static const uint8_t NOT[][2] = {{4, 0}, {4, 4}, {3, 16}, {3, 32}, {3, 35}, {5, 1}, {5, 18}, {4, 17}};
+    for (size_t i = 0; i < sizeof NOT / sizeof NOT[0]; i++)
+        for (int s = 0; s < 18; s++) {
+            d.n = 0, pq_spki(&d, s, PQT[s].pub);
+            for (size_t at = 0; at + 13 < d.n && at < 12; at++)
+                if (d.b[at] == 0x30 && d.b[at + 1] == 0x0B) d.b[at + 11] = NOT[i][0], d.b[at + 12] = NOT[i][1];
+            QS_CHECK(scan(d.b, d.n, k, 4) == 0);
+        }
+    for (int s = 0; s < 18; s++) { /* every byte of the identifier; the unused-bits byte; something after a part */
+        static buf t, u, v;
+        for (size_t i = 0; i < 11; i++) {
+            d.n = 0, pq_spki(&d, s, PQT[s].pub);
+            d.b[d.n - PQT[s].pub - (PQT[s].pub < 128 ? 3 : 5) - 13 + i] ^= 1;
+            QS_CHECK(pq_where("PUBLIC KEY", s, QS_KEY_SPKI) == 0);
+        }
+        d.n = 0, pq_spki(&d, s, PQT[s].pub), d.b[d.n - PQT[s].pub - 1] = 1;
+        QS_CHECK(pq_where("PUBLIC KEY", s, QS_KEY_SPKI) == 0);
+        t.n = u.n = d.n = 0, put(&u, "\0", 1), fill(&u, PQT[s].pub), pq_id(&t, PQT[s].arc, PQT[s].n), wrap(&t, 0x03, &u), put(&t, "\5\0", 2), wrap(&d, 0x30, &t);
+        QS_CHECK(pq_where("PUBLIC KEY", s, QS_KEY_SPKI) == 0);
+        for (int how = 0; how < 2 && PQT[s].seed; how++) {
+            t.n = u.n = v.n = d.n = 0, fill(&v, how ? PQT[s].priv : PQT[s].seed), wrap(&u, how ? 0x04 : 0x80, &v), put(&u, "\5\0", 2);
+            put(&t, "\2\1\0", 3), pq_id(&t, PQT[s].arc, PQT[s].n), wrap(&t, 0x04, &u), wrap(&d, 0x30, &t);
+            QS_CHECK(pq_where("PRIVATE KEY", s, QS_KEY_PKCS8_PRIVATE) == 0);
+        }
+    }
+    /* ML-KEM numbers: 3328 is the largest, in either half of a triple; a buffer of zeros is no key */
+    for (int s = 0; s < 3; s++)
+        for (int hi = 0; hi < 2; hi++)
+            for (uint32_t v = 3328; v <= 3329; v++) {
+                d.n = 0, pq_spki(&d, s, PQT[s].pub);
+                uint8_t *q = d.b + d.n - 32 - 3; /* the last triple; after it 32 free bytes */
+                if (hi) q[1] = (uint8_t)((q[1] & 15) | v << 4), q[2] = (uint8_t)(v >> 4);
+                else q[0] = (uint8_t)v, q[1] = (uint8_t)((q[1] & 0xF0) | v >> 8);
+                memset(d.b + d.n - 32, 0xFF, 32);
+                QS_CHECK(pq_where("PUBLIC KEY", s, QS_KEY_SPKI) == (v == 3328 ? 7 : 0));
+                d.n = 0, pq_p8(&d, s, 1, 0, PQT[s].priv, 0, 0);
+                q = d.b + d.n - PQT[s].priv + (hi ? (PQT[s].pub - 32) * 2 - 3 : 0); /* last public triple; first secret one */
+                q[0] = (uint8_t)v, q[1] = (uint8_t)((q[1] & 0xF0) | v >> 8);
+                QS_CHECK(pq_where("PRIVATE KEY", s, QS_KEY_PKCS8_PRIVATE) == (v == 3328 ? 7 : 0));
+            }
+    d.n = 0, pq_spki(&d, 1, PQT[1].pub), memset(d.b + d.n - 1184, 0, 1184);
+    QS_CHECK(pq_where("PUBLIC KEY", 1, QS_KEY_SPKI) == 0);
+    /* a certificate is read anywhere, for every set, with any signature algorithm */
+    static const struct { const char *der; size_t n; const char *name; uint8_t alg; } SG[] = {
+        {"\x30\x0D\x06\x09\x2A\x86\x48\x86\xF7\x0D\x01\x01\x0B\x05\x00", 15, "sha256WithRSAEncryption", QS_ALG_RSA},
+        {"\x30\x0A\x06\x08\x2A\x86\x48\xCE\x3D\x04\x03\x02", 12, "ecdsa-with-SHA256", QS_ALG_ECDSA},
+        {"\x30\x05\x06\x03\x2B\x65\x70", 7, "Ed25519", QS_ALG_ED25519},
+        {"\x30\x0B\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x12", 13, "ML-DSA-65", 0},
+        {"\x30\x0B\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x14", 13, "SLH-DSA-SHA2-128s", 0},
+        {"\x30\x0B\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x1F", 13, "SLH-DSA-SHAKE-256f", 0},
+        {"\x30\x03\x06\x01\x07", 5, "OTHER", 0}};
+    for (int s = 0; s < 18; s++)
+        for (size_t g = 0; g < sizeof SG / sizeof SG[0]; g++) {
+            static buf t, c, sig;
+            t.n = c.n = sig.n = d.n = 0;
+            put(&t, "\xA0\x03\x02\x01\x02\x02\x02\x12\x34", 9), put(&t, SG[g].der, SG[g].n);
+            put(&t, "\x30\x00", 2);
+            put(&t, "\x30\x1E\x17\x0D" "260101000000Z" "\x17\x0D" "400101000000Z", 32);
+            put(&t, "\x30\x00", 2), pq_spki(&t, s, PQT[s].pub);
+            wrap(&c, 0x30, &t), put(&c, SG[g].der, SG[g].n);
+            put(&sig, "\0", 1), fill(&sig, g == 5 ? 49856 : 64) /* the longest one, FIPS 205 Table 2 */, wrap(&c, 0x03, &sig);
+            wrap(&d, 0x30, &c);
+            QS_CHECK(pq_where("CERTIFICATE", s, QS_KEY_X509_CERTIFICATE) == 7);
+            QS_CHECK(strcmp(qs_cert_sig_name(k[0].sig), SG[g].name) == 0 && qs_cert_sig_algorithm(k[0].sig) == SG[g].alg);
+            QS_CHECK(k[0].not_before != 0 && k[0].not_after != 0);
+        }
+    /* the certificate allowance ends with the certificate: a template after it is no key */
+    x.n = 0, put(&x, d.b, d.n), pq_spki(&x, 4, PQT[4].pub), put(&x, "\1\2", 2);
+    QS_CHECK(scan(x.b, x.n, k, 4) == 1);
+}
+
 static void names(void) {
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_CNG_PRIVATE), "CNG_PRIVATE") == 0 && strcmp(qs_key_form_name(99), "?") == 0);
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_X509_CERTIFICATE), "X509_CERTIFICATE") == 0);
@@ -770,4 +917,4 @@ static void names(void) {
     for (uint32_t i = 0; i < 16; i++) QS_CHECK(qs_key_is_private(i) == priv[i]);
 }
 
-QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(blobs), QS_T(dh_blob), QS_T(ec_der), QS_T(point_limit), QS_T(more_curves), QS_T(encrypted), QS_T(openssh), QS_T(names))
+QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(blobs), QS_T(dh_blob), QS_T(ec_der), QS_T(point_limit), QS_T(more_curves), QS_T(encrypted), QS_T(openssh), QS_T(post_quantum), QS_T(names))

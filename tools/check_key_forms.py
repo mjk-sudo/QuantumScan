@@ -1,4 +1,4 @@
-"""SPEC D43, D48: OpenSSL makes one key of every kind in every form; the scanner must report exactly those.
+"""SPEC D43, D48, D61: OpenSSL makes one key of every kind in every form; the scanner must report exactly those.
 usage: check_key_forms.py QUANTUMSCAN DB   (needs openssl on PATH; the throw-away keys live in a temporary folder)
 Each case is a copy of a small program with the object appended. Also: objects that must NOT be reported."""
 import json, os, shutil, subprocess, sys, tempfile
@@ -11,6 +11,8 @@ def o(*a, data=None):
     if r.returncode: raise SystemExit(" ".join(a) + r.stderr.decode(errors="replace"))
     return r.stdout
 EC = [("P-224", 224), ("P-256", 256), ("P-384", 384), ("P-521", 521), ("secp256k1", 256)] + [(f"brainpoolP{b}{k}", b) for b in (256, 320, 384, 512) for k in ("r1", "t1")]
+SIGNED = {}                                     # case name -> algorithm that signed a certificate for a post-quantum key
+SET = {}                                        # case name -> post-quantum parameter set
 CURVE = {}                                      # case name -> curve every key of it must carry
 with tempfile.TemporaryDirectory() as d:
     cases = {}                                  # name -> (bytes, expected set of (algorithm, bits, form, encoding))
@@ -61,6 +63,38 @@ with tempfile.TemporaryDirectory() as d:
     x = cases["oldpem-aes256"][0]
     cases["oldpem_no_iv"] = (x.replace(x[x.index(b"CBC,") + 4:x.index(b"\n", x.index(b"CBC,"))], b""), set())
     cases["oldpem_no_dek"] = (b"\n".join(l for l in x.split(b"\n") if not l.startswith(b"DEK")), set())
+    # SPEC D61. raw=False: outside PEM such a key is not told apart from a template, except ML-KEM, whose numbers are checked
+    kem = [f"ML-KEM-{n}" for n in (512, 768, 1024)]; dsa = [f"ML-DSA-{n}" for n in (44, 65, 87)]
+    slh = [f"SLH-DSA-{h}-{n}{v}" for h in ("SHA2", "SHAKE") for n in (128, 192, 256) for v in "sf"]
+    def make(s): return s, o("genpkey", "-algorithm", s)
+    def self_signed(s): return s, {enc: o("req", "-x509", "-key", os.path.join(d, s + ".pem"), "-subj", "/CN=t", "-days", "9", "-outform", enc) for enc in ("PEM", "DER")}
+    with ThreadPoolExecutor(6) as ex: made = list(ex.map(make, kem + dsa + slh))
+    for s, pem in made:
+        fam = s[:7] if s.startswith("SLH") else s[:6]
+        p, pub, priv = forms(s, fam, None, pem, raw=fam == "ML-KEM")
+        for fmt in ("seed-only", "priv-only", "seed-priv") if fam != "SLH-DSA" else ():
+            for enc in ("PEM", "DER"):
+                x = o("pkcs8", "-topk8", "-nocrypt", "-in", p, "-outform", enc, "-provparam", f"{fam.lower()}.output_formats={fmt}")
+                ok = enc == "PEM" or (fam == "ML-KEM" and fmt != "seed-only")
+                cases[f"{s}_{fmt}_{enc}"] = (x, {(fam, None, "PKCS8_PRIVATE", enc)} if ok else set())
+        x = bytearray(o("pkey", "-pubin", "-outform", "DER", data=pub)); at = len(x) - {"ML-KEM-512": 800, "ML-KEM-768": 1184, "ML-KEM-1024": 1568}.get(s, 9)
+        x[at:at + 2] = b"\xff\xff"                                                               # ML-KEM: a number above q
+        cases[f"{s}_template"] = (bytes(x), set())
+        cases[f"{s}_empty"] = (bytes(x[:at]) + bytes(len(x) - at), set())
+        # a certificate for this key from a classical authority
+        for ca, alg in (("rsa2048.pem", "RSA"), ("ecP-256.pem", "ECDSA"), ("ed25519.pem", "ED25519"))[: 3 if s in ("ML-KEM-768", "ML-DSA-65") else 1]:
+            pf = os.path.join(d, s + "_pub.pem"); open(pf, "wb").write(pub)
+            for enc in ("PEM", "DER"):
+                n = f"{s}_by_{alg}_{enc}"
+                cases[n] = (o("x509", "-new", "-force_pubkey", pf, "-subj", "/CN=leaf", "-key", os.path.join(d, ca), "-days", "9", "-outform", enc), {(fam, None, "X509_CERTIFICATE", enc)}); SIGNED[n] = alg
+    with ThreadPoolExecutor(6) as ex:
+        for s, c2 in ex.map(self_signed, dsa + slh):
+            for enc, x in c2.items(): cases[f"{s}_cert_{enc}"] = (x, {(s[:7] if s.startswith("SLH") else s[:6], None, "X509_CERTIFICATE", enc)})
+    for n in cases:
+        for s in kem + dsa + slh:
+            if n.startswith(s + "_"): SET[n] = s
+    ca = os.path.join(d, "ML-DSA-65.pem"); pf = os.path.join(d, "rp.pem"); open(pf, "wb").write(o("pkey", "-in", r, "-pubout"))
+    cases["rsa_by_mldsa"] = (o("x509", "-new", "-force_pubkey", pf, "-subj", "/CN=leaf", "-key", ca, "-days", "9"), {("RSA", 2048, "X509_CERTIFICATE", "PEM")})
     c = "secp192k1"                                                                              # a curve the scanner does not know
     forms(c, "-", 0, o("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:" + c))
     for n in ("pub_pem", "pub_der", "priv_pem", "priv_der"): cases[f"{c}_{n}"] = (cases[f"{c}_{n}"][0], set())
@@ -74,16 +108,16 @@ with tempfile.TemporaryDirectory() as d:
                 if cv: CURVE[n] = cv
         x = cases["ssh_ed255190_plain"][0].split(b"\n"); x[2] = x[2][:9] + bytes([x[2][9] ^ 1 if chr(x[2][9] ^ 1).isalnum() else x[2][9] ^ 3]) + x[2][10:]
         cases["ssh_damaged"] = (b"\n".join(x), set())                                           # the public key appears twice and must agree
-    files, bad = [], 0
+    fd, bad = os.path.join(d, "scan"), 0; os.mkdir(fd)
     for n, (b, _) in cases.items():
-        f = os.path.join(d, n + ".exe"); shutil.copy(base, f); open(f, "ab").write(b"\0" * 16 + b + b"\0" * 80); files.append(f)
+        f = os.path.join(fd, n + ".exe"); shutil.copy(base, f); open(f, "ab").write(b"\0" * 16 + b + b"\0" * 80)
     outs = {i: os.path.join(d, "rep_" + i) for i in ("masm", "c")}
     def side_by_side(cmds):                     # both variants at once: the slow part under ASan
         ps = {i: subprocess.Popen(c, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") for i, c in cmds.items()}
         with ThreadPoolExecutor() as ex: txt = dict(zip(ps, ex.map(lambda p: p.communicate()[0], ps.values())))
         return {i: (ps[i].returncode, txt[i]) for i in ps}
     for out in outs.values(): os.mkdir(out)
-    side_by_side({i: [exe, "--db", db, "--impl", i, "--jobs", "12", "--json-dir", out, *files] for i, out in outs.items()})
+    side_by_side({i: [exe, "--db", db, "--impl", i, "--jobs", "12", "--json-dir", out, "--recurse", fd] for i, out in outs.items()})
     schema = side_by_side({i: [sys.executable, "-I", os.path.join(here, "validate_reports.py"), os.path.join(here, "..", "schemas", "report.schema.json"), out] for i, out in outs.items()})
     for impl, out in outs.items():
         seen = 0
@@ -94,6 +128,10 @@ with tempfile.TemporaryDirectory() as d:
             cv = {e.get("key_curve") for e in ks if e.get("key_bits")}; pq = {p["name"] for a in r["pqc_assessment"]["findings"] for p in a["parameters"]}
             if n in CURVE and cv and (cv != {CURVE[n]} or pq != cv): bad += 1; print("CURVE", impl, n, cv, pq)
             fnd = {(x["algorithm"], x["param"]) for x in r["canonical"]["findings"] if x["param"]}
+            sets = {e.get("key_parameter_set") for e in ks} - {None}; sig = {(x["algorithm"], x["asset_class"]) for x in r["canonical"]["findings"] if not x["param"] and x["rule"]["id"] == 1011}
+            keys = {i["parameter_set"] for i in r["canonical"]["post_quantum"]["items"] if i["evidence"] == "KEY"}
+            if sets != ({SET[n]} if n in SET and cases[n][1] else set()) or keys != sets or sig != ({(SIGNED[n], "CERTIFICATE")} if n in SIGNED else set()): bad += 1; print("PQ", impl, n, sets, keys, sig)
+            if sets and n not in SIGNED and any(x["asset_class"] in ("CERTIFICATE", "KEY_MATERIAL") for x in r["canonical"]["findings"]): bad += 1; print("PQ FINDING", impl, n)
             if got != cases[n][1] or fnd != {g[:2] for g in got if g[1]}: bad += 1; print("WRONG", impl, n, got, "expected", cases[n][1], fnd)
         if schema[impl][0]: bad += 1; print("SCHEMA", schema[impl][1][-900:])
         if seen != len(cases): bad += 1; print("reports:", seen)

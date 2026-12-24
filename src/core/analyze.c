@@ -314,10 +314,10 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
         ev.kind = QS_EV_KEY_MATERIAL;
         ev.subtype = (uint16_t)(k.form | (k.pem ? QS_KEY_PEM : 0) | (k.alg ? k.alg - 1u : 0u) << QS_KEY_ALG_SHIFT);
         ev.strength = QS_STR_STRONG;
-        ev.rule_id = !k.bits ? QS_RULE_ENCRYPTED_KEY : priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
+        ev.rule_id = k.pq ? QS_RULE_PQ_KEY : !k.bits ? QS_RULE_ENCRYPTED_KEY : priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
         ev.rule_version = 1;
         ev.length = k.len;
-        ev.param = k.bits | (uint32_t)k.curve << QS_KEY_CURVE_SHIFT;
+        ev.param = k.bits | (uint32_t)k.curve << QS_KEY_CURVE_SHIFT | (uint32_t)k.pq << QS_KEY_PQ_SHIFT;
         ev.has_sha256 = 1;
         memcpy(ev.sha256, k.sha256, 32);
         ev.cert_sig = k.sig, ev.not_before = k.not_before, ev.not_after = k.not_after;
@@ -325,7 +325,12 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
         uint32_t idx;
         rc = qs_model_add_evidence(m, &ev, NULL, &idx);
         if (rc == QS_RC_TOO_LARGE) { *budget_hit = 1; rc = QS_RC_OK; break; }
-        if (rc != QS_RC_OK || k.signing || !k.bits) continue; /* D48: an encrypted key shows no algorithm and size */
+        if (rc == QS_RC_OK && k.pq && !k.signing) { /* D61: no finding, unless what signed the certificate can be forged */
+            uint32_t it = qs_pq_key_item(k.pq);
+            if (!a->pq.count[it]++) a->pq.first[it] = k.off;
+            k.alg = (uint8_t)qs_cert_sig_algorithm(k.sig);
+        }
+        if (rc != QS_RC_OK || k.signing || (!k.bits && !(k.pq && k.alg))) continue; /* D48: an encrypted key shows no algorithm and size */
         uint32_t i = 0;
         while (i < n_kg && !(kg[i].alg == k.alg && kg[i].bits == k.bits && kg[i].cert == cert && kg[i].priv == priv)) i++;
         if (i == n_kg) {
@@ -349,7 +354,7 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
         rc = reach_of(a, code, kg[i].g.ev, kg[i].g.n, &h.reach);
         if (rc != QS_RC_OK) break;
         h.runtime = QS_RT_NOT_TESTED;
-        h.rule_id = kg[i].priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
+        h.rule_id = !kg[i].bits ? QS_RULE_CERT_SIGNATURE : kg[i].priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
         h.rule_version = 1;
         rc = qs_model_add_hypothesis(m, &h, kg[i].g.ev, kg[i].g.n, NULL);
         if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
@@ -1024,6 +1029,7 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const q
     }
     if (m->n_ev == 0 && (blocks == 0 || binary)) { *done = 0; return QS_RC_OK; }
     a->format = "KEY_FILE";
+    a->have_pq = 1;
     char text[200] = "";
     int n = 0;
     if (blocks) n += snprintf(text, sizeof text, "%u PEM block(s) of a kind that is not read; ", blocks);

@@ -56,8 +56,10 @@ def one(rp):
             got[k] += hits
     got = {k: [h for h in v if not (n and at <= h < at + n)] for k, v in got.items()}
     want = {k: (len(v), min(v)) for k, v in got.items() if v}
-    have = {(i["algorithm"], i["evidence"], i.get("parameter_set")): (i["count"], i["first_file_offset"]) for i in c["post_quantum"]["items"]}
-    st = {(1, 1): "BOTH", (1, 0): "VULNERABLE_ONLY", (0, 1): "POST_QUANTUM_ONLY", (0, 0): "NO_EVIDENCE"}[bool(c["findings"]), bool(want)]
+    have = {(i["algorithm"], i["evidence"], i.get("parameter_set")): (i["count"], i["first_file_offset"]) for i in c["post_quantum"]["items"] if i["evidence"] != "KEY"}  # keys: check_key_forms.py, check_certs.py
+    if any(i["evidence"] == "KEY" for i in c["post_quantum"]["items"]): want_any = True
+    else: want_any = bool(want)
+    st = {(1, 1): "BOTH", (1, 0): "VULNERABLE_ONLY", (0, 1): "POST_QUANTUM_ONLY", (0, 0): "NO_EVIDENCE"}[bool(c["findings"]), want_any]
     return os.path.basename(r["run_metadata"]["input_path"]), want == have and st == c["post_quantum"]["status"], {k: (want.get(k), have.get(k)) for k in set(want) | set(have) if want.get(k) != have.get(k)}, c["post_quantum"]["status"], sorted({k[:2] for k in have})
 def main():
     fs = glob.glob(os.path.join(sys.argv[1], "**", "*.json"), recursive=True); n = bad = 0; st = collections.Counter(); ex = []

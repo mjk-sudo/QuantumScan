@@ -32,6 +32,17 @@ def main():
     for f in sorted(glob.glob(os.path.join(dbg, "testdata", "pe", "*.bin"))):
         shutil.copy(f, os.path.join(out, "pe", os.path.basename(f)))
         n_pe += 1
+    def der(t, *p):
+        b = b"".join(p); n = len(b)
+        return bytes([t]) + (bytes([n]) if n < 128 else bytes([0x81, n]) if n < 256 else b"\x82" + n.to_bytes(2, "big")) + b
+    for name, arc, pub, priv, seed in (("kem", b"\4\1", 800, 1632, 64), ("dsa", b"\3\x11", 1312, 2560, 32), ("slh", b"\3\x14", 32, 64, 0)):  # SPEC D61
+        alg = der(0x30, b"\x06\x09\x60\x86\x48\x01\x65\x03\x04" + arc); sg = der(0x30, b"\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02")
+        spki = der(0x30, alg, der(3, b"\0" + b"\x11" * pub)); no = der(0x30)
+        both = der(4, der(0x30, der(4, b"\x11" * seed), der(4, b"\x11" * priv))) if seed else der(4, b"\x11" * priv)
+        when = der(0x30, der(0x17, b"260101000000Z"), der(0x17, b"400101000000Z"))
+        tbs = der(0x30, b"\xa0\3\2\1\2\2\1\7", sg, no, when, no, spki)
+        for kind, b in (("spki", spki), ("p8", der(0x30, b"\2\1\0", alg, both)), ("cert", der(0x30, tbs, sg, der(3, b"\0" + b"\x11" * 70)))):
+            open(os.path.join(out, "pe", f"pq_{name}_{kind}.bin"), "wb").write(b)
     for f in glob.glob(os.path.join(dbg, "test_out", "other_*.bin")):  # ELF files and a certificate (test_other_files)
         shutil.copy(f, os.path.join(out, "pe", os.path.basename(f)))
         n_pe += 1

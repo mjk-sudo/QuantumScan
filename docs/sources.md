@@ -417,3 +417,6 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 - **S62** Microsoft Cabinet Format (MSZIP and LZX descriptions), learn.microsoft.com bb417343, SHA-256 935cf23324957ef70ac5a41d482a095d2169fd4312290feac223a1593f48f32b.
 - **S63** [MS-PATCH] LZX DELTA Compression and Decompression, v20250819, SHA-256 ea17466b97c9a9d4e2c815538387bf442fb2393ed29632c6f58b2c47ef1f29fe (order of the trees, slot table, E8 translation).
 - **S64** Installer database tables (packed stream names, string pool, column order): no Microsoft document. Derived from real installers and checked against Windows' own installer API: a prototype on 123 installers with a File table, the program on 33 of them (6,868 names), all equal. The LZX window size in typeCompress (bits 8 to 12) was checked on real cabinets against 7-Zip.
+- **S65** RFC 9881 (ML-DSA in X.509), SHA-256 20ae3b519bc69e32989fa6e625ab8746453eddf457e20ddbfd79d841a44237a2. Its ASN.1 module prints 2602 bytes for the ML-DSA-87 public key; its own example key, FIPS 204 and OpenSSL 3.5.4 have 2592, which is used.
+- **S66** RFC 9909 (SLH-DSA in X.509), SHA-256 2c77519a6eeff691a2931a86643b0c9346ce7018303316d864cad1e585a5a50b.
+- **S67** RFC 9935 (ML-KEM in X.509), SHA-256 9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f.

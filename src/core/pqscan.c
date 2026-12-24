@@ -20,10 +20,18 @@ static const qs_pq_item ITEMS[] = {
     {DSA, "NAME", NULL}, {DSA, "NAME", "ML-DSA-44"}, {DSA, "NAME", "ML-DSA-65"}, {DSA, "NAME", "ML-DSA-87"},
     {SLH, "NAME", NULL},
     /* 29 */
-    {KEM, "HYBRID_NAME", "ML-KEM-512"}, {KEM, "HYBRID_NAME", "ML-KEM-768"}, {KEM, "HYBRID_NAME", "ML-KEM-1024"}};
+    {KEM, "HYBRID_NAME", "ML-KEM-512"}, {KEM, "HYBRID_NAME", "ML-KEM-768"}, {KEM, "HYBRID_NAME", "ML-KEM-1024"},
+    /* 32: keys and certificates (SPEC D61), counted by the caller; the order of the OID items */
+    {KEM, "KEY", "ML-KEM-512"}, {KEM, "KEY", "ML-KEM-768"}, {KEM, "KEY", "ML-KEM-1024"},
+    {DSA, "KEY", "ML-DSA-44"}, {DSA, "KEY", "ML-DSA-65"}, {DSA, "KEY", "ML-DSA-87"},
+    {SLH, "KEY", "SLH-DSA-SHA2-128s"}, {SLH, "KEY", "SLH-DSA-SHA2-128f"}, {SLH, "KEY", "SLH-DSA-SHA2-192s"},
+    {SLH, "KEY", "SLH-DSA-SHA2-192f"}, {SLH, "KEY", "SLH-DSA-SHA2-256s"}, {SLH, "KEY", "SLH-DSA-SHA2-256f"},
+    {SLH, "KEY", "SLH-DSA-SHAKE-128s"}, {SLH, "KEY", "SLH-DSA-SHAKE-128f"}, {SLH, "KEY", "SLH-DSA-SHAKE-192s"},
+    {SLH, "KEY", "SLH-DSA-SHAKE-192f"}, {SLH, "KEY", "SLH-DSA-SHAKE-256s"}, {SLH, "KEY", "SLH-DSA-SHAKE-256f"}};
 #define N_ITEMS ((uint32_t)(sizeof ITEMS / sizeof ITEMS[0]))
-enum { I_OID_KEM = 2, I_OID_DSA = 5, I_NAME_KEM = 20, I_NAME_DSA = 24, I_NAME_SLH = 28, I_HYBRID = 29 };
+enum { I_OID_KEM = 2, I_OID_DSA = 5, I_NAME_KEM = 20, I_NAME_DSA = 24, I_NAME_SLH = 28, I_HYBRID = 29, I_KEY = 32 };
 
+uint32_t qs_pq_key_item(uint32_t set) { return I_KEY + set - 1; }
 uint32_t qs_pq_n_items(void) { return N_ITEMS; }
 const qs_pq_item *qs_pq_item_at(uint32_t i) { return i < N_ITEMS ? &ITEMS[i] : NULL; }
 

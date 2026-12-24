@@ -740,7 +740,28 @@ static void print_locked_keys(const qs_report_view *v, uint32_t ev_arr) {
     if (n[1]) fprintf(g_human, "  note: %u PKCS#12 key store(s), first at file offset 0x%llX. The content is not read; it usually includes a private key.\n", n[1], (unsigned long long)at[1]);
 }
 
-/* SPEC D42: what the code passes to Windows key functions, one line per (algorithm, size) */
+/* SPEC D61: post-quantum keys are no findings, so they are listed here */
+static void print_pq_keys(const qs_report_view *v, uint32_t ev_arr) {
+    const qs_jv *d = &v->doc;
+    uint32_t n = 0;
+    for (uint32_t x = ev_arr ? d->v[ev_arr].first : 0; x; x = d->v[x].next) {
+        uint32_t ps = qs_jv_get(d, x, "key_parameter_set"), sg = qs_jv_get(d, x, "cert_signature"), na = qs_jv_get(d, x, "cert_not_after");
+        uint32_t o = qs_jv_get(d, qs_jv_get(d, x, "location"), "file_offset");
+        if (!ps || n++ >= 5) continue;
+        char set[24], form[24], sig[32], day[11];
+        qs_jv_str_copy(d, ps, set, sizeof set), qs_jv_str_copy(d, qs_jv_get(d, x, "key_form"), form, sizeof form);
+        fprintf(g_human, "  post-quantum %s: %s", strcmp(form, "X509_CERTIFICATE") == 0 ? "certificate" : strcmp(form, "SPKI") == 0 ? "public key" : "PRIVATE key", set);
+        if (sg) {
+            qs_jv_str_copy(d, sg, sig, sizeof sig);
+            int pq = strncmp(sig, "ML-DSA", 6) == 0 || strncmp(sig, "SLH-DSA", 7) == 0;
+            fprintf(g_human, ", signed with %s%s", sig, pq || strcmp(sig, "OTHER") == 0 ? "" : " (a quantum computer can forge this)");
+        }
+        if (na) qs_jv_str_copy(d, na, day, sizeof day), fprintf(g_human, ", valid to %.10s", day);
+        fprintf(g_human, ", at file offset 0x%llX\n", o && d->v[o].type == QS_JV_INT ? (unsigned long long)d->v[o].u : 0ull);
+    }
+    if (n > 5) fprintf(g_human, "  ... %u more post-quantum keys\n", n - 5);
+}
+
 /* SPEC D44 */
 static void print_pq(const qs_report_view *v) {
     const qs_jv *d = &v->doc;
@@ -752,7 +773,7 @@ static void print_pq(const qs_report_view *v) {
         qs_jv_str_copy(d, qs_jv_get(d, s, "algorithm"), alg, sizeof alg);
         qs_jv_str_copy(d, qs_jv_get(d, s, "evidence"), ev, sizeof ev);
         const char *what = strcmp(ev, "NTT_TABLE") == 0 ? "library code (its number table)" : strcmp(ev, "OID") == 0 ? "object identifier"
-                           : strcmp(ev, "NAME") == 0 ? "name" : "hybrid key exchange name";
+                           : strcmp(ev, "NAME") == 0 ? "name" : strcmp(ev, "KEY") == 0 ? "key or certificate" : "hybrid key exchange name";
         fprintf(g_human, "    %-8s %s", alg, what);
         int k = 0;
         do { /* the parameter sets of one kind of evidence on one line */
@@ -1024,6 +1045,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
         }
         print_human(&v, rr[0] ? rr : NULL);
         print_locked_keys(&v, qs_jv_get(&v.doc, v.canonical, "evidence"));
+        print_pq_keys(&v, qs_jv_get(&v.doc, v.canonical, "evidence"));
         if (v.pq) print_pq(&v);
         for (uint32_t s = v.libs ? v.doc.v[v.libs].first : 0; s; s = v.doc.v[s].next) { /* SPEC D57 */
             char nm[16], ve[16], si[8];
