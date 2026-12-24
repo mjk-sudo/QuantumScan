@@ -32,7 +32,15 @@ typedef struct qs_bn_region {
     uint32_t n[QS_BN_NCLASS];
 } qs_bn_region;
 
+/* SPEC D63: code that writes the padding of an RSA PKCS #1 v1.5 signature or key wrap block, 00 01 FF ... FF 00
+ * (RFC 8017 Sec. 9.2): an FF fill value next to a store of 01 or 00 01 through a pointer. */
+enum { QS_BN_M_FILL = 1, QS_BN_M_ONE };
+#define QS_BN_PAD_NEAR 48u /* bytes between the two instructions */
+typedef struct qs_bn_mark { uint32_t rva; uint8_t kind, ilen, reachable, pad; } qs_bn_mark;
+
 typedef struct qs_bn {
+    qs_bn_mark *marks; /* FILL and ONE while decoding; after qs_bn_finish: the FILL of each pair, sorted by rva */
+    uint32_t n_marks, cap_marks;
     qs_bn_op *ops;
     qs_bn_loop *loops;
     uint32_t n_ops, cap_ops, n_loops, cap_loops;
@@ -44,8 +52,9 @@ typedef struct qs_bn {
 /* Class of one decoded instruction (ins points at its first byte; ilen from the decoder). */
 uint32_t qs_bn_class(const uint8_t *ins, uint32_t ilen, int is32);
 /* SPEC D62: a right shift by k bits (QS_BN_SHIFT) or the mask of the low k bits (QS_BN_MASK), k = limb sizes that ordinary
- * code does not use (25..30, 51, 54..60; not 52, the fraction of a double). Else QS_BN_NONE. */
+ * code does not use (25..31, 51, 54..60; not 52, the fraction of a double). Else QS_BN_NONE. */
 uint32_t qs_bn_limb(const uint8_t *ins, uint32_t ilen, int is32, uint8_t *k);
+uint32_t qs_bn_mark_of(const uint8_t *ins, uint32_t ilen, int is32); /* QS_BN_M_*, 0 = neither */
 /* Feed a decoded instruction; target_rva: branch target of a direct JMP/JCC, else ignored. */
 qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int64_t target_rva, int is32, int reachable);
 /* Kind of a region with these counts, 0 = none. */

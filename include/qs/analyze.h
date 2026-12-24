@@ -43,6 +43,7 @@ extern "C" {
 #define QS_RULE_CLR_CALL 1007u /* SPEC D46 */
 #define QS_RULE_ENCRYPTED_KEY 1008u /* SPEC D48: encrypted private key or key store; evidence only, no finding */
 #define QS_RULE_PQ_KEY 1010u    /* SPEC D61: ML-KEM, ML-DSA or SLH-DSA key or certificate; evidence only, no finding */
+#define QS_RULE_RSA_PADDING 1012u /* SPEC D63: code that writes 00 01 FF.. in a file with big-number code */
 #define QS_RULE_CERT_SIGNATURE 1011u /* SPEC D61: a certificate for a post-quantum key, signed with RSA, ECDSA or Ed25519 */
 #define QS_RULE_JAVA_CALL 1009u /* SPEC D59 */
 #define QS_RULE_PRIVATE_KEY 1005u /* SPEC D36: RSA private key stored in the file */

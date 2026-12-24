@@ -41,6 +41,7 @@ typedef enum qs_ev_kind {
     QS_EV_GO_FUNCTION,    /* SPEC D54: a DB function name in the Go function table; located at the function (or at the name) */
     QS_EV_SYMBOL,         /* SPEC D56: a DB function name that an ELF file's .symtab defines */
     QS_EV_JAVA_CALL,      /* SPEC D59: a call in a Java class of an archive to a crypto API; located at the class's data */
+    QS_EV_CODE_PATTERN,   /* SPEC D63: instructions with a shape that a standard prescribes; located at the first of them */
     QS_EV_KIND_COUNT_
 } qs_ev_kind;
 

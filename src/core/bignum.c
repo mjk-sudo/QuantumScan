@@ -60,6 +60,9 @@ uint32_t qs_bn_limb(const uint8_t *p, uint32_t n, int is32, uint8_t *k) {
         if (n < i + 5) return QS_BN_NONE;
         for (int x = 0; x < 4; x++) v |= (uint64_t)p[n - 4 + x] << 8 * x;
         cls = QS_BN_MASK;
+    } else if (op == 0x0F && m == 0xBA && i + 2 < n && (p[i + 2] >> 3 & 7) == 6 && !w && p[0] != 0x66) { /* BTR r/m32, 31 */
+        if (p[n - 1] != 31) return QS_BN_NONE;
+        cls = QS_BN_MASK, v = 0x7FFFFFFF;
     } else if ((op & 0xF8) == 0xB8 && w && n == i + 9) {                                     /* MOV r64, imm64 */
         for (int x = 0; x < 8; x++) v |= (uint64_t)p[i + 1 + x] << 8 * x;
         cls = QS_BN_MASK;
@@ -68,14 +71,50 @@ uint32_t qs_bn_limb(const uint8_t *p, uint32_t n, int is32, uint8_t *k) {
         if (v & (v + 1)) return QS_BN_NONE;
         while (v >> b & 1 && b < 63) b++;
     }
-    if (!((b >= 25 && b <= 30) || b == 51 || (b >= 54 && b <= 60))) return QS_BN_NONE;
+    if (!((b >= 25 && b <= 31) || b == 51 || (b >= 54 && b <= 60))) return QS_BN_NONE;
     *k = (uint8_t)b;
     return cls;
+}
+
+uint32_t qs_bn_mark_of(const uint8_t *p, uint32_t n, int is32) {
+    static const uint8_t DW[4] = {0xFF, 0, 0, 0};
+    if (!is32 && n == 5 && p[0] == 0xBA && memcmp(p + 1, DW, 4) == 0) return QS_BN_M_FILL;    /* mov edx, 0FFh: memset's value */
+    if (!is32 && n == 2 && p[0] == 0xB2 && p[1] == 0xFF) return QS_BN_M_FILL;                 /* mov dl, 0FFh */
+    if (is32 && n == 5 && p[0] == 0x68 && memcmp(p + 1, DW, 4) == 0) return QS_BN_M_FILL;     /* push 0FFh */
+    uint32_t i = 0;
+    int word = n > 0 && p[0] == 0x66;
+    i += word;
+    uint8_t rex = 0;
+    if (!is32 && i < n && (p[i] & 0xF0) == 0x40) {
+        rex = p[i++];
+        if (rex & 8) return 0;
+    }
+    if (i + 2 > n || p[i] != (word ? 0xC7 : 0xC6)) return 0;
+    uint8_t m = p[i + 1];
+    uint32_t mod = m >> 6, rm = m & 7, at = i + 2;
+    if (m & 0x38 || mod > 1 || (mod == 0 && rm == 5)) return 0;
+    if (rm == 4) { /* only [r12], which needs a SIB byte; [esp] and [base + index] are something else */
+        if (at >= n || p[at] != 0x24 || (rex & 3) != 1) return 0;
+        at++;
+    }
+    if (mod == 1 && (at >= n || p[at++] != (word ? 0 : 1))) return 0; /* [r] or [r + 1]; a word at [r] */
+    if (word) return at + 2 == n && p[at] == 0 && p[at + 1] == 1 ? QS_BN_M_ONE : 0;
+    return at + 1 == n && p[at] == 1 ? QS_BN_M_ONE : 0;
 }
 
 qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int64_t target, int is32, int reachable) {
     uint32_t c = qs_bn_class(ins, j->ilen, is32);
     uint8_t k = 0;
+    uint32_t mk = qs_bn_mark_of(ins, j->ilen, is32);
+    if (mk && b->n_marks < QS_BN_MAX_OPS) {
+        if (b->n_marks == b->cap_marks) {
+            uint32_t nc = b->cap_marks ? b->cap_marks * 2 : 64;
+            qs_bn_mark *q = (qs_bn_mark *)realloc(b->marks, (size_t)nc * sizeof *q);
+            if (!q) return QS_RC_NO_MEMORY;
+            b->marks = q, b->cap_marks = nc;
+        }
+        b->marks[b->n_marks++] = (qs_bn_mark){rva, (uint8_t)mk, j->ilen, (uint8_t)(reachable != 0), 0};
+    }
     if (c == QS_BN_NONE) c = qs_bn_limb(ins, j->ilen, is32, &k);
     if (c != QS_BN_NONE) {
         if (b->n_ops >= QS_BN_MAX_OPS) { b->budget_hit = 1; return QS_RC_OK; }
@@ -142,22 +181,43 @@ static uint32_t lower(const qs_bn *b, uint32_t rva) {
 static int limb_step(const qs_bn *b, uint32_t i, uint32_t *i0, uint32_t *i1) {
     const qs_bn_op *o = b->ops, *x = &o[i];
     if (x->cls != QS_BN_SHIFT) return 0;
-    uint32_t m = UINT32_MAX, p = UINT32_MAX, from = i, to = i;
+    uint32_t m = UINT32_MAX, p = UINT32_MAX, from = i, to = i, products = 0;
     while (from && x->rva - o[from - 1].rva <= QS_BN_WINDOW) from--;
     while (to + 1 < b->n_ops && o[to + 1].rva - x->rva <= QS_BN_WINDOW) to++;
     for (uint32_t j = from; j <= to; j++) {
         uint32_t d = o[j].rva < x->rva ? x->rva - o[j].rva : o[j].rva - x->rva;
         if (o[j].cls == QS_BN_MASK && o[j].k == x->k && d <= LIMB_NEAR && m == UINT32_MAX) m = j;
+        products += o[j].cls == QS_BN_IMUL || o[j].cls == QS_BN_MUL;
         if ((o[j].cls == QS_BN_IMUL || o[j].cls == QS_BN_MUL) && (p == UINT32_MAX || j < i)) p = j; /* the last one before it */
     }
     if (m == UINT32_MAX || p == UINT32_MAX) return 0;
+    if (x->k == 31 && products < 2) return 0; /* 31 also splits off a sign: ask for the two products of a Montgomery step */
     *i0 = i < m ? i : m, *i1 = (i > m ? i : m) + 1;
     if (p < *i0) *i0 = p;
     if (p >= *i1) *i1 = p + 1;
     return 1;
 }
 
+static int mark_cmp(const void *a, const void *b) {
+    const qs_bn_mark *x = (const qs_bn_mark *)a, *y = (const qs_bn_mark *)b;
+    return x->rva < y->rva ? -1 : x->rva > y->rva;
+}
+/* keep each FILL that has a ONE at most QS_BN_PAD_NEAR bytes away */
+static void pair_marks(qs_bn *b) {
+    if (b->n_marks > 1) qsort(b->marks, b->n_marks, sizeof *b->marks, mark_cmp);
+    uint32_t w = 0, one = UINT32_MAX; /* rva of the last ONE */
+    for (uint32_t i = 0; i < b->n_marks; i++) {
+        qs_bn_mark x = b->marks[i];
+        if (x.kind == QS_BN_M_ONE) { one = x.rva; continue; }
+        int near = one != UINT32_MAX && x.rva - one <= QS_BN_PAD_NEAR;
+        for (uint32_t k = i + 1; !near && k < b->n_marks && b->marks[k].rva - x.rva <= QS_BN_PAD_NEAR; k++) near = b->marks[k].kind == QS_BN_M_ONE;
+        if (near) b->marks[w++] = x;
+    }
+    b->n_marks = w;
+}
+
 qs_rc qs_bn_finish(qs_bn *b, int is32, int all) {
+    pair_marks(b);
     if (b->n_ops == 0) return QS_RC_OK;
     qsort(b->ops, b->n_ops, sizeof *b->ops, op_cmp);
     /* pre[i][c]: operations of class c before index i, so a loop costs two binary searches */
@@ -260,6 +320,6 @@ qs_rc qs_bn_write(qs_json *j, const qs_bn *b) {
 
 void qs_bn_free(qs_bn *b) {
     if (!b) return;
-    free(b->ops), free(b->loops), free(b->v);
+    free(b->ops), free(b->loops), free(b->v), free(b->marks);
     memset(b, 0, sizeof *b);
 }

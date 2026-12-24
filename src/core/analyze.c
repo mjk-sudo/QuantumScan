@@ -130,7 +130,7 @@ static qs_rc reach_of(qs_analysis *a, const qs_code_result *code, const uint32_t
             *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
             continue;
         }
-        if (target.kind == QS_EV_CODE_IMMEDIATE || target.kind == QS_EV_CALL_ARGUMENT || target.kind == QS_EV_BUILT_STRING ||
+        if (target.kind == QS_EV_CODE_IMMEDIATE || target.kind == QS_EV_CODE_PATTERN || target.kind == QS_EV_CALL_ARGUMENT || target.kind == QS_EV_BUILT_STRING ||
             target.kind == QS_EV_GO_FUNCTION) { /* the Go linker keeps only functions that something refers to */
             /* the evidence is an instruction itself (SPEC D23): its own decode root decides */
             if (target.flags & QS_EVF_DECODED_FROM_ENTRY) *reach = (uint8_t)QS_REACH_POTENTIALLY_REACHABLE;
@@ -437,6 +437,7 @@ static uint32_t defined_types(qs_buf f, const qs_pe_clr *clr, const qs_sigdb *db
     return n;
 }
 
+#define RSA_PADDING_MAX 16u /* evidence items; more add nothing */
 static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl,
                                const qs_pe_security *sec, const qs_pe_packing *pk, const qs_code_result *code,
                                const qs_pe_clr *clr, const qs_pe_tables *t, const uint32_t *starts, uint32_t n_starts, const qs_elf *elf) {
@@ -477,6 +478,24 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
         if (rc != QS_RC_OK) break;
         if (group_add(&impl_g[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+    }
+
+    /* SPEC D63: the padding of an RSA signature block being written, only next to big-number code */
+    for (uint32_t i = 0; code && code->bn.n && rc == QS_RC_OK && !budget_hit && i < code->bn.n_marks && i < RSA_PADDING_MAX; i++) {
+        const qs_bn_mark *h = &code->bn.marks[i];
+        qs_evidence ev;
+        memset(&ev, 0, sizeof ev);
+        if (qs_pe_rva_to_loc(&a->pe, h->rva, &ev.loc) != QS_RC_OK) continue;
+        ev.kind = QS_EV_CODE_PATTERN;
+        ev.strength = QS_STR_WEAK;
+        ev.rule_id = QS_RULE_RSA_PADDING;
+        ev.rule_version = 1;
+        ev.length = h->ilen;
+        if (h->reachable) ev.flags |= QS_EVF_DECODED_FROM_ENTRY;
+        uint32_t idx;
+        rc = qs_model_add_evidence(m, &ev, "code that fills with FF next to a 00 01 or 01, as in RSA PKCS #1 v1.5 padding", &idx);
+        if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
+        if (rc == QS_RC_OK && group_add(&impl_g[QS_ALG_RSA], idx, QS_STR_WEAK) != 0) rc = QS_RC_NO_MEMORY;
     }
 
     /* SPEC D42: calls that pass an algorithm to a Windows crypto function */
@@ -850,7 +869,7 @@ static qs_rc write_call_graph(qs_analysis *a, const qs_callgraph *g, const qs_co
             const qs_evidence *e = &m->ev[m->hyp_ev[h->first_ev + k]];
             if (!(e->loc.validity & QS_LOC_HAS_RVA)) continue;
             uint32_t first = 0, nr = 0;
-            int is_code = e->kind == QS_EV_CODE_IMMEDIATE || e->kind == QS_EV_CALL_ARGUMENT || e->kind == QS_EV_BUILT_STRING ||
+            int is_code = e->kind == QS_EV_CODE_IMMEDIATE || e->kind == QS_EV_CODE_PATTERN || e->kind == QS_EV_CALL_ARGUMENT || e->kind == QS_EV_BUILT_STRING ||
                           (e->kind == QS_EV_GO_FUNCTION && e->length == 1);
             if (!is_code) nr = qs_code_refs_in(code, e->loc.rva, e->length, &first);
             for (uint32_t r = 0; r < (is_code ? 1u : nr); r++) {
