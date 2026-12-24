@@ -39,6 +39,16 @@ def main():
     for f in glob.glob(os.path.join(dbg, "test_out", "other_zip.bin")):  # fuzz_zip.c: selector byte; member lists for fuzz_worker_proto
         data = open(f, "rb").read()
         open(os.path.join(out, "zip", "archive"), "wb").write(b"\0" + data)
+        msi = open(os.path.join(os.path.dirname(f), "other_installer.bin"), "rb").read()
+        open(os.path.join(out, "zip", "msi"), "wb").write(b"\0" + msi)
+        open(os.path.join(out, "pe", "installer.msi"), "wb").write(msi)
+        cabs = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "unit", "cab_data.h"), encoding="ascii").read()
+        for name, body in re.findall(r"(CAB_\w+)\[\d+\] = \{([^}]*)\}", cabs):
+            c = bytearray(int(x) for x in body.split(",") if x.strip())
+            p = int.from_bytes(c[36:40], "little")
+            while p + 8 <= len(c):  # no checksums: a changed byte reaches the decoder
+                c[p:p + 4] = bytes(4); p += 8 + int.from_bytes(c[p + 4:p + 6], "little")
+            open(os.path.join(out, "zip", name), "wb").write(b"\0" + c)
         import zipfile, zlib
         for i, x in enumerate(zipfile.ZipFile(f).infolist()):
             if x.compress_type == 8:

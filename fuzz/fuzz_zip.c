@@ -1,4 +1,4 @@
-/* Fuzz harness for the ZIP reader and the DEFLATE decoder (SPEC D58).
+/* Fuzz harness for the ZIP, cabinet and compound file readers and the DEFLATE decoder (SPEC D58, D60).
  * First byte 0..127: the rest is an archive; 128..255: the rest is a DEFLATE stream, decoded into a buffer of a small exact size.
  * First byte 127: the rest is a Java class file (SPEC D59).
  * Invariants: only documented return values; an extracted member has the length and CRC-32 that the directory states; a smaller buffer
@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "qs/cab.h"
 #include "qs/java.h"
 #include "qs/zip.h"
 
@@ -54,6 +55,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     qs_zip z;
     qs_rc rc = qs_zip_open(f, &z);
     if (rc != QS_RC_OK && rc != QS_RC_NO_MEMORY) die("open");
+    if (z.format == QS_AF_CFB) {
+        qs_msi_names m;
+        if (qs_msi_read(f, &m) == QS_RC_OK) {
+            for (uint32_t i = 0; i < m.n; i++)
+                if (!qs_msi_find(&m, m.text + m.v[i].key, m.v[i].key_len) || (uint64_t)m.v[i].name + m.v[i].name_len > m.text_len) die("installer name");
+            qs_msi_free(&m);
+        }
+    }
+    for (uint32_t i = 0; i < z.n; i++)
+        if (z.names ? z.e[i].name_off + z.e[i].name_len > 64ull * (size / 128 + 1) : z.e[i].name_off + z.e[i].name_len > f.len) die("name");
     uint64_t left = 4u << 20;
     for (uint32_t i = 0; i < z.n; i++) {
         uint8_t *b;
@@ -61,7 +72,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         if (z.e[i].usize > left) continue;
         rc = qs_zip_extract(f, &z, i, &b, &n);
         if ((b != NULL) != (rc == QS_RC_OK)) die("extract");
-        if (b && (n != z.e[i].usize || qs_crc32(b, n) != z.e[i].crc)) die("content");
+        if (b && (n != z.e[i].usize || (z.format == QS_AF_ZIP && qs_crc32(b, n) != z.e[i].crc))) die("content");
         left -= z.e[i].usize;
         free(b);
     }

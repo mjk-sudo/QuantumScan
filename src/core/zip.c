@@ -1,5 +1,6 @@
 /* ZIP reader and DEFLATE decoder (SPEC D58); contract: include/qs/zip.h. Written from the two specifications. */
 #include "qs/zip.h"
+#include "qs/cab.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -72,17 +73,19 @@ static int decode(bits *b, const huff *h) {
     return -1;
 }
 
-int qs_inflate(const uint8_t *in, uint64_t n, uint8_t *out, uint64_t cap, uint64_t *got) {
+int qs_inflate(const uint8_t *in, uint64_t n, uint8_t *out, uint64_t cap, uint64_t *got) { return qs_inflate_after(in, n, out, 0, cap, got); }
+
+int qs_inflate_after(const uint8_t *in, uint64_t n, uint8_t *out, uint64_t have, uint64_t cap, uint64_t *got) {
     static const uint16_t LB[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
     static const uint8_t LX[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
     static const uint16_t DB[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
     static const uint8_t DX[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
     static const uint8_t ORDER[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
     bits b = {in, in + n, 0, 0, 0};
-    uint64_t o = 0;
+    uint64_t o = have;
     huff lit, dst;
     int last;
-    *got = 0;
+    *got = have;
     do {
         last = (int)take(&b, 1);
         uint32_t type = take(&b, 2);
@@ -167,15 +170,31 @@ static uint16_t r16(qs_buf f, uint64_t o) { uint16_t v; qs_rd_u16le(f, o, &v); r
 static uint32_t r32(qs_buf f, uint64_t o) { uint32_t v; qs_rd_u32le(f, o, &v); return v; }
 static uint64_t r64(qs_buf f, uint64_t o) { uint64_t v; qs_rd_u64le(f, o, &v); return v; }
 
-int qs_zip_is(qs_buf f) { return r32(f, 0) == 0x04034b50u || (r32(f, 0) == 0x06054b50u && f.len >= 22); }
+static int pk(qs_buf f) { return r32(f, 0) == 0x04034b50u || (r32(f, 0) == 0x06054b50u && f.len >= 22); }
 
-static int ends(qs_buf f, const qs_zip_entry *e, const char *ext) {
+int qs_zip_is(qs_buf f) { return pk(f) || qs_cab_is(f) || qs_cfb_is(f); }
+const uint8_t *qs_zip_name(qs_buf f, const qs_zip *z, uint32_t i) { return (z->names ? z->names : f.ptr) + z->e[i].name_off; }
+
+static int ends(const uint8_t *name, uint32_t len, const char *ext) {
     size_t n = strlen(ext);
-    return e->name_len > n && _strnicmp((const char *)f.ptr + e->name_off + e->name_len - n, ext, n) == 0;
+    return len > n && _strnicmp((const char *)name + len - n, ext, n) == 0;
 }
 
-static qs_zip_kind kind_of(qs_buf f, const qs_zip_entry *e) {
+qs_zip_kind qs_zip_kind_of(const uint8_t *b, uint32_t got, const uint8_t *name, uint32_t len) {
     static const char *const KEY[] = {".der", ".cer", ".crt", ".pem", ".key", ".pfx", ".p12", ".p7b"};
+    if (got >= 4 && memcmp(b, "PK\3\4", 4) == 0) return QS_ZK_ARCHIVE;
+    if (got >= 8 && memcmp(b, "MSCF\0\0\0\0", 8) == 0) return QS_ZK_ARCHIVE;
+    if (got >= 8 && memcmp(b, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) == 0) /* also the format of old Office documents */
+        return ends(name, len, ".msi") || ends(name, len, ".msp") || ends(name, len, ".msm") ? QS_ZK_ARCHIVE : QS_ZK_OTHER;
+    if (got >= 4 && memcmp(b, "\xCA\xFE\xBA\xBE", 4) == 0 && ends(name, len, ".class")) return QS_ZK_JAVA;
+    if (got >= 4 && memcmp(b, "dex\n", 4) == 0) return QS_ZK_DEX;
+    if ((got >= 2 && b[0] == 'M' && b[1] == 'Z') || (got >= 4 && memcmp(b, "\x7f" "ELF", 4) == 0) || (got >= 11 && memcmp(b, "-----BEGIN ", 11) == 0))
+        return QS_ZK_FILE;
+    for (size_t i = 0; i < sizeof KEY / sizeof *KEY; i++)
+        if (ends(name, len, KEY[i])) return QS_ZK_FILE;
+    return QS_ZK_OTHER;
+}
+static qs_zip_kind kind_of(qs_buf f, const qs_zip_entry *e) {
     uint8_t b[16];
     uint64_t got = 0;
     const uint8_t *p = f.ptr + e->data_off;
@@ -185,14 +204,7 @@ static qs_zip_kind kind_of(qs_buf f, const qs_zip_entry *e) {
     } else if (!qs_inflate(p, e->csize, b, sizeof b, &got)) {
         return QS_ZK_UNREADABLE;
     }
-    if (got >= 4 && (memcmp(b, "PK\3\4", 4) == 0)) return QS_ZK_ARCHIVE;
-    if (got >= 4 && memcmp(b, "\xCA\xFE\xBA\xBE", 4) == 0 && ends(f, e, ".class")) return QS_ZK_JAVA;
-    if (got >= 4 && memcmp(b, "dex\n", 4) == 0) return QS_ZK_DEX;
-    if ((got >= 2 && b[0] == 'M' && b[1] == 'Z') || (got >= 4 && memcmp(b, "\x7f" "ELF", 4) == 0) || (got >= 11 && memcmp(b, "-----BEGIN ", 11) == 0))
-        return QS_ZK_FILE;
-    for (size_t i = 0; i < sizeof KEY / sizeof *KEY; i++)
-        if (ends(f, e, KEY[i])) return QS_ZK_FILE;
-    return QS_ZK_OTHER;
+    return qs_zip_kind_of(b, (uint32_t)got, f.ptr + e->name_off, e->name_len);
 }
 
 /* sizes and offset that do not fit 32 bits: APPNOTE 4.5.3. 0 = a needed value is missing */
@@ -213,7 +225,11 @@ static int zip64(qs_buf f, uint64_t o, uint64_t end, uint64_t *us, uint64_t *cs,
     return 0;
 }
 
+qs_rc qs_zip_open_quick(qs_buf f, qs_zip *z) { return qs_cab_is(f) ? qs_cab_open(f, 0, z) : qs_zip_open(f, z); }
+
 qs_rc qs_zip_open(qs_buf f, qs_zip *z) {
+    if (qs_cab_is(f)) return qs_cab_open(f, 1, z);
+    if (qs_cfb_is(f)) return qs_cfb_open(f, z);
     memset(z, 0, sizeof *z);
     z->damaged = 1;
     if (f.len < 22) return QS_RC_OK;
@@ -268,7 +284,7 @@ qs_rc qs_zip_open(qs_buf f, qs_zip *z) {
 }
 
 void qs_zip_free(qs_zip *z) {
-    free(z->e);
+    free(z->e), free(z->names);
     memset(z, 0, sizeof *z);
 }
 
@@ -278,6 +294,12 @@ qs_rc qs_zip_extract(qs_buf f, const qs_zip *z, uint32_t i, uint8_t **out, uint6
     const qs_zip_entry *t = &z->e[i];
     uint8_t *b = (uint8_t *)malloc((size_t)t->usize);
     if (b == NULL) return QS_RC_NO_MEMORY;
+    if (z->format != QS_AF_ZIP) {
+        qs_rc rc = z->format == QS_AF_CAB ? qs_cab_extract(f, t, b) : qs_cfb_extract(f, t, b);
+        if (rc != QS_RC_OK) { free(b); return rc; }
+        *out = b, *len = t->usize;
+        return QS_RC_OK;
+    }
     uint64_t got = t->usize;
     int ok = 1;
     if (t->method == 0) memcpy(b, f.ptr + t->data_off, (size_t)t->usize);

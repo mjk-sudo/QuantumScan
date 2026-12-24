@@ -17,6 +17,8 @@ ZIP archives (.zip, .jar, .whl, .nupkg, .msix and others) are opened in memory a
 report, named `archive.zip!\folder\file.dll`. The Java classes
 of an archive are read together, in the archive's own report: calls such as `KeyPairGenerator.getInstance("RSA")`,
 with the key size or curve when the code states it. Android code (.dex) is not read; an archive that holds it is PARTIAL.
+Installers (.msi, .msp, .msm) and cabinets (.cab) are read the same way, without installing anything. Large installers can take
+minutes. An installer whose files lie beside it is PARTIAL: scan that folder or .cab file too.
 `--no-archives` leaves archives out.
 
 ## Read a finding
@@ -60,7 +62,7 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
   (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm. ARM64 programs are not supported.
 - Values that come from variables or other functions are often not determined; the report says so.
 - Linux programs and libraries (ELF) are searched for function names, constants and keys; their machine code is not read, so the
-  result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers (.msi), .7z, .rar and .tar
+  result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers that are programs (setup.exe), .7z, .rar and .tar
   archives, encrypted ZIP members, Java source, scripts and
   Python code. Unpack them first; Java and Python source stays unread.
 - Go programs changed by an obfuscator such as garble: their function names are gone.

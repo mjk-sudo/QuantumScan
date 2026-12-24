@@ -18,8 +18,10 @@ extern "C" {
 
 typedef enum { QS_ZK_OTHER = 0, QS_ZK_FOLDER, QS_ZK_FILE, QS_ZK_ARCHIVE, QS_ZK_JAVA, QS_ZK_DEX, QS_ZK_UNREADABLE } qs_zip_kind;
 
+typedef enum { QS_AF_ZIP = 0, QS_AF_CAB, QS_AF_CFB } qs_arc_format; /* SPEC D60: cabinets and compound files are listed the same way */
+
 typedef struct qs_zip_entry {
-    uint64_t data_off, csize, usize, name_off;
+    uint64_t data_off, csize, usize, name_off; /* cabinet: data_off = folder record, csize = place in the folder */
     uint32_t crc;
     uint16_t name_len, method;
     uint8_t kind;                     /* qs_zip_kind: FILE = a program, key or certificate file */
@@ -27,20 +29,29 @@ typedef struct qs_zip_entry {
 
 typedef struct qs_zip {
     uint32_t n;
+    uint8_t format, msi, msi_files;   /* qs_arc_format; an installer database; one that lists files */
+    uint8_t *names;                   /* NULL: names lie in the file at name_off; otherwise here (malloc'ed) */
     int damaged;                      /* the directory ends early or names more entries than can be read */
     qs_zip_entry *e;                  /* malloc'ed */
     uint32_t files, archives, java, dex, unreadable; /* java: class files; dex: Android code */
 } qs_zip;
 
-int qs_zip_is(qs_buf f);              /* starts like a ZIP file */
+int qs_zip_is(qs_buf f);              /* starts like a ZIP file, cabinet or compound file */
+/* kind of a member from its first bytes (up to 16) and its name */
+qs_zip_kind qs_zip_kind_of(const uint8_t *b, uint32_t got, const uint8_t *name, uint32_t name_len);
+const uint8_t *qs_zip_name(qs_buf f, const qs_zip *z, uint32_t i);
 /* Reads the directory and looks at the first bytes of every member. QS_RC_OK also for a damaged archive (n may be 0). */
 qs_rc qs_zip_open(qs_buf f, qs_zip *z);
+/* To read one member: the same indexes, but the members of a cabinet are not looked at (all are of kind FILE). */
+qs_rc qs_zip_open_quick(qs_buf f, qs_zip *z);
 void qs_zip_free(qs_zip *z);
 /* Unpacks member i into *out (malloc'ed, never NULL on success). QS_RC_BAD_ARG: not readable, damaged, or its CRC-32 differs. */
 qs_rc qs_zip_extract(qs_buf f, const qs_zip *z, uint32_t i, uint8_t **out, uint64_t *len);
 
 /* RFC 1951. Returns 1 when the stream ended, 2 when out was full first, 0 when the data is not valid; *got bytes were written. */
 int qs_inflate(const uint8_t *in, uint64_t n, uint8_t *out, uint64_t cap, uint64_t *got);
+/* The same with have bytes of history already in out (cap counts them, *got too). */
+int qs_inflate_after(const uint8_t *in, uint64_t n, uint8_t *out, uint64_t have, uint64_t cap, uint64_t *got);
 uint32_t qs_crc32(const uint8_t *p, uint64_t n);
 #ifdef __cplusplus
 }

@@ -980,19 +980,23 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const q
         qs_zip z;
         rc = qs_zip_open(f, &z);
         if (rc != QS_RC_OK) return rc;
-        if (z.n || !z.damaged) {
+        /* a compound file can be anything, such as an old Office document: only installers and files with something inside count */
+        if (z.format == QS_AF_CFB ? z.msi || z.files || z.archives : z.n || !z.damaged) {
             a->format = "ARCHIVE";
             rc = java_classes(a, f, &z);
             if (rc != QS_RC_OK) { qs_zip_free(&z); return rc; }
             z.unreadable += a->java.undecodable;
             char text[400];
-            int n = snprintf(text, sizeof text, "ZIP archive: %u entries, %u program or key file(s) and %u archive(s) inside, reported separately", z.n, z.files, z.archives);
+            int n = snprintf(text, sizeof text, "%s: %u entries, %u program or key file(s) and %u archive(s) inside, reported separately",
+                             z.format == QS_AF_CAB ? "Cabinet" : z.format == QS_AF_CFB ? (z.msi ? "Windows installer" : "Compound file") : "ZIP archive", z.n, z.files, z.archives);
             if (z.java) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java class file(s) read", z.java);
             if (z.dex) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Android code file(s) (.dex) are not read", z.dex);
             if (a->java.unknown) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java call(s) take their algorithm name from elsewhere", a->java.unknown);
-            if (z.unreadable) n += snprintf(text + n, sizeof text - (size_t)n, "; %u member(s) could not be read (encrypted, other compression, damaged or over a limit)", z.unreadable);
+            if (z.unreadable) n += snprintf(text + n, sizeof text - (size_t)n, "; %u member(s) could not be read (encrypted, other compression, damaged, split over several cabinets or over a limit)", z.unreadable);
+            int outside = z.msi_files && !z.archives; /* the installer lists files and holds no cabinet */
+            if (outside) n += snprintf(text + n, sizeof text - (size_t)n, "; the files it installs lie outside it, in a .cab file or folder: scan that too");
             if (z.damaged) snprintf(text + n, sizeof text - (size_t)n, "; the directory is damaged");
-            int partial = z.dex || z.unreadable || z.damaged;
+            int partial = z.dex || z.unreadable || z.damaged || outside;
             rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                        z.damaged ? QS_CR_MALFORMED : partial ? QS_CR_OPAQUE : QS_CR_NONE, 0, 0, text);
             qs_zip_free(&z);

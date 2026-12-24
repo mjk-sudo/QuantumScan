@@ -270,7 +270,7 @@ static int known_start(const wchar_t *path) {
 
 /* SPEC D58. Files with these names are opened as archives when they start like a ZIP file; so is any file named on the command line. */
 static int is_archive(const wchar_t *ext) {
-    static const wchar_t *const A[] = {L".zip", L".jar", L".war", L".ear", L".aar", L".apk", L".whl", L".nupkg", L".vsix", L".msix", L".appx", L".xpi"};
+    static const wchar_t *const A[] = {L".zip", L".jar", L".war", L".ear", L".aar", L".apk", L".whl", L".nupkg", L".vsix", L".msix", L".appx", L".xpi", L".msi", L".msp", L".msm", L".cab"};
     for (size_t i = 0; i < _countof(A); i++)
         if (_wcsicmp(ext, A[i]) == 0) return 1;
     return 0;
@@ -282,7 +282,7 @@ static int zip_start(const wchar_t *path) {
     if (h == INVALID_HANDLE_VALUE) return 0;
     BOOL ok = GetFileType(h) == FILE_TYPE_DISK && ReadFile(h, b, sizeof b, &got, NULL);
     CloseHandle(h);
-    return ok && got == 4 && memcmp(b, "PK\3\4", 4) == 0;
+    return ok && got == 4 && (memcmp(b, "PK\3\4", 4) == 0 || memcmp(b, "MSCF", 4) == 0 || memcmp(b, "\xD0\xCF\x11\xE0", 4) == 0);
 }
 
 /* Every file below dir with the extension of a program (is_program), in a fixed order. Reparse points (junctions, links) are not

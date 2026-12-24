@@ -23,6 +23,7 @@
 #include "qs/input.h"
 #include "qs/report.h"
 #include "qs/sigdb.h"
+#include "qs/cab.h"
 #include "qs/zip.h"
 #include "trusted_key.h"
 
@@ -69,6 +70,8 @@ static const char *load_reason(qs_rc rc) {
     }
 }
 
+static qs_msi_names g_names; /* of the installer that holds the archive now open */
+
 /* Replaces *in by the member that the path "i/j/..." names. NULL, or why it could not be read. */
 static const char *open_member(const wchar_t *path, qs_input *in) {
     for (int depth = 0; *path; depth++) {
@@ -80,7 +83,9 @@ static const char *open_member(const wchar_t *path, qs_input *in) {
         uint8_t *b = NULL;
         uint64_t len = 0;
         qs_buf f = qs_input_buf(in);
-        qs_rc rc = qs_zip_open(f, &z);
+        qs_rc rc = qs_zip_open_quick(f, &z);
+        qs_msi_free(&g_names);
+        if (rc == QS_RC_OK && z.format == QS_AF_CFB) rc = qs_msi_read(f, &g_names);
         if (rc == QS_RC_OK) rc = qs_zip_extract(f, &z, i, &b, &len);
         qs_zip_free(&z);
         qs_input_free(in);
@@ -103,10 +108,19 @@ static int send_members(const qs_input *in) {
     for (uint32_t i = 0; i < z.n; i++) {
         const qs_zip_entry *e = &z.e[i];
         if (e->kind != QS_ZK_FILE && e->kind != QS_ZK_ARCHIVE) continue;
-        uint16_t cut = e->name_len > QS_PROTO_MAX_NAME ? (uint16_t)(e->name_len - QS_PROTO_MAX_NAME) : 0, nl = (uint16_t)(e->name_len - cut);
+        const uint8_t *name = qs_zip_name(f, &z, i);
+        uint32_t name_len = e->name_len;
+        uint8_t full[256 + QS_PROTO_MAX_NAME + 1];
+        const struct qs_msi_name *real = z.format == QS_AF_CAB && name_len <= 256 ? qs_msi_find(&g_names, name, name_len) : NULL;
+        if (real && real->name_len && real->name_len <= QS_PROTO_MAX_NAME && (real->name_len != name_len || memcmp(g_names.text + real->name, name, name_len) != 0)) {
+            memcpy(full, name, name_len), full[name_len] = '/'; /* the key keeps files of one name apart */
+            memcpy(full + name_len + 1, g_names.text + real->name, real->name_len);
+            name = full, name_len += 1 + real->name_len;
+        }
+        uint16_t cut = name_len > QS_PROTO_MAX_NAME ? (uint16_t)(name_len - QS_PROTO_MAX_NAME) : 0, nl = (uint16_t)(name_len - cut);
         memcpy(b + at, &i, 4);
         b[at + 4] = e->kind == QS_ZK_ARCHIVE ? 2 : 1;
-        memcpy(b + at + 7, f.ptr + e->name_off + cut, nl);
+        memcpy(b + at + 7, name + cut, nl);
         if (nl == 0) b[at + 7] = '?', nl = 1;
         memcpy(b + at + 5, &nl, 2);
         at += 7u + nl;

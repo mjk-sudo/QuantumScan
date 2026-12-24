@@ -469,6 +469,20 @@ def main():
         check("archive: a damaged member is a failure", rc == 3 and got["bad.zip!\\k\\a.pem"] == ("FAILED", 0) and got["bad.zip!\\in.zip!\\k\\in.pem"] == ("COMPLETE", 1), f"rc={rc} {got}")
         rc, out, got, _ = arch(["--recurse", ad], "out_a4")
         check("archives are found by --recurse", rc == 3 and got.get("a.jar!\\k\\a.pem") == ("COMPLETE", 1) and got.get("fake.zip") == ("UNSUPPORTED", 0), f"rc={rc} {got}")
+        # installers and the cabinet in them (SPEC D60); the file is made by test_cab
+        md = os.path.join(work, "inst"); os.mkdir(md)
+        shutil.copy(os.path.join(sys.argv[1], "test_out", "other_installer.bin"), os.path.join(md, "x.msi"))
+        rc, out, got, rd = arch(["--recurse", md], "out_m1")
+        names = {n.replace(md + "\\", "") for n in got}
+        check("installer: programs and keys inside, with their real names", names == {"x.msi", "x.msi!\\cab1.cab", "x.msi!\\Binary.Tool", "x.msi!\\Binary.Big", "x.msi!\\site.key",
+              "x.msi!\\cab1.cab!\\a.dll\\tool.exe", "x.msi!\\cab1.cab!\\site.pem"}, str(names))
+        check("installer: the terminal says what it is", "Windows installer: 10 entries, 3 program or key file(s) and 1 archive(s) inside" in out and "Cabinet: 5 entries, 2 program" in out, out[:900])
+        r = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, os.path.join(rd, "json")], capture_output=True, text=True)
+        check("installer reports follow the schema", r.returncode == 0, r.stdout[-300:])
+        with open(os.path.join(md, "old.doc"), "wb") as f:
+            f.write(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" + bytes(2000))
+        rc, out, got, rd = arch([os.path.join(md, "old.doc")], "out_m2")
+        check("a compound file with nothing inside is no archive", rc == 3 and list(got.values()) == [("UNSUPPORTED", 0)], f"rc={rc} {got}")
         rc, out, err = run(["--db", DB, "--recurse", "--no-archives", ad], state)
         check("--no-archives leaves them out", rc == 3 and "[1/" not in out, f"rc={rc}")
 

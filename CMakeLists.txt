@@ -68,6 +68,8 @@ add_library(qs_core STATIC
   src/core/der.c
   src/core/elf.c
   src/core/java.c            # crypto calls of Java classes (SPEC D59)
+  src/core/cab.c             # cabinets, MSZIP, LZX (SPEC D60)
+  src/core/cfb.c             # compound files, installer tables (SPEC D60)
   src/core/zip.c             # members of ZIP archives (SPEC D58)
   src/core/libver.c
   src/core/rsakey.c
@@ -175,6 +177,7 @@ qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_rsakey tests/unit/test_rsakey.c)
 qs_add_unit_test(test_other_files tests/unit/test_other_files.c)
 qs_add_unit_test(test_zip tests/unit/test_zip.c)
+qs_add_unit_test(test_cab tests/unit/test_cab.c)
 qs_add_unit_test(test_java tests/unit/test_java.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)
 qs_add_unit_test(test_dataflow tests/unit/test_dataflow.c)
@@ -211,6 +214,8 @@ file(MAKE_DIRECTORY "${QS_TEST_OUT_DIR}")
 qs_add_unit_test(test_model tests/unit/test_model.c)
 target_compile_definitions(test_other_files PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_zip PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
+target_compile_definitions(test_cab PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
+set_tests_properties(test_cab PROPERTIES FIXTURES_SETUP qs_installer) # writes the installer that test_cli reads
 target_compile_definitions(test_upx PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_emu PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_model PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
@@ -326,7 +331,7 @@ if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
       COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/test_cli.py" "${CMAKE_BINARY_DIR}"
               "${QS_PE_TESTDATA_DIR}" "${CMAKE_SOURCE_DIR}/schemas/report.schema.json"
               "${CMAKE_SOURCE_DIR}/tools/validate_reports.py")
-    set_tests_properties(test_cli PROPERTIES TIMEOUT 600)
+    set_tests_properties(test_cli PROPERTIES TIMEOUT 600 FIXTURES_REQUIRED qs_installer)
     # SPEC D43: keys of every kind and form, made by OpenSSL while the test runs (skipped without openssl).
     find_program(QS_OPENSSL openssl)
     if(QS_OPENSSL)

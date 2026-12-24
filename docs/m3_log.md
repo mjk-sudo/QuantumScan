@@ -703,3 +703,14 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Debug 51, Release 47, ASan 51 tests pass; 380 Windows and Git files: only the 4 known differences; 6 reports and 6 CBOMs of the libraries valid.
 - Fuzzing, 60 s, three at once: fuzz_zip (with a Java branch) 200,996, fuzz_pe 7,677, fuzz_worker_proto 640,469 inputs, 0 crashes.
 - Not read: .dex, loose .class files, reflection, configuration files, Java crypto libraries other than BouncyCastle.
+
+## 2026-12-24: installers and cabinets (D60)
+
+- Real files against 7-Zip 26.03 (`tools/check_cab.py`): 359 different .msi and .cab files of this PC (about 1 GB), more than 6,000 programs and keys inside, compared by SHA-256: none missed, none different. One installer (2f2385a.msi) 7-Zip cannot open; its 9 programs are equal to what Windows' own installer API returns. One more report is for a damaged ZIP file that the checker does not count.
+- Real names: 6,868 names from 33 installers equal those of Windows' installer API.
+- Not tested on real files: .msp and .msm (none here), Quantum (none here), cabinets split over several files.
+- test_cab: 9 tests with cabinets from makecab.exe (tools/gen_cab_data.py) and hand-made compound files. Planted bugs: 49 of 80 caught. The other 31 are mostly memory guards that only a memory checker or the fuzzer sees, limits too large for a unit test, and double checks. Real gaps: the E8 translation at the end of a block and the 16-bit case of the padding before an uncompressed block; these rest on the comparison with 7-Zip.
+- Largest installer here (206 MB, VMware): 195 reports, 36 programs with a SUPPORTED finding that no scan showed before; two copies of it took 84 s together, with fuzzing running.
+- Debug 52 of 52, Release 48 of 48, ASan 52 of 52 (test_cli needed the file that test_cab writes; the order is now fixed in CMake), command line 166 of 166; 380 Windows and Git files: only the 4 known differences; corpus 48 of 48; 133 reports and 133 CBOMs valid. UPX pairs not rerun (code unchanged).
+- Fuzzing, 60 s: fuzz_zip 156,377, fuzz_pe 8,976, fuzz_worker_proto 827,692 inputs, 0 crashes.
+- 30 minutes of the version before (9451175, Java): fuzz_zip 7,049,207 inputs, fuzz_pe 88,273 (49/s); 0 crashes, 0 timeouts.
