@@ -682,3 +682,5 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - ELF against readelf (`tools/check_elf.py`): 121 files (ARM, ARM64, x86, x64, PowerPC, MIPS, AVR), 0 differences. Only the 7 made for this test hold DB names, so the positive side rests on them. One big-endian file is refused.
 - Planted bugs: 48 of 53 caught; the other 5: three checks that another check repeats, an overflow guard, and which of two symbol tables of one type is used.
 - 380 Windows and Git files: only the 4 that D55 had already changed differ from the older build.
+- Full tests: Debug 49, Release 45, ASan 49, dist 49 pass; corpus 48/48, UPX pairs 65/65; 38 reports and 38 CBOMs of the zip build valid.
+- Fuzzing of caf2502, 5 minutes per harness (battery at 20 %): fuzz_pe 25,354 inputs (84/s), fuzz_worker_proto 2,730,590; 0 crashes. The 30-minute run is still to be done.
