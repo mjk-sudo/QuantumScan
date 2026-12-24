@@ -60,6 +60,8 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
 - Not opened: Themida, VMProtect, TELock, Yoda-Protector, Molebox, Alienyze and other strong protectors. They are usually marked PARTIAL, not always.
 - Encrypted names: the scanner interprets each function for a moment and finds names that it decodes by itself
   (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm. ARM64 programs are not supported.
+- Crypto code without any names is found by the fixed numbers of its curve or group. RSA and DSA code has none, and DH with its own
+  parameters neither: often only the note about big-number code appears, sometimes nothing.
 - Values that come from variables or other functions are often not determined; the report says so.
 - Linux programs and libraries (ELF) are searched for function names, constants and keys; their machine code is not read, so the
   result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers that are programs (setup.exe), .7z, .rar and .tar

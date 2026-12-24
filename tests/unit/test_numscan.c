@@ -37,7 +37,7 @@ static int find(const uint8_t *p, size_t n, qs_num_hit *h, uint32_t cap, int *li
 }
 /* the layout alone at the very end of the buffer, at an odd offset; then with one bit changed */
 static void expect(const uint8_t *pat, uint32_t len, uint32_t entry, uint32_t word, uint32_t bits, int line) {
-    static uint8_t b[700];
+    static uint8_t b[13 + 1024 + 8]; /* 128 bytes as 8 bits per 64-bit word */
     qs_num_hit h[8];
     int lim;
     memset(b, 0xCC, sizeof b);
@@ -107,6 +107,10 @@ static void limits(void) {
     uint32_t n = 7;
     QS_CHECK(qs_num_scan((qs_buf){NULL, 0}, &DB, h, 9, &n, &lim) == QS_RC_OK && n == 0);
     QS_CHECK(qs_num_scan((qs_buf){NULL, 5}, &DB, h, 9, &n, &lim) == QS_RC_BAD_ARG);
+    E[0].kind = QS_PK_BYTES; /* only NUMBER entries are looked for */
+    QS_CHECK(find(b, sizeof b, h, 9, &lim) == 0);
+    E[0].kind = QS_PK_NUMBER;
+    QS_CHECK(qs_num_layout(N66, 66, 1, 0, QS_NUM_WORDS32, t) == 0 && qs_num_layout(N66, 66, 1, 0, QS_NUM_WORDS64, t) == 0);
     DB.n = 0;
     QS_CHECK(find(b, sizeof b, h, 9, &lim) == 0);
     DB.n = 4;
@@ -118,5 +122,12 @@ static void limits(void) {
     QS_CHECK(strncmp(s, "NUMBER ", 7) == 0 && strstr(s, "26-bit limbs in 32-bit words") != NULL);
     h[0].word = 0, h[0].bits = QS_NUM_LE, qs_num_label(h, &E[0], s, sizeof s);
     QS_CHECK(strstr(s, "lowest first") != NULL);
+    uint8_t ff[24];
+    memset(ff, 0xFF, 24), ff[10] = 0xC9;
+    qs_db_entry x = E[0];
+    x.pattern = ff, x.pattern_len = 24, qs_num_label(h, &x, s, sizeof s);
+    QS_CHECK(strncmp(s, "NUMBER ...C9FFFFFFFFFFFFFF... as", 32) == 0);
+    ff[10] = 0xFF, qs_num_label(h, &x, s, sizeof s);
+    QS_CHECK(strncmp(s, "NUMBER ...FFFFFFFFFFFFFFFF... as", 32) == 0);
 }
 QS_TEST_MAIN(QS_T(layouts), QS_T(limits))

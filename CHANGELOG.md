@@ -12,7 +12,8 @@ certificate files; Linux ELF programs and libraries by their function names, con
 Programs and keys inside ZIP archives (.zip, .jar, .whl, .nupkg, .msix and others), Windows installers (.msi, .msp, .msm) and cabinets (.cab) are read too, in memory. In Java classes, calls to the Java crypto API and to BouncyCastle are found, with key sizes and curves.
 
 **Finds** RSA, DH, DSA, ECDH, ECDSA, X25519 and Ed25519 by Windows API names, function names, object
-identifiers, curve constants, .NET and BouncyCastle calls; the algorithm and key size passed to Windows key
+identifiers, curve constants (also in programs without any names: the numbers of the NIST, secp256k1 and Brainpool
+curves and of the standard DH groups in every layout libraries use), .NET and BouncyCastle calls; the algorithm and key size passed to Windows key
 functions; stored keys and certificates with their size (PEM, DER, Windows blobs, OpenSSH); encrypted keys and
 PKCS#12 stores as notes; the crypto functions of Go programs, also stripped ones; names of SSH methods and TLS
 cipher suites (as weak evidence); ML-KEM, ML-DSA and SLH-DSA where they are present, with their keys and

@@ -33,9 +33,17 @@ uint32_t qs_num_layout(const uint8_t *be, uint32_t len, int whole, uint32_t word
     for (uint8_t top = be[0]; !(top & 0x80) && total > 1; top = (uint8_t)(top << 1)) total--;
     n = (total + bits - 1) / bits;
     if (n * word > QS_NUM_MAX_PATTERN) n = QS_NUM_MAX_PATTERN / word;
-    memset(out, 0, n * word);
-    for (uint32_t i = 0; i < n * bits && i < total; i++)
-        if (be[len - 1 - i / 8] >> (i % 8) & 1) out[i / bits * word + i % bits / 8] |= (uint8_t)(1u << i % bits % 8);
+    uint8_t le[QS_NUM_MAX_LEN + 9] = {0};
+    for (uint32_t i = 0; i < len; i++) le[i] = be[len - 1 - i];
+    for (uint32_t i = 0; i < n; i++) { /* bits i * bits .. + bits - 1; the first one lies inside the number */
+        uint32_t at = i * bits;
+        uint64_t v;
+        memcpy(&v, le + at / 8, 8);
+        v >>= at % 8;
+        if (at % 8) v |= (uint64_t)le[at / 8 + 8] << (64 - at % 8);
+        v &= (1ull << bits) - 1;
+        memcpy(out + i * word, &v, word);
+    }
     return n * word;
 }
 
@@ -94,8 +102,11 @@ done:
 void qs_num_label(const qs_num_hit *h, const qs_db_entry *e, char *out, size_t cap) {
     static const char *const T[QS_NUM_FORMS_] = {"?", "bytes, highest first", "bytes or words, lowest first", "32-bit words, highest first",
                                                  "64-bit words, highest first", "hexadecimal text", "hexadecimal text"};
-    char d[17];
-    for (int i = 0; i < 8; i++) snprintf(d + 2 * i, 3, "%02X", e->pattern[i]);
+    char d[20] = "";
+    uint32_t s = 0, n = 0; /* the first bytes that tell it apart: many of these numbers begin with FF FF ... */
+    while (s + 8 < e->pattern_len && e->pattern[s] == 0xFF) s++;
+    if (s) n = 3, memcpy(d, "...", 4);
+    for (uint32_t i = 0; i < 8; i++) snprintf(d + n + 2 * i, 3, "%02X", e->pattern[s + i]);
     if (h->word) snprintf(out, cap, "NUMBER %s... as %u-bit limbs in %u-bit words", d, h->bits, h->word * 8u);
     else snprintf(out, cap, "NUMBER %s... as %s", d, T[h->bits < QS_NUM_FORMS_ ? h->bits : 0]);
 }

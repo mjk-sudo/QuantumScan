@@ -109,6 +109,75 @@ static void loops(void) {
     QS_CHECK(loop_kind(3, 5, 0, 0, 0, 1) == 0);
 }
 
+/* SPEC D62 */
+static uint32_t limb(const uint8_t *p, uint32_t n, int is32) {
+    uint8_t k = 0;
+    uint32_t c = qs_bn_limb(p, n, is32, &k);
+    return c == QS_BN_NONE ? 0 : c * 100 + k;
+}
+#define L(is32, ...) limb((const uint8_t[]){__VA_ARGS__}, (uint32_t)sizeof((const uint8_t[]){__VA_ARGS__}), is32)
+#define SH(k) (QS_BN_SHIFT * 100u + (k))
+#define MA(k) (QS_BN_MASK * 100u + (k))
+static void limbs(void) {
+    QS_CHECK(L(0, 0x48, 0xC1, 0xE8, 28) == SH(28));                          /* shr rax,28 */
+    QS_CHECK(L(0, 0x49, 0xC1, 0xE8, 51) == SH(51));                          /* shr r8,51 */
+    QS_CHECK(L(0, 0xC1, 0xE8, 28) == 0);                                     /* shr eax,28 */
+    QS_CHECK(L(0, 0x48, 0xC1, 0xE0, 28) == 0);                               /* shl rax,28 */
+    for (uint32_t k = 0; k < 64; k++) {
+        int used = (k >= 25 && k <= 30) || k == 51 || (k >= 54 && k <= 60);
+        QS_CHECK(L(0, 0x48, 0xC1, 0xE8, (uint8_t)k) == (used ? SH(k) : 0));
+        uint8_t m[10] = {0x48, 0xB8};                                        /* mov rax, 2^k - 1 */
+        uint64_t v = (1ull << k) - 1;
+        memcpy(m + 2, &v, 8);
+        QS_CHECK(limb(m, 10, 0) == (used ? MA(k) : 0));
+        m[2] ^= 2;                                                           /* a hole in the mask */
+        QS_CHECK(limb(m, 10, 0) == 0);
+    }
+    QS_CHECK(L(1, 0x0F, 0xAC, 0xD0, 26) == SH(26));                          /* shrd eax,edx,26 */
+    QS_CHECK(L(0, 0x0F, 0xAC, 0xD0, 26) == 0);
+    QS_CHECK(L(0, 0x48, 0x0F, 0xAC, 0xD0, 51) == SH(51));                    /* shrd rax,rdx,51 */
+    QS_CHECK(L(0, 0x81, 0xE1, 0xFF, 0xFF, 0xFF, 0x0F) == MA(28));            /* and ecx,0FFFFFFFh */
+    QS_CHECK(L(0, 0x25, 0xFF, 0xFF, 0xFF, 0x03) == MA(26));                  /* and eax,3FFFFFFh */
+    QS_CHECK(L(0, 0x25, 0xFE, 0xFF, 0xFF, 0x03) == 0);
+    QS_CHECK(L(0, 0x25, 0xFF, 0xFF, 0xFF, 0x2F) == 0);                       /* 28 ones, a hole, a one */
+    QS_CHECK(L(0, 0x41, 0xC1, 0xE8, 28) == 0);                               /* shr r8d,28 */
+    QS_CHECK(L(0, 0x81, 0xC1, 0xFF, 0xFF, 0xFF, 0x0F) == 0);                 /* add ecx,0FFFFFFFh */
+    QS_CHECK(L(0, 0x81, 0xE1, 0xFF) == 0 && L(0, 0x48) == 0 && L(0, 0xC1) == 0);
+}
+/* product at 0x1000, shift at 0x1000 + ds, mask at shift + dm */
+static uint32_t step(uint32_t ds, int32_t dm, uint8_t ks, uint32_t mask, int product) {
+    qs_bn b;
+    memset(&b, 0, sizeof b);
+    uint8_t mul[] = {0x48, 0x0F, 0xAF, 0xC1}, sh[] = {0x48, 0xC1, 0xE8, ks}, an[6] = {0x81, 0xE1};
+    memcpy(an + 2, &mask, 4);
+    qs_x86_job j;
+    memset(&j, 0, sizeof j);
+    j.kind = QS_X86_K_NONE;
+    uint32_t s = 0x1000 + ds, m = (uint32_t)((int32_t)s + dm);
+    j.ilen = 4;
+    if (product) QS_CHECK(qs_bn_add(&b, &j, mul, 0x1000, -1, 0, 1) == QS_RC_OK);
+    QS_CHECK(qs_bn_add(&b, &j, sh, s, -1, 0, 0) == QS_RC_OK);
+    j.ilen = 6;
+    QS_CHECK(qs_bn_add(&b, &j, an, m, -1, 0, 0) == QS_RC_OK);
+    QS_CHECK(qs_bn_finish(&b, 0, 0) == QS_RC_OK && b.n <= 1);
+    uint32_t r = 0;
+    if (b.n) {
+        uint32_t end = (dm > 0 ? m + 6 : s + 4);
+        QS_CHECK(b.v[0].kind == QS_BN_K_LIMBS && b.v[0].rva == 0x1000 && b.v[0].len == end - 0x1000 && b.v[0].reachable);
+        r = 1;
+    }
+    qs_bn_free(&b);
+    return r;
+}
+static void limb_steps(void) {
+    QS_CHECK(step(20, 8, 28, 0x0FFFFFFF, 1) == 1);
+    QS_CHECK(step(20, -8, 28, 0x0FFFFFFF, 1) == 1); /* the mask first */
+    QS_CHECK(step(20, 8, 28, 0x0FFFFFFF, 0) == 0);  /* no product */
+    QS_CHECK(step(20, 8, 27, 0x0FFFFFFF, 1) == 0);  /* another size */
+    QS_CHECK(step(20, 96, 28, 0x0FFFFFFF, 1) == 1 && step(20, 97, 28, 0x0FFFFFFF, 1) == 0);
+    QS_CHECK(step(QS_BN_WINDOW, 8, 28, 0x0FFFFFFF, 1) == 1 && step(QS_BN_WINDOW + 1, 8, 28, 0x0FFFFFFF, 1) == 0);
+}
+
 static void straight_line(void) {
     /* 24 products in one window, no loop; then the same with 23 */
     for (uint32_t n = 23; n <= 24; n++) {
@@ -253,4 +322,4 @@ static void report_check(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(classes64), QS_T(classes32), QS_T(loops), QS_T(straight_line), QS_T(loop_edges), QS_T(report_check))
+QS_TEST_MAIN(QS_T(classes64), QS_T(classes32), QS_T(loops), QS_T(straight_line), QS_T(loop_edges), QS_T(limbs), QS_T(limb_steps), QS_T(report_check))

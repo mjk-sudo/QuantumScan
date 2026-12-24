@@ -28,6 +28,7 @@ def main():
     for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx", "emu", "gate", "inventory", "zip"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
+    number_seeds(dbg, out)
     n_pe = 0
     for f in sorted(glob.glob(os.path.join(dbg, "testdata", "pe", "*.bin"))):
         shutil.copy(f, os.path.join(out, "pe", os.path.basename(f)))
@@ -172,6 +173,19 @@ def main():
             n_x86 += 1
     print(f"seeds: pe {n_pe}, db {n_db}, proto {n_pr}, der {n_der}, cbom {len(os.listdir(os.path.join(out, 'cbom')))}, "
           f"x86 {n_x86}")
+
+
+def number_seeds(build, out):
+    """SPEC D62: a small PE file followed by curve numbers in several layouts"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    v = [l.split("\t")[5] for l in open(os.path.join(root, "db", "m1_db.tsv"), encoding="utf-8") if "\tnum\t" in l]
+    head = open(os.path.join(build, "testdata", "pe", "clr_basic.bin"), "rb").read()
+    for bits, word in ((0, 0), (8, 1), (26, 4), (28, 4), (51, 8), (52, 8)):
+        b = b""
+        for h in v[::5]:
+            n = int(h, 16)
+            b += bytes.fromhex(h) if not bits else b"".join((n >> i & (1 << bits) - 1).to_bytes(word, "little") for i in range(0, n.bit_length(), bits))
+        open(os.path.join(out, "pe", f"numbers_{bits}.bin"), "wb").write(head + b)
 
 
 if __name__ == "__main__":

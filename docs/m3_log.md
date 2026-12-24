@@ -725,3 +725,31 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Fuzzing, 60 s with new seeds: fuzz_pe 9,781, fuzz_worker_proto 835,737 inputs, 0 crashes. The first seeds had a wrong length for one certificate, a mistake in the seed script.
 - Not done: no certificate from a real post-quantum authority was available; all test objects come from OpenSSL or the RFCs. Composite certificates are not read.
 - 30 minutes of the version before (ca5e033, installers): fuzz_zip 4,980,801 inputs, fuzz_pe 130,989 (72/s); 0 crashes, 0 timeouts.
+
+## 2026-12-25: crypto without names (D62)
+
+- Question: how much is found when a program has its own crypto code and no names? `corpus/nameless`: 15 open-source libraries that no rule was made from, 41 small programs, each as x64 /O1, x64 /O2 and x86 /O2 (123 files), linked statically without symbols, never run. The answer comes from the linker map.
+- The libraries were split before any change. Development (tomcrypt, micro-ecc, TweetNaCl, zlib, tiny-AES) could be looked at. The held-out ones (BearSSL, libsecp256k1, Monocypher, Crypto++, orlp/ed25519, curve25519-donna, p256-m, lz4, BLAKE2, cJSON) were only counted until the rules were committed (822ef23), then measured.
+
+| Found / programs with that crypto | before | after |
+|---|---|---|
+| development | 0 / 30 | 24 / 30 |
+| **held-out** | **20 / 60** | **47 / 60** |
+| held-out, elliptic curves (NIST, secp256k1) | 0 / 24 | 24 / 24 |
+| held-out, Curve25519 family | 20 / 24 | 20 / 24 |
+| held-out, RSA | 0 / 6 | 3 / 6 |
+| held-out, DH | 0 / 3 | 0 / 3 |
+| held-out, DSA | 0 / 3 | 0 / 3 |
+| false findings in the 33 programs without public-key crypto | 0 | 0 |
+
+- Missed in the held-out set: BearSSL RSA (3, no note either), Crypto++ DH and DSA (6), Crypto++ Ed25519 x86 (1), orlp/ed25519 (3). 4 of the 13 are silent, the other 9 carry the big-number note. No rule was changed after this list was made. The set is now known and cannot serve as an independent test again.
+- The numbers count programs, not libraries: three builds of one program are not independent. 60 programs come from 7 libraries.
+- Installed files: a sample of 2,100 (System32, SysWOW64, Git, Program Files). New hits in Windows files that hold curve numbers without names, for example WMADMOD.DLL and WMVDECOD.DLL (P-384), wlansec.dll (P-256, P-384), pku2u.dll (DH group). Whether they use them is not shown. One false hit, the prime of P-256 in a bitmap in mpunits.dll: such primes were taken out of the DB before the rules were frozen. The big-number note appears in 37 files instead of 32.
+- 380-file regression: 8 differences, the 4 known ones and 4 files that gained findings from curve numbers or DH groups (skci.dll, IKEEXT.DLL, WMSPDMOD.DLL, msys-gcrypt-20.dll).
+- `tools/check_pqc.py`: 270 findings of the measured files recomputed, 0 mismatches.
+- Speed: 1.2 ms per file to build the table, then about 300 MB/s.
+- Planted bugs in numscan.c and the new part of bignum.c: 46 of 51 caught. The other five: three guards or double checks, two choices of where a note begins.
+- ASan found one overflow, in the new unit test's own buffer (too small), not in the scanner; fixed.
+- Debug 54 of 54, Release 50 of 50, ASan 54 of 54 (test_numscan after its own buffer was fixed), preview package 54 of 54, corpus 48 of 48; the package gives the same counts on all 123 programs.
+- Fuzzing, 60 s with number seeds: fuzz_pe 10,422, fuzz_db 12,892,073, fuzz_worker_proto 859,033 inputs, 0 crashes.
+- 30 minutes of the version before (1946be2, post-quantum keys): fuzz_pe 103,772 inputs (57/s), fuzz_worker_proto 37,769,281; 0 crashes, 0 timeouts.
