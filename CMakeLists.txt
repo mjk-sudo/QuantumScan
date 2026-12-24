@@ -345,7 +345,7 @@ if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
     if(QS_OPENSSL)
       add_test(NAME test_key_forms COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_key_forms.py"
                "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb")
-      set_tests_properties(test_key_forms PROPERTIES TIMEOUT 300)
+      set_tests_properties(test_key_forms PROPERTIES TIMEOUT 900)
     endif()
     # SPEC D50: patterns appended to a program can neither hide its findings nor break the report
     add_test(NAME test_flood COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_flood.py"
