@@ -148,7 +148,7 @@ qs_rc qs_pe_parse(qs_buf f, qs_pe *pe) {
     pe->num_sections = u16_at(f, coff + QS_COFF_NUMBER_OF_SECTIONS);
     pe->opt_size = u16_at(f, coff + QS_COFF_SIZE_OF_OPTIONAL_HEADER);
     pe->characteristics = u16_at(f, coff + QS_COFF_CHARACTERISTICS);
-    if (pe->machine != QS_PE_MACHINE_AMD64 && pe->machine != QS_PE_MACHINE_I386) {
+    if (pe->machine != QS_PE_MACHINE_AMD64 && pe->machine != QS_PE_MACHINE_I386 && !qs_pe_is_arm64(pe)) {
         set_result(pe, QS_PE_UNSUPPORTED, QS_PER_ARCH);
         return QS_RC_OK;
     }
@@ -215,7 +215,7 @@ qs_rc qs_pe_parse(qs_buf f, qs_pe *pe) {
     int any_backed = 0;
     for (uint32_t i = 0; i < pe->num_sections; i++) any_backed |= pe->sections[i].backed != 0;
     set_result(pe, any_backed ? QS_PE_VALID : QS_PE_VALID_EMPTY, QS_PER_NONE);
-    check_hybrid(pe, f); /* needs the mapping, so runs after the outcome is provisionally valid */
+    if (!qs_pe_is_arm64(pe)) check_hybrid(pe, f); /* ARM64: no machine code is read, so x64 code in the file makes no difference; needs the mapping, so runs after the outcome is provisionally valid */
     return QS_RC_OK;
 }
 

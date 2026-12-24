@@ -1141,7 +1141,9 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_DELAY_IMPORTS, &t.delay);
     if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_BOUND_IMPORTS, &t.bound);
     if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_EXPORTS, &t.exports);
-    if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_PDATA, &pd.info);
+    int arm = qs_pe_is_arm64(&a->pe); /* SPEC D66: its machine code is not read */
+    if (rc == QS_RC_OK && !arm) rc = cov_table(m, QS_STAGE_PDATA, &pd.info);
+    if (rc == QS_RC_OK && arm) rc = qs_model_add_coverage(m, QS_STAGE_INSTRUCTIONS, QS_COV_UNANALYZED, QS_CR_NOT_IMPLEMENTED, 0, 0, "ARM64 machine code is not read");
     if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_SECURITY, &sec.info);
     if (rc == QS_RC_OK) rc = qs_pe_packing_assess(f, &a->pe, t.num_entries, 0, pk);
     if (rc == QS_RC_OK) {
@@ -1178,7 +1180,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     qs_callgraph cg;
     memset(&cg, 0, sizeof cg);
     int have_cg = 0;
-    if (rc == QS_RC_OK) {
+    if (rc == QS_RC_OK && !arm) {
         int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0;
         /* SPEC D23: the DB's IMMEDIATE entries are matched on decoded instructions */
         for (uint32_t i = 0; i < db->n && a->n_imm_watch < QS_SIGDB_MAX_IMMEDIATES; i++) {
@@ -1291,7 +1293,7 @@ static qs_rc unpack_layer(const qs_input *in, const qs_sigdb *db, const qs_scan_
     if (pe == NULL) return QS_RC_NO_MEMORY;
     qs_buf f = qs_input_buf(in);
     qs_rc rc = f.ptr ? qs_pe_parse(f, pe) : QS_RC_OK;
-    if (rc == QS_RC_OK && f.ptr) rc = qs_upx_unpack(f, pe, 0, u);
+    if (rc == QS_RC_OK && f.ptr && !qs_pe_is_arm64(pe)) rc = qs_upx_unpack(f, pe, 0, u);
     if (rc == QS_RC_OK && u->status == QS_UPX_OK) {
         qs_buf ib = {u->image, u->image_len};
         rc = qs_pe_parse(ib, pe);
@@ -1391,7 +1393,7 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
         }
     } else {
         rc = analyze_inner(in, load_failure_reason, db, impl, opts, note.partial ? &note : NULL, a);
-        if (rc == QS_RC_OK && in && a->have_pe && (a->packing_indicated || note.partial)) rc = emulate_layer(in, db, impl, opts, a);
+        if (rc == QS_RC_OK && in && a->have_pe && !qs_pe_is_arm64(&a->pe) && (a->packing_indicated || note.partial)) rc = emulate_layer(in, db, impl, opts, a);
     }
     qs_upx_free(&u);
     if (rc != QS_RC_OK || !a->has_input) return rc;

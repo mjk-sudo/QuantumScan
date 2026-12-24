@@ -187,6 +187,7 @@ qs_rc qs_pe_pdata_parse(qs_buf f, const qs_pe *pe, const qs_pe_pdata_limits *lim
     memset(out, 0, sizeof *out);
     if (pe == NULL || (f.ptr == NULL && f.len != 0) || f.len != pe->file_len) return QS_RC_BAD_ARG;
     if (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) return QS_RC_BAD_ARG;
+    if (qs_pe_is_arm64(pe)) return QS_RC_OK; /* another format, not read (SPEC D66) */
     if (qs_pe_is32(pe)) return QS_RC_OK; /* ABSENT: x86 has no function table (sources.md §3 is x64 only) */
     qs_pe_pdata_limits lim = limp ? *limp : qs_pe_pdata_limits_default();
     if (lim.max_chain_depth > 255) lim.max_chain_depth = 255;

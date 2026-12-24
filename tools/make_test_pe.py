@@ -911,7 +911,7 @@ def main(out):
     case("i386_pe32plus", build(one, machine=0x14C), "MALFORMED", "BAD_OPT_MAGIC")
     case("i386_chpe", lc32_pe(0xC0, 0x402000), "UNSUPPORTED", "HYBRID")
     case("i386_lc_short", lc32_pe(124, 0x402000), "VALID", "NONE", "-", "800")
-    case("machine_arm64", build(one, machine=0xAA64), "UNSUPPORTED", "ARCH")
+    case("machine_arm64", build(one, machine=0xAA64), "VALID", "NONE", "-", "600")
     case("machine_arm64ec", build(one, machine=0xA641), "UNSUPPORTED", "ARCH")
     case("machine_arm64x", build(one, machine=0xA64E), "UNSUPPORTED", "ARCH")
     case("pe32_on_amd64", build(one, magic=0x10B), "UNSUPPORTED", "PE32")

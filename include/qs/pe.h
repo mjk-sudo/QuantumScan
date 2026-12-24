@@ -30,6 +30,7 @@
 /* PE constants (docs/sources.md §1). */
 #define QS_PE_MACHINE_AMD64 0x8664u
 #define QS_PE_MACHINE_I386 0x14Cu
+#define QS_PE_MACHINE_ARM64 0xAA64u /* SPEC D66: everything but the machine code is read */
 #define QS_PE_MAGIC_PE32 0x10Bu
 #define QS_PE_MAGIC_PE32PLUS 0x20Bu
 #define QS_PE_MAGIC_ROM 0x107u
@@ -134,6 +135,7 @@ typedef struct qs_pe {
 
 /* 1 for a 32-bit x86 image: 4-byte thunks and pointers, no .pdata, 32-bit code */
 static __inline int qs_pe_is32(const qs_pe *pe) { return pe->machine == QS_PE_MACHINE_I386; }
+static __inline int qs_pe_is_arm64(const qs_pe *pe) { return pe->machine == QS_PE_MACHINE_ARM64; }
 
 #ifdef __cplusplus
 extern "C" {
