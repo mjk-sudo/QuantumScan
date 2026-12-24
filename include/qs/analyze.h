@@ -51,7 +51,7 @@ typedef struct qs_analysis {
     qs_model m;
     qs_pe pe;
     int have_pe;
-    const char *format;       /* SPEC D56: "KEY_FILE" or "ELF"; NULL for a Windows program or an unknown file */
+    const char *format;       /* SPEC D56: "KEY_FILE", "ELF" or "ARCHIVE" (D58); NULL for a Windows program or an unknown file */
     uint32_t elf_machine;
     qs_libvers libs;          /* SPEC D57 */
     qs_file_result result;

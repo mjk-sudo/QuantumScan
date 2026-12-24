@@ -67,6 +67,7 @@ add_library(qs_core STATIC
   src/core/textrun.asm       # MASM x64: text-run search (strings)
   src/core/der.c
   src/core/elf.c
+  src/core/zip.c             # members of ZIP archives (SPEC D58)
   src/core/libver.c
   src/core/rsakey.c
   src/core/dataflow.c        # constant arguments of Windows crypto calls (SPEC D42)
@@ -111,7 +112,7 @@ target_link_libraries(qs_core PUBLIC qs_flags bcrypt)
 # ---- T10: fuzz build (preset msvc-fuzz) builds the libFuzzer harnesses and nothing else ----
 if(QS_FUZZ)
   target_compile_definitions(qs_flags INTERFACE QS_FUZZING)
-  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der fuzz_cbom fuzz_x86 fuzz_upx fuzz_emu fuzz_gate fuzz_inventory)
+  foreach(_h fuzz_pe fuzz_db fuzz_worker_proto fuzz_der fuzz_cbom fuzz_x86 fuzz_upx fuzz_emu fuzz_gate fuzz_inventory fuzz_zip)
     add_executable(${_h} fuzz/${_h}.c)
     target_link_libraries(${_h} PRIVATE qs_core)
     target_include_directories(${_h} PRIVATE src src/app)
@@ -172,6 +173,7 @@ qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_rsakey tests/unit/test_rsakey.c)
 qs_add_unit_test(test_other_files tests/unit/test_other_files.c)
+qs_add_unit_test(test_zip tests/unit/test_zip.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)
 qs_add_unit_test(test_dataflow tests/unit/test_dataflow.c)
 qs_add_unit_test(test_pqscan tests/unit/test_pqscan.c)
@@ -206,6 +208,7 @@ set(QS_TEST_OUT_DIR "${CMAKE_BINARY_DIR}/test_out")
 file(MAKE_DIRECTORY "${QS_TEST_OUT_DIR}")
 qs_add_unit_test(test_model tests/unit/test_model.c)
 target_compile_definitions(test_other_files PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
+target_compile_definitions(test_zip PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_upx PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_emu PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")
 target_compile_definitions(test_model PRIVATE "QS_TEST_OUT_DIR=\"${QS_TEST_OUT_DIR}\"")

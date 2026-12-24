@@ -13,6 +13,10 @@ From a command prompt:
 Key and certificate files (.pem .crt .cer .der .key .pfx .p12 .p7b, SSH private keys) are scanned too. The overview page of the
 report lists certificates by how long they outlive the NIST dates, and the versions of crypto libraries.
 
+ZIP archives (.zip, .jar, .whl, .nupkg, .msix and others) are opened in memory and each program or key file inside gets its own
+report, named `archive.zip!\folder\file.dll`. Java classes (.class, .dex) are not read, so an archive that holds them is PARTIAL.
+`--no-archives` leaves archives out.
+
 ## Read a finding
 
     SUPPORTED  API_DEPENDENCY  ECDH   MODERATE evidence=4  reach=REFERENCED
@@ -54,7 +58,8 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
   (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm. ARM64 programs are not supported.
 - Values that come from variables or other functions are often not determined; the report says so.
 - Linux programs and libraries (ELF) are searched for function names, constants and keys; their machine code is not read, so the
-  result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers (.msi), archives (.zip, .jar, .nupkg), scripts and Java or
+  result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers (.msi), .7z, .rar and .tar
+  archives, encrypted ZIP members, scripts and Java or
   Python code. Unpack them first; Java and Python source stays unread.
 - Go programs changed by an obfuscator such as garble: their function names are gone.
 - Not read: the content of encrypted keys and PKCS#12 stores (they are reported as present), certificates with post-quantum keys,

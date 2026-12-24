@@ -13,6 +13,7 @@
 #include "qs/pe_pdata.h"
 #include "qs/pe_security.h"
 #include "qs/elf.h"
+#include "qs/zip.h"
 #include "qs/rsakey.h"
 #include "qs/pe_tables.h"
 
@@ -920,6 +921,25 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const q
         free(pk);
         if (rc == QS_RC_OK) rc = qs_model_add_coverage(m, QS_STAGE_INSTRUCTIONS, QS_COV_UNANALYZED, QS_CR_NOT_IMPLEMENTED, 0, 0, "machine code of ELF files is not read");
         return rc == QS_RC_OK ? finish(a) : rc;
+    }
+    if (qs_zip_is(f)) { /* SPEC D58: the members are analysed one by one, each with its own report */
+        qs_zip z;
+        rc = qs_zip_open(f, &z);
+        if (rc != QS_RC_OK) return rc;
+        if (z.n || !z.damaged) {
+            a->format = "ARCHIVE";
+            char text[300];
+            int n = snprintf(text, sizeof text, "ZIP archive: %u entries, %u program or key file(s) and %u archive(s) inside, reported separately", z.n, z.files, z.archives);
+            if (z.java) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java class file(s) are not read", z.java);
+            if (z.unreadable) n += snprintf(text + n, sizeof text - (size_t)n, "; %u member(s) could not be read (encrypted, other compression, damaged or over a limit)", z.unreadable);
+            if (z.damaged) snprintf(text + n, sizeof text - (size_t)n, "; the directory is damaged");
+            int partial = z.java || z.unreadable || z.damaged;
+            rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
+                                       z.damaged ? QS_CR_MALFORMED : partial ? QS_CR_OPAQUE : QS_CR_NONE, 0, 0, text);
+            qs_zip_free(&z);
+            return rc == QS_RC_OK ? finish(a) : rc;
+        }
+        qs_zip_free(&z);
     }
     int limited = 0, binary = 0;
     rc = find_keys(a, f, impl, &sec, NULL, &limited);

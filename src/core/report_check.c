@@ -490,10 +490,11 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
     }
     uint32_t ff = qs_jv_get(d, c, "file_format"); /* SPEC D56 */
     if (ff) {
-        static const char *const fmt[] = {"KEY_FILE", "ELF"};
+        static const char *const fmt[] = {"KEY_FILE", "ELF", "ARCHIVE"};
         uint32_t pe = qs_jv_get(d, c, "pe");
-        if (!one_of(d, ff, fmt, 2) || !pe || d->v[pe].type != QS_JV_NULL || qs_jv_get(d, c, "bignum_code") || unn) FAIL("file_format");
+        if (!one_of(d, ff, fmt, 3) || !pe || d->v[pe].type != QS_JV_NULL || qs_jv_get(d, c, "bignum_code") || unn) FAIL("file_format");
         if (qs_jv_str_is(d, ff, "ELF") && v->exit_class != 2) FAIL("an ELF file is never analysed in full");
+        if (qs_jv_str_is(d, ff, "ARCHIVE") && (v->n_evidence || v->n_findings)) FAIL("an archive has no findings of its own");
     }
     uint32_t bnn = qs_jv_get(d, c, "bignum_code");
     if (bnn) {

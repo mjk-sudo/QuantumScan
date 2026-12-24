@@ -183,7 +183,7 @@
             }
           ]
         },
-        "file_format": { "description": "SPEC D56; absent for Windows programs and unknown files", "enum": ["KEY_FILE", "ELF"] },
+        "file_format": { "description": "SPEC D56; absent for Windows programs and unknown files", "enum": ["KEY_FILE", "ELF", "ARCHIVE"] },
         "elf_machine": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "result": { "enum": ["COMPLETE", "PARTIAL", "UNSUPPORTED", "FAILED"] },
         "result_reason": { "type": ["string", "null"] },

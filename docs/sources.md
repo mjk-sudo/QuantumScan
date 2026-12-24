@@ -406,3 +406,5 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 - **S52** ELF header, section and symbol layouts and constants: `src/debug/elf/elf.go` of S48. Signature algorithm identifiers: RFC 8017 App. A.2.4, RFC 5480 App. A, RFC 8410 Sec. 3, RFC 9881 Sec. 2; certificate dates: RFC 5280 Sec. 4.1.2.5.
 - **S53** OpenSSL 3.5.0 NEWS.md from github.com/openssl/openssl (tag openssl-3.5.0), SHA-256 3a0061fc1492f9569a14a1a2aee638b8d83923a929ab099b445e15ec3a42d4a8: "Support for PQC algorithms (ML-KEM, ML-DSA and SLH-DSA)".
 - **S54** Go: `api/go1.24.txt` (crypto/mlkem is new in 1.24) and `src/debug/buildinfo/buildinfo.go` of S48. Mbed TLS text: `include/mbedtls/build_info.h` of 3.6.8. LibreSSL's text form is assumed to be like OpenSSL's: TODO-VERIFY.
+- **S55** PKWARE APPNOTE.TXT (ZIP), https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT, SHA-256 1a61ac9c3efe22a15866d8be4f15cdc62aa39369b08ff0ec1b242394cc72e1ae: Sec. 4.3.7, 4.3.12, 4.3.14-4.3.16, 4.4.4, 4.4.5, 4.5.3. Checked against Python's zipfile.
+- **S56** RFC 1951 (DEFLATE), SHA-256 5ebf4b5b7fe1c3a0c0ab9aa3ac8c0f3853a7dc484905e76e03b0b0f301350009: Sec. 3.2.2-3.2.7.

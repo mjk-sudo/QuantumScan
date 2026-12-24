@@ -477,9 +477,9 @@ void qs_gate_add(qs_gate *g, const char *file, const char *report, size_t len, F
 void qs_gate_unread(qs_gate *g, uint32_t n, FILE *out) {
     if (n == 0) return;
     char t[96];
-    snprintf(t, sizeof t, "%u folder(s) could not be listed; their files were not analysed.", n);
+    snprintf(t, sizeof t, "%u folder(s) or archive(s) could not be listed completely; the files in them were not analysed.", n);
     note(g, t, "warning", NULL, 0);
-    incomplete(g, "(folders)", "some folders could not be listed", g->partial_fails, out);
+    incomplete(g, "(folders)", "some folders or archives could not be listed", g->partial_fails, out);
 }
 
 int qs_gate_violated(const qs_gate *g) { return g->n_violations || g->n_file_violations; }

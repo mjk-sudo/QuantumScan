@@ -81,6 +81,7 @@ typedef struct opts {
 static FILE *g_human; /* stdout, or stderr with --jsonl */
 static qs_gate g_gate;        /* --policy, --baseline, --write-baseline, --sarif (SPEC D40) */
 static int g_gate_on;
+static int g_no_archives;      /* --no-archives */
 static int g_write_failed;    /* an output file is missing or incomplete: exit 3 in policy mode too */
 
 /* ---- --html: the offline viewer (an RCDATA resource) with the documents embedded, written as the
@@ -155,10 +156,13 @@ static int html_close(void) {
 
 /* ---- input list ---- */
 typedef struct file_list {
-    wchar_t **v;
+    wchar_t **v;          /* a member of an archive: "ARCHIVE!\\NAME" */
+    uint32_t *arc;        /* a member: length of the archive's own path in v; 0: a file on disk */
+    char **member;        /* a member: its place, "3" or "3/0" (SPEC D58) */
     uint32_t *rel;        /* where the path relative to the scanned folder starts; 0: a single file */
     uint32_t n, cap;
     uint32_t root;        /* rel for the paths being added */
+    uint32_t unread_archives; /* archives of which some members could not be listed */
     uint32_t unread_dirs; /* folders that could not be listed: said aloud, never silently skipped */
     int reports; /* collect saved reports (*.json) instead of programs */
     int oom;
@@ -173,11 +177,17 @@ static void list_add(file_list *l, const wchar_t *p) {
         uint32_t *nr = (uint32_t *)realloc(l->rel, (size_t)nc * sizeof *nr);
         if (nr == NULL) { l->oom = 1; return; }
         l->rel = nr;
+        uint32_t *na = (uint32_t *)realloc(l->arc, (size_t)nc * sizeof *na);
+        if (na == NULL) { l->oom = 1; return; }
+        l->arc = na;
+        char **nm = (char **)realloc(l->member, (size_t)nc * sizeof *nm);
+        if (nm == NULL) { l->oom = 1; return; }
+        l->member = nm;
         l->cap = nc;
     }
     wchar_t *c = _wcsdup(p);
     if (c == NULL) { l->oom = 1; return; }
-    l->rel[l->n] = l->root;
+    l->rel[l->n] = l->root, l->arc[l->n] = 0, l->member[l->n] = NULL;
     l->v[l->n++] = c;
 }
 
@@ -257,6 +267,23 @@ static int known_start(const wchar_t *path) {
     return ok && ((got >= 4 && memcmp(b, "\x7f" "ELF", 4) == 0) || (got == sizeof b && memcmp(b, "-----BEGIN ", sizeof b) == 0));
 }
 
+/* SPEC D58. Files with these names are opened as archives when they start like a ZIP file; so is any file named on the command line. */
+static int is_archive(const wchar_t *ext) {
+    static const wchar_t *const A[] = {L".zip", L".jar", L".war", L".ear", L".aar", L".apk", L".whl", L".nupkg", L".vsix", L".msix", L".appx", L".xpi"};
+    for (size_t i = 0; i < _countof(A); i++)
+        if (_wcsicmp(ext, A[i]) == 0) return 1;
+    return 0;
+}
+static int zip_start(const wchar_t *path) {
+    char b[4];
+    DWORD got = 0;
+    HANDLE h = open_for(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BOOL ok = GetFileType(h) == FILE_TYPE_DISK && ReadFile(h, b, sizeof b, &got, NULL);
+    CloseHandle(h);
+    return ok && got == 4 && memcmp(b, "PK\3\4", 4) == 0;
+}
+
 /* Every file below dir with the extension of a program (is_program), in a fixed order. Reparse points (junctions, links) are not
  * followed, so a link loop cannot trap the walk. */
 static void list_dir(file_list *l, const wchar_t *dir, int depth) {
@@ -286,7 +313,7 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
             const wchar_t *e = wcsrchr(fd.cFileName, L'.');
             const wchar_t *so = wcsstr(fd.cFileName, L".so.");
             if (l->reports ? e && _wcsicmp(e, L".json") == 0
-                           : (e && is_program(e)) || ((!e || so) && fd.nFileSizeLow && !(fd.dwFileAttributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) && known_start(p)))
+                           : (e && (is_program(e) || (!g_no_archives && is_archive(e)))) || ((!e || so) && fd.nFileSizeLow && !(fd.dwFileAttributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) && known_start(p)))
                 list_add(&files, p);
         }
     } while (FindNextFileW(h, &fd));
@@ -298,8 +325,8 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
     for (uint32_t i = 0; i < files.n; i++) list_add(l, files.v[i]), free(files.v[i]);
     for (uint32_t i = 0; i < subs.n; i++) list_dir(l, subs.v[i], depth + 1), free(subs.v[i]);
     l->oom |= files.oom | subs.oom;
-    free(files.v), free(files.rel);
-    free(subs.v), free(subs.rel);
+    free(files.v), free(files.rel), free(files.arc), free(files.member);
+    free(subs.v), free(subs.rel), free(subs.arc), free(subs.member);
     if (depth == 0) l->root = 0;
 }
 
@@ -449,7 +476,8 @@ static void append_arg(wchar_t *cmd, size_t cap, const wchar_t *a) {
     cmd[n] = 0;
 }
 
-static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *input, uint64_t now, const uint8_t *db,
+/* member: a place inside the archive "input", or NULL; list: ask for its members instead of a report (SPEC D58) */
+static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *input, const char *member, int list, uint64_t now, const uint8_t *db,
                        uint32_t dblen, wres *w) {
     memset(w, 0, sizeof *w);
     SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
@@ -530,6 +558,16 @@ static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *inpu
     append_arg(cmd, _countof(cmd), nows);
     append_arg(cmd, _countof(cmd), L"--impl");
     append_arg(cmd, _countof(cmd), o->impl);
+    if (member) {
+        wchar_t ms[64];
+        swprintf(ms, 64, L"%hs", member);
+        append_arg(cmd, _countof(cmd), L"--member");
+        append_arg(cmd, _countof(cmd), ms);
+    }
+    if (list) {
+        append_arg(cmd, _countof(cmd), L"--list-members");
+        append_arg(cmd, _countof(cmd), L"1");
+    }
     if (o->call_graph) {
         append_arg(cmd, _countof(cmd), L"--call-graph");
         append_arg(cmd, _countof(cmd), L"1");
@@ -807,6 +845,11 @@ static void print_human(const qs_report_view *v, const char *reason) {
         qs_jv_str_copy(d, qs_jv_get(d, s, "reason"), rs, sizeof rs);
         fprintf(g_human, "    coverage: %s %s (%s)\n", stg, st, rs);
     }
+    if (qs_jv_str_is(d, qs_jv_get(d, c, "file_format"), "ARCHIVE") && cov) { /* SPEC D58: what is inside and what was not read */
+        char dt[320];
+        uint32_t t = qs_jv_get(d, d->v[cov].first, "label");
+        if (t && d->v[t].type == QS_JV_STR) qs_jv_str_copy(d, t, dt, sizeof dt), fprintf(g_human, "    %s\n", dt);
+    }
 }
 
 /* "C:\dir\x.dll\" names no file (Win32 error 267), but the user meant x.dll: if dropping the
@@ -841,16 +884,20 @@ typedef struct scan_slot {
     HANDLE done;
 } scan_slot;
 
-static void scan_one(const opts *o, const wchar_t *worker, const wchar_t *path_arg, const db_ctx *dc, scan_slot *t) {
+static void scan_one(const opts *o, const wchar_t *worker, const file_list *in, uint32_t idx, const db_ctx *dc, scan_slot *t) {
+    const wchar_t *path_arg = in->v[idx];
+    const uint32_t arc = in->arc[idx];
     wchar_t trimmed[PATH_CAP];
-    t->was_trimmed = trim_trailing_separator(path_arg, trimmed, _countof(trimmed));
+    t->was_trimmed = !arc && trim_trailing_separator(path_arg, trimmed, _countof(trimmed));
     const wchar_t *path = t->was_trimmed ? trimmed : path_arg;
     utc_now(t->started, sizeof t->started);
     ULONGLONG t0 = GetTickCount64();
     to_utf8(path, t->path8, sizeof t->path8);
+    if (arc) wcsncpy_s(trimmed, PATH_CAP, path_arg, arc), path = trimmed; /* the archive on disk */
     DWORD fl = GetFullPathNameW(path, PATH_CAP, t->full, NULL);
     if (fl == 0 || fl >= PATH_CAP) wcsncpy_s(t->full, PATH_CAP, path, _TRUNCATE);
-    run_worker(o, worker, t->full, dc->now, dc->bytes, dc->len, &t->w);
+    run_worker(o, worker, t->full, in->member[idx], 0, dc->now, dc->bytes, dc->len, &t->w);
+    if (arc) wcsncat_s(t->full, PATH_CAP, path_arg + arc, _TRUNCATE); /* the name in the reports */
     utc_now(t->finished, sizeof t->finished);
     t->ms = GetTickCount64() - t0;
 
@@ -1082,7 +1129,7 @@ static unsigned __stdcall pool_main(void *arg) {
             return 0;
         }
         scan_slot *t = &p->slots[i % p->n_slots]; /* free: fewer than n_slots inputs are unreported */
-        scan_one(p->o, p->worker, p->in->v[i], p->dc, t);
+        scan_one(p->o, p->worker, p->in, i, p->dc, t);
         SetEvent(t->done);
     }
 }
@@ -1097,6 +1144,70 @@ static uint32_t default_jobs(void) {
     uint64_t j = si.dwNumberOfProcessors / 2;
     if (j > by_mem) j = by_mem;
     return j < 1 ? 1 : j > 16 ? 16 : (uint32_t)j;
+}
+
+/* SPEC D58: puts the members of every archive right after it in the list. The list of members comes from the sandboxed worker
+ * and is checked like a report; names are only shown and used in report file names, with the characters Windows reserves replaced. */
+#define MAX_MEMBERS 200000u /* per run */
+static uint32_t g_members_left = MAX_MEMBERS;
+static int add_members(file_list *l, const opts *o, const wchar_t *worker, const db_ctx *dc, uint32_t at, int depth) {
+    wchar_t disk[PATH_CAP];
+    wcsncpy_s(disk, PATH_CAP, l->v[at], l->arc[at] ? l->arc[at] : _TRUNCATE);
+    wres w;
+    run_worker(o, worker, disk, l->member[at], 1, dc->now, dc->bytes, dc->len, &w);
+    int bad = !w.launched || w.timed_out || w.exit_code != QS_WORKER_OK || w.out.overflow || qs_proto_check_list_frame(w.out.buf, w.out.len) < 0;
+    uint32_t len = bad ? 0 : (uint32_t)w.out.len - 12;
+    for (uint32_t p = 0; p < len && !l->oom;) {
+        qs_proto_member m = qs_proto_next_member(w.out.buf, &p);
+        if (g_members_left == 0 || (m.kind == 2 && depth == QS_PROTO_MAX_DEPTH)) { bad = 1; continue; }
+        g_members_left--;
+        wchar_t name[QS_PROTO_MAX_NAME + 1], full[PATH_CAP + QS_PROTO_MAX_NAME + 4];
+        int nl = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)m.name, m.name_len, name, QS_PROTO_MAX_NAME);
+        if (nl <= 0) nl = MultiByteToWideChar(437, 0, (const char *)m.name, m.name_len, name, QS_PROTO_MAX_NAME);
+        name[nl > 0 ? nl : 0] = 0;
+        for (wchar_t *c = name; *c; c++)
+            if (*c == L'/') *c = L'\\';
+            else if (*c < 0x20 || wcschr(L"<>:\"|?*", *c)) *c = L'_';
+        swprintf(full, _countof(full), L"%s!\\%s", l->v[at], name);
+        if (wcslen(full) >= PATH_CAP) { bad = 1; continue; }
+        l->root = l->rel[at];
+        if (!l->root && !l->arc[at]) { /* named on the command line: relative to its own folder */
+            const wchar_t *b = wcsrchr(l->v[at], L'\\'), *s = wcsrchr(l->v[at], L'/');
+            if (s > b) b = s;
+            l->root = b ? (uint32_t)(b - l->v[at]) + 1 : 0;
+        }
+        uint32_t k = l->n;
+        list_add(l, full);
+        if (l->n == k) break;
+        char place[48];
+        snprintf(place, sizeof place, "%s%s%u", l->member[at] ? l->member[at] : "", l->member[at] ? "/" : "", m.index);
+        l->arc[k] = l->arc[at] ? l->arc[at] : (uint32_t)wcslen(l->v[at]);
+        l->member[k] = _strdup(place);
+        if (l->member[k] == NULL) l->oom = 1;
+        else if (m.kind == 2) bad |= add_members(l, o, worker, dc, k, depth + 1);
+    }
+    free(w.out.buf);
+    return bad;
+}
+
+static void expand_archives(file_list *l, const opts *o, const wchar_t *worker, const db_ctx *dc) {
+    file_list r = {0};
+    for (uint32_t i = 0; i < l->n; i++) {
+        const wchar_t *e = wcsrchr(l->v[i], L'.');
+        r.root = l->rel[i];
+        list_add(&r, l->v[i]);
+        if (r.oom) break;
+        if (l->rel[i] && !(e && is_archive(e))) continue; /* found by --recurse */
+        if (!zip_start(l->v[i])) continue;
+        uint32_t k = r.n - 1;
+        if (add_members(&r, o, worker, dc, k, 1)) {
+            r.unread_archives++;
+        }
+    }
+    r.unread_dirs = l->unread_dirs, r.oom |= l->oom;
+    for (uint32_t i = 0; i < l->n; i++) free(l->v[i]);
+    free(l->v), free(l->rel), free(l->arc), free(l->member);
+    *l = r;
 }
 
 static int scan_all(const opts *o, const wchar_t *worker, const db_ctx *dc, const file_list *in, uint32_t per_class[4]) {
@@ -1125,12 +1236,12 @@ static int scan_all(const opts *o, const wchar_t *worker, const db_ctx *dc, cons
                about the file, so try once more before reporting it */
             if (t->fail && (!t->w.launched || t->w.exit_code == QS_WORKER_EXIT_NOMEM)) {
                 free(t->w.out.buf);
-                scan_one(o, worker, in->v[i], dc, t);
+                scan_one(o, worker, in, i, dc, t);
             }
         } else {
-            scan_one(o, worker, in->v[i], dc, t);
+            scan_one(o, worker, in, i, dc, t);
         }
-        int c = finish_file(o, dc, t, in->rel[i] ? in->v[i] + in->rel[i] : NULL, i + 1, in->n);
+        int c = finish_file(o, dc, t, in->rel[i] || in->arc[i] ? in->v[i] + in->rel[i] : NULL, i + 1, in->n);
         if (c >= 0 && c < 4) per_class[c]++;
         if (c > worst) worst = c;
         if (started) ReleaseSemaphore(p.room, 1, NULL);
@@ -1145,7 +1256,7 @@ static int scan_all(const opts *o, const wchar_t *worker, const db_ctx *dc, cons
 
 static int print_usage(FILE *to) {
     fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--call-graph] [--heatmap] [--dep-map FILE]\n"
-          "                   [--report-dir DIR] [--html FILE] [--recurse] [--impl masm|c]\n"
+          "                   [--report-dir DIR] [--html FILE] [--recurse] [--no-archives] [--impl masm|c]\n"
           "                   [--sarif FILE] [--policy FILE [--baseline FILE]] [--write-baseline FILE]\n"
           "                   [--jobs N] [--timeout-ms N] [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
           "exit: 0 complete, no SUPPORTED finding (NOT 'no crypto'); 1 SUPPORTED finding; 2 partial;\n"
@@ -1417,6 +1528,7 @@ int wmain(int argc, wchar_t **argv) {
         if (wcscmp(a, L"--jsonl") == 0) { o.jsonl = 1; continue; }
         if (wcscmp(a, L"--call-graph") == 0) { o.call_graph = 1; continue; }
         if (wcscmp(a, L"--heatmap") == 0) { o.heatmap = 1; continue; }
+        if (wcscmp(a, L"--no-archives") == 0) { g_no_archives = 1; continue; }
         if (wcscmp(a, L"--recurse") == 0) { o.recurse = 1; continue; }
         if (val == NULL || wcsncmp(val, L"--", 2) == 0) {
             fwprintf(stderr, L"quantumscan: option %ls needs a value\n", a);
@@ -1483,7 +1595,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     if (in.unread_dirs) fprintf(g_human, "warning: %u folder(s) could not be listed and are NOT covered\n", in.unread_dirs);
     if (in.n == 0) {
-        fputs("quantumscan: no program files (.exe, .dll, .sys, .pyd, .node, ...) found\n", stderr);
+        fputs("quantumscan: no program, key, certificate or archive files found\n", stderr);
         return 3;
     }
 
@@ -1511,11 +1623,6 @@ int wmain(int argc, wchar_t **argv) {
         if (!o.html) o.html = rd_html;
         o.call_graph = 1;
     }
-    if (o.dep_map && in.n > QS_DEPMAP_MAX_MODULES) {
-        fprintf(g_human, "note: no dependency map: %u inputs, at most %u can be linked\n", in.n, QS_DEPMAP_MAX_MODULES);
-        o.dep_map = NULL;
-    }
-
     wchar_t self[MAX_PATH], dir[MAX_PATH], wpath[MAX_PATH], dbpath[MAX_PATH];
     DWORD sl = GetModuleFileNameW(NULL, self, MAX_PATH);
     if (sl == 0 || sl >= MAX_PATH) return EXIT_USAGE;
@@ -1562,7 +1669,20 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
 
-    int worst = in.unread_dirs ? 2 : 0; /* folders not listed: the scan is partial */
+    if (!g_no_archives) {
+        expand_archives(&in, &o, worker, &dc);
+        if (in.oom) {
+            fputs("quantumscan: out of memory while listing the inputs\n", stderr);
+            return 3;
+        }
+        if (in.unread_archives) fprintf(g_human, "warning: %u archive(s) have members that are NOT covered\n", in.unread_archives);
+    }
+    if (o.dep_map && in.n > QS_DEPMAP_MAX_MODULES) {
+        fprintf(g_human, "note: no dependency map: %u inputs, at most %u can be linked\n", in.n, QS_DEPMAP_MAX_MODULES);
+        o.dep_map = NULL;
+    }
+
+    int worst = in.unread_dirs || in.unread_archives ? 2 : 0; /* folders or members not listed: the scan is partial */
     if (o.html && html_open(o.html) != 0) {
         fprintf(stderr, "quantumscan: cannot write the HTML report %ls\n", o.html);
         qs_sigdb_free(&db);
@@ -1603,7 +1723,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     if (g_gate_on) {
         qs_json gj;
-        qs_gate_unread(&g_gate, in.unread_dirs, g_human);
+        qs_gate_unread(&g_gate, in.unread_dirs + in.unread_archives, g_human);
         qs_gate_print(&g_gate, g_human);
         if (o.write_baseline) {
             qs_json_init(&gj, 0, 1);

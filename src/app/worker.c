@@ -3,6 +3,9 @@
  *   qs-worker.exe --input-handle HEX --now UNIX --impl masm|c   (DB arrives on stdin)
  *   qs-worker.exe --input PATH ...   only when the controller could not open the file
  *
+ *   --member 3/0        analyse member 0 of member 3 of the input, an archive (SPEC D58)
+ *   --list-members 1    write the list of members to scan instead of a report
+ *
  * Reads the DB frame from stdin, verifies it again with the embedded trusted key, loads the
  * input into a private buffer (never mapped as an image, never executed), runs the analysis
  * and writes one report frame to stdout. Built a second time with QS_WORKER_FAULTS as
@@ -20,6 +23,7 @@
 #include "qs/input.h"
 #include "qs/report.h"
 #include "qs/sigdb.h"
+#include "qs/zip.h"
 #include "trusted_key.h"
 
 static int read_all(HANDLE h, uint8_t *p, DWORD n) {
@@ -63,6 +67,56 @@ static const char *load_reason(qs_rc rc) {
     case QS_RC_NO_MEMORY: return "NO_MEMORY";
     default: return "IO_ERROR";
     }
+}
+
+/* Replaces *in by the member that the path "i/j/..." names. NULL, or why it could not be read. */
+static const char *open_member(const wchar_t *path, qs_input *in) {
+    for (int depth = 0; *path; depth++) {
+        wchar_t *end;
+        unsigned long i = wcstoul(path, &end, 10);
+        if (end == path || (*end && *end != L'/') || depth == QS_PROTO_MAX_DEPTH) return "ARCHIVE_MEMBER_DAMAGED";
+        path = *end ? end + 1 : end;
+        qs_zip z;
+        uint8_t *b = NULL;
+        uint64_t len = 0;
+        qs_buf f = qs_input_buf(in);
+        qs_rc rc = qs_zip_open(f, &z);
+        if (rc == QS_RC_OK) rc = qs_zip_extract(f, &z, i, &b, &len);
+        qs_zip_free(&z);
+        qs_input_free(in);
+        if (rc == QS_RC_OK) rc = qs_input_from_memory(b, len, 0, in);
+        free(b);
+        if (rc != QS_RC_OK) return rc == QS_RC_NO_MEMORY ? "NO_MEMORY" : "ARCHIVE_MEMBER_DAMAGED";
+    }
+    return NULL;
+}
+
+static int send_members(const qs_input *in) {
+    qs_zip z;
+    qs_buf f = qs_input_buf(in);
+    uint32_t len = 0, at = 8;
+    if (qs_zip_open(f, &z) != QS_RC_OK) return QS_WORKER_EXIT_NOMEM;
+    for (uint32_t i = 0; i < z.n; i++)
+        if (z.e[i].kind == QS_ZK_FILE || z.e[i].kind == QS_ZK_ARCHIVE) len += 8u + QS_PROTO_MAX_NAME; /* at most 20,000 */
+    uint8_t *b = (uint8_t *)malloc((size_t)len + 12);
+    if (b == NULL) return QS_WORKER_EXIT_NOMEM;
+    for (uint32_t i = 0; i < z.n; i++) {
+        const qs_zip_entry *e = &z.e[i];
+        if (e->kind != QS_ZK_FILE && e->kind != QS_ZK_ARCHIVE) continue;
+        uint16_t cut = e->name_len > QS_PROTO_MAX_NAME ? (uint16_t)(e->name_len - QS_PROTO_MAX_NAME) : 0, nl = (uint16_t)(e->name_len - cut);
+        memcpy(b + at, &i, 4);
+        b[at + 4] = e->kind == QS_ZK_ARCHIVE ? 2 : 1;
+        memcpy(b + at + 7, f.ptr + e->name_off + cut, nl);
+        if (nl == 0) b[at + 7] = '?', nl = 1;
+        memcpy(b + at + 5, &nl, 2);
+        at += 7u + nl;
+    }
+    qs_zip_free(&z);
+    len = at - 8;
+    memcpy(b, QS_PROTO_LIST_MAGIC, 4), memcpy(b + 4, &len, 4), memcpy(b + at, QS_PROTO_END_MAGIC, 4);
+    int r = write_all(GetStdHandle(STD_OUTPUT_HANDLE), b, (size_t)at + 4) ? QS_WORKER_EXIT_IO : QS_WORKER_OK;
+    free(b);
+    return r;
 }
 
 #ifdef QS_WORKER_FAULTS
@@ -132,7 +186,8 @@ static int fault(const wchar_t *f, const char *good_json, size_t good_len) {
 #endif
 
 int wmain(int argc, wchar_t **argv) {
-    const wchar_t *input = NULL, *input_handle = NULL, *now_s = NULL, *impl_s = L"masm";
+    const wchar_t *input = NULL, *input_handle = NULL, *now_s = NULL, *impl_s = L"masm", *member = L"";
+    int list = 0;
 #ifdef QS_WORKER_FAULTS
     const wchar_t *fault_s = NULL;
 #endif
@@ -140,6 +195,8 @@ int wmain(int argc, wchar_t **argv) {
     for (int i = 1; i + 1 < argc; i += 2) {
         if (wcscmp(argv[i], L"--input") == 0) input = argv[i + 1];
         else if (wcscmp(argv[i], L"--input-handle") == 0) input_handle = argv[i + 1];
+        else if (wcscmp(argv[i], L"--member") == 0) member = argv[i + 1];
+        else if (wcscmp(argv[i], L"--list-members") == 0) list = 1;
         else if (wcscmp(argv[i], L"--now") == 0) now_s = argv[i + 1];
         else if (wcscmp(argv[i], L"--impl") == 0) impl_s = argv[i + 1];
         else if (wcscmp(argv[i], L"--call-graph") == 0) call_graph = wcscmp(argv[i + 1], L"1") == 0;
@@ -183,10 +240,12 @@ int wmain(int argc, wchar_t **argv) {
     } else {
         lrc = qs_input_load_file(input, 0, &inp);
     }
+    const char *why = lrc == QS_RC_OK ? open_member(member, &inp) : load_reason(lrc);
+    if (list) return why ? QS_WORKER_EXIT_IO : send_members(&inp);
     qs_analysis *a = (qs_analysis *)calloc(1, sizeof *a);
     if (a == NULL) return QS_WORKER_EXIT_NOMEM;
     qs_analyze_opts aopts = {call_graph};
-    qs_rc rc = qs_analyze_ex(lrc == QS_RC_OK ? &inp : NULL, lrc == QS_RC_OK ? NULL : load_reason(lrc), &db, impl,
+    qs_rc rc = qs_analyze_ex(why ? NULL : &inp, why, &db, impl,
                              &aopts, a);
     if (rc == QS_RC_NO_MEMORY) return QS_WORKER_EXIT_NOMEM;
     if (rc != QS_RC_OK) return QS_WORKER_EXIT_INTERNAL;

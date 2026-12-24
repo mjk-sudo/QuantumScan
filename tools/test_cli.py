@@ -407,6 +407,56 @@ def main():
         r = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, os.path.join(rd, "json")], capture_output=True, text=True)
         check("key and ELF reports follow the schema", r.returncode == 0, r.stdout[-300:])
 
+        # --- archives: members are scanned, each with its own report (SPEC D58) ---
+        import io, zipfile
+        ad = os.path.join(work, "arch"); os.mkdir(ad)
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w", 8) as z:
+            z.writestr("k/in.pem", pem)
+        level = inner.getvalue()
+        with zipfile.ZipFile(os.path.join(ad, "a.jar"), "w", 8) as z:
+            z.writestr("k/a.pem", pem); z.writestr("n.txt", b"x"); z.writestr("in.zip", level); z.writestr("../..\\up:x.pem", pem); z.writestr("A.class", b"\xCA\xFE\xBA\xBE1")
+        for i in range(5):  # the archive on disk is level 1; members of level 5 are not opened
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w") as z:
+                z.writestr("deep%d.zip" % i, level)
+            level = b.getvalue()
+        with open(os.path.join(ad, "deep.zip"), "wb") as f:
+            f.write(level)
+        raw = open(os.path.join(ad, "a.jar"), "rb").read()
+        at = raw.rindex(b"k/a.pem") - 46 + 16  # the CRC in the directory
+        with open(os.path.join(ad, "bad.zip"), "wb") as f:
+            f.write(raw[:at] + bytes([raw[at] ^ 1]) + raw[at + 1:])
+        with open(os.path.join(ad, "fake.zip"), "wb") as f:
+            f.write(b"no archive")
+
+        def arch(args, name):
+            rd = os.path.join(work, name)
+            rc, out, err = run(["--db", DB, "--report-dir", rd] + args, state)
+            got = {}
+            for n in sorted(os.listdir(os.path.join(rd, "json"))):
+                with open(os.path.join(rd, "json", n), encoding="utf-8") as f:
+                    r = json.load(f)
+                got[r["run_metadata"]["input_path"].replace(ad + "\\", "")] = (r["canonical"]["result"], len(r["canonical"]["findings"]))
+            return rc, out, got, rd
+        rc, out, got, rd = arch([os.path.join(ad, "a.jar")], "out_a1")
+        want = {"a.jar": ("PARTIAL", 0), "a.jar!\\k\\a.pem": ("COMPLETE", 1), "a.jar!\\in.zip": ("COMPLETE", 0), "a.jar!\\in.zip!\\k\\in.pem": ("COMPLETE", 1),
+                "a.jar!\\..\\..\\up_x.pem": ("COMPLETE", 1)}
+        check("archive: every member has its own report", rc == 2 and got == want, f"rc={rc} {got}")
+        check("archive: what was not read is said", "1 Java class file(s) are not read" in out, out[-600:])
+        r = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, os.path.join(rd, "json")], capture_output=True, text=True)
+        check("archive reports follow the schema", r.returncode == 0, r.stdout[-300:])
+        check("archive: nothing is written outside the report folder", not os.path.exists(os.path.join(work, "up_x.pem")) and sorted(os.listdir(ad)) ==
+              ["a.jar", "bad.zip", "deep.zip", "fake.zip"], str(os.listdir(ad)))
+        rc, out, got, _ = arch([os.path.join(ad, "deep.zip")], "out_a2")
+        check("archive: nested too deep is a warning, not silence", rc == 2 and len(got) == 4 and "1 archive(s) have members that are NOT covered" in out, f"rc={rc} {got} {out[-500:]}")
+        rc, out, got, _ = arch([os.path.join(ad, "bad.zip")], "out_a3")
+        check("archive: a damaged member is a failure", rc == 3 and got["bad.zip!\\k\\a.pem"] == ("FAILED", 0) and got["bad.zip!\\in.zip!\\k\\in.pem"] == ("COMPLETE", 1), f"rc={rc} {got}")
+        rc, out, got, _ = arch(["--recurse", ad], "out_a4")
+        check("archives are found by --recurse", rc == 3 and got.get("a.jar!\\k\\a.pem") == ("COMPLETE", 1) and got.get("fake.zip") == ("UNSUPPORTED", 0), f"rc={rc} {got}")
+        rc, out, err = run(["--db", DB, "--recurse", "--no-archives", ad], state)
+        check("--no-archives leaves them out", rc == 3 and "[1/" not in out, f"rc={rc}")
+
         # --- paths longer than Windows' old limit of 260 characters, and long file names ---
         deep = os.path.join(work, "long", *["d" * 60] * 5)
         os.makedirs("\\\\?\\" + deep)
@@ -423,7 +473,7 @@ def main():
         check("recurse on a missing folder fails", rc == 3, f"rc={rc}")
         os.mkdir(os.path.join(work, "empty"))
         rc, _, err = run(["--db", DB, "--recurse", os.path.join(work, "empty")], state)
-        check("recurse on an empty folder is not a clean result", rc == 3 and "no program files" in err, f"rc={rc} {err[-200:]}")
+        check("recurse on an empty folder is not a clean result", rc == 3 and "no program, key" in err, f"rc={rc} {err[-200:]}")
         rc, _, err = run(["--db", DB, "--html", os.path.join(work, "no_dir", "x.html"), plain], state)
         check("unwritable --html is refused before scanning", rc == 64 and "cannot write" in err, f"rc={rc}")
 

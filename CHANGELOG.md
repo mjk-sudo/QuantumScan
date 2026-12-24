@@ -9,6 +9,8 @@ First version meant for use outside the project.
 **Reads** 64-bit, 32-bit and .NET Windows programs; UPX and many other packed files, without running them; key and
 certificate files; Linux ELF programs and libraries by their function names, constants and keys (always PARTIAL).
 
+Programs and keys inside ZIP archives (.zip, .jar, .whl, .nupkg, .msix and others) are read too, in memory; Java classes are not.
+
 **Finds** RSA, DH, DSA, ECDH, ECDSA, X25519 and Ed25519 by Windows API names, function names, object
 identifiers, curve constants, .NET and BouncyCastle calls; the algorithm and key size passed to Windows key
 functions; stored keys and certificates with their size (PEM, DER, Windows blobs, OpenSSH); encrypted keys and

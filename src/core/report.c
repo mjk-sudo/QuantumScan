@@ -175,7 +175,7 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     if (in->format && strcmp(in->format, "ELF") == 0)
         for (size_t i = 0; i < sizeof k_performed_elf / sizeof k_performed_elf[0]; i++) qs_json_str(j, k_performed_elf[i]);
     else if (in->format)
-        qs_json_str(j, k_performed_key[0]);
+        qs_json_str(j, strcmp(in->format, "ARCHIVE") == 0 ? "ARCHIVE_MEMBER_LIST" : k_performed_key[0]);
     else
         for (size_t i = 0; i < sizeof k_performed / sizeof k_performed[0]; i++) qs_json_str(j, k_performed[i]);
     qs_json_arr_end(j);

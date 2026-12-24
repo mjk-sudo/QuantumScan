@@ -25,7 +25,7 @@ import sys
 
 def main():
     dbg, out = sys.argv[1], sys.argv[2]
-    for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx", "emu", "gate", "inventory"):
+    for sub in ("pe", "db", "proto", "der", "cbom", "x86", "upx", "emu", "gate", "inventory", "zip"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
     n_pe = 0
@@ -35,6 +35,17 @@ def main():
     for f in glob.glob(os.path.join(dbg, "test_out", "other_*.bin")):  # ELF files and a certificate (test_other_files)
         shutil.copy(f, os.path.join(out, "pe", os.path.basename(f)))
         n_pe += 1
+
+    for f in glob.glob(os.path.join(dbg, "test_out", "other_zip.bin")):  # fuzz_zip.c: selector byte; member lists for fuzz_worker_proto
+        data = open(f, "rb").read()
+        open(os.path.join(out, "zip", "archive"), "wb").write(b"\0" + data)
+        import zipfile, zlib
+        for i, x in enumerate(zipfile.ZipFile(f).infolist()):
+            if x.compress_type == 8:
+                at = x.header_offset + 30 + len(x.filename)
+                open(os.path.join(out, "zip", f"deflate{i}"), "wb").write(bytes([128, 16]) + data[at:at + x.compress_size])
+        rec = b"\3\0\0\0\1\5\0a.exe" + b"\4\0\0\0\2\5\0b.zip"
+        open(os.path.join(out, "proto", "members"), "wb").write(b"QSA1" + len(rec).to_bytes(4, "little") + rec + b"QEND")
 
     for f in glob.glob(os.path.join(dbg, "test_out", "upx_*.bin")):  # selector byte, then the input (fuzz_upx.c)
         data = open(f, "rb").read()

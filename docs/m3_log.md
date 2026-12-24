@@ -684,3 +684,11 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - 380 Windows and Git files: only the 4 that D55 had already changed differ from the older build.
 - Full tests: Debug 49, Release 45, ASan 49, dist 49 pass; corpus 48/48, UPX pairs 65/65; 38 reports and 38 CBOMs of the zip build valid.
 - Fuzzing of caf2502, 5 minutes per harness (battery at 20 %): fuzz_pe 25,354 inputs (84/s), fuzz_worker_proto 2,730,590; 0 crashes. 30 minutes per harness afterwards, same build: fuzz_pe 124,461 inputs (69/s), fuzz_worker_proto 24,928,066; 0 crashes, 0 timeouts, slowest input under 1 s.
+
+## 2026-12-24: ZIP archives (D58)
+
+- 194 real archives on this PC (nupkg, msix, zip, appx, jar, whl; 229 MB): the 2,137 members read, their names and SHA-256 equal those of Python's zipfile (tools/check_zip.py), 0 differences. All 2,331 reports valid. 575 members had findings that were invisible before.
+- test_zip: 8 tests (guard page: every cut and every changed byte; bombs; zip64; hand-made DEFLATE blocks). Planted bugs: 32 of 47 caught; the 15 others are double checks, a speed table entry, or guards that only a memory checker sees. fuzz_zip is new.
+- Debug 50 of 50, command line 159 of 159; 380 Windows and Git files as before.
+- Fuzzing, 60 s: fuzz_zip 108,613, fuzz_worker_proto 145,817, fuzz_pe 3,096 inputs (an ASan build ran at the same time), 0 crashes.
+- Not read: Java classes, .msi, .7z, .tar, methods other than stored and DEFLATE.
