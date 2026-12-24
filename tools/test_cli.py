@@ -469,6 +469,34 @@ def main():
         check("archive: a damaged member is a failure", rc == 3 and got["bad.zip!\\k\\a.pem"] == ("FAILED", 0) and got["bad.zip!\\in.zip!\\k\\in.pem"] == ("COMPLETE", 1), f"rc={rc} {got}")
         rc, out, got, _ = arch(["--recurse", ad], "out_a4")
         check("archives are found by --recurse", rc == 3 and got.get("a.jar!\\k\\a.pem") == ("COMPLETE", 1) and got.get("fake.zip") == ("UNSUPPORTED", 0), f"rc={rc} {got}")
+        # container image: layers have no extension; more than 20 files are shown in short; one CBOM for the scan (SPEC D67, D68)
+        import gzip, tarfile
+        def tar(members):
+            b = io.BytesIO()
+            with tarfile.open(fileobj=b, mode="w") as t:
+                for nm, x in members:
+                    ti = tarfile.TarInfo(nm); ti.size = len(x); t.addfile(ti, io.BytesIO(x))
+            return b.getvalue()
+        cd = os.path.join(work, "image"); os.mkdir(cd)
+        with open(os.path.join(cd, "i.tar"), "wb") as f:
+            f.write(tar([("blobs/sha256/aa", gzip.compress(tar([("etc/%02d.pem" % i, pem) for i in range(25)] + [("etc/none.pem", b"")]))),
+                         ("blobs/sha256/bb", b"\x28\xB5\x2F\xFD" + bytes(40)), ("blobs/sha256/cc", b'{"config": 1}')]))
+        cb = os.path.join(work, "image.cdx.json")
+        rc, out, err = run(["--db", DB, "--cbom", cb, os.path.join(cd, "i.tar")], state)
+        check("container image: layers are opened, a zstd layer is not passed over", rc == 2 and out.count("       ED25519") >= 25 and "i.tar\n       PARTIAL (see the report)" in out, f"rc={rc} {out[-900:]}")
+        check("many files: one table, no evidence lines", "files per algorithm" in out and "evidence=" not in out and out.count("\n") < 90, out[-900:])
+        doc = json.load(open(cb, encoding="utf-8"))
+        check("one CBOM holds every file of the scan", len([c for c in doc["components"] if c["type"] == "file" and c.get("components")]) == 25, str(len(doc["components"])))
+        r = subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(VALIDATOR), "validate_cbom.py"), os.path.join(os.path.dirname(SCHEMA), "cyclonedx-1.6.2"), cb], capture_output=True, text=True)
+        check("the CBOM of the scan is valid", r.returncode == 0, r.stdout[-400:])
+        rc, out2, err = run(["--db", DB, "--verbose", os.path.join(cd, "i.tar")], state)
+        check("--verbose prints the evidence of every file", out2.count("evidence=") >= 25 and "files per algorithm" not in out2, out2[-300:])
+        em = os.path.join(work, "empty_keys"); os.mkdir(em)
+        open(os.path.join(em, "a.pem"), "wb").close()
+        with open(os.path.join(em, "b.pem"), "wb") as f:
+            f.write(pem)
+        rc, out, err = run(["--db", DB, "--recurse", em], state)
+        check("an empty key file does not fail a folder scan, and is counted", rc == 1 and "1 empty file(s) skipped" in out + err, f"rc={rc} {out[-300:]}{err}")
         # installers and the cabinet in them (SPEC D60); the file is made by test_cab
         md = os.path.join(work, "inst"); os.mkdir(md)
         shutil.copy(os.path.join(sys.argv[1], "test_out", "other_installer.bin"), os.path.join(md, "x.msi"))

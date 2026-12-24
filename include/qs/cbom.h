@@ -13,8 +13,8 @@
  *                       as an established use
  *   evidence.occurrences  up to QS_CBOM_MAX_OCCURRENCES evidence items per finding (file offset,
  *                       matched text as "symbol"); the number left out is a property
- *   nistQuantumSecurityLevel 0 only for families NIST IR 8547 (October 2026) lists as
- *                       quantum-vulnerable in Tables 2 and 4; omitted otherwise
+ *   nistQuantumSecurityLevel 0 for families NIST IR 8547 (October 2026, Tables 2 and 4) or
+ *                       OMB M-26-15 (June 2026, Appendix A) counts as quantum-vulnerable
  *   compositions        one entry, aggregate "unknown": the scan is best effort and absence of a
  *                       finding is not evidence of absence
  * No probabilities, confidences or scores are written. */
@@ -31,11 +31,18 @@ extern "C" {
 
 #define QS_CBOM_SPEC_VERSION "1.6"
 #define QS_CBOM_MAX_OCCURRENCES 64u
+#define QS_CBOM_SCAN_OCCURRENCES 8u
 
 /* serial: "urn:uuid:<36 chars lower-case>" or NULL to omit serialNumber.
  * On success returns 0 and *out holds the CBOM (caller calls qs_json_free).
  * On failure returns -1, *why names the reason (static string) and *out is freed. */
 int qs_cbom_from_report(const char *report, size_t len, const char *serial, qs_json *out, const char **why);
+
+/* SPEC D67: one CBOM for a whole scan. The document is the head, then one object per file separated by commas, then "]}":
+ * so a scan of any size is written file by file. A file is a component of type "file" that holds its findings as nested
+ * components, with at most QS_CBOM_SCAN_OCCURRENCES places each. number counts from 1. 0 = done, -1 = failed and *out freed. */
+int qs_cbom_scan_head(const char *serial, const char *utc, const char *version, const char *name, qs_json *out);
+int qs_cbom_scan_file(const char *report, size_t len, uint32_t number, const char *name, qs_json *out);
 
 /* Formats 16 random bytes as a version-4 UUID URN (RFC 9562 layout: version nibble 4,
  * variant bits 10). out must hold 46 bytes. */

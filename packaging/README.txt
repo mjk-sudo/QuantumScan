@@ -11,6 +11,9 @@ Command line
   quantumscan.exe --recurse --report-dir C:\out "C:\Program Files\SomeApp"
   quantumscan.exe --compare old.json new.json
 
+A container image (first: docker save -o image.tar NAME):
+  quantumscan.exe --report-dir C:\out image.tar
+
 As a build check (exit 4 = a finding that is neither allowed nor in the baseline)
   quantumscan.exe --recurse out\bin --write-baseline baseline.json
   quantumscan.exe --recurse out\bin --policy policy.json --baseline baseline.json --sarif out.sarif

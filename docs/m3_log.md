@@ -789,3 +789,14 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - 30-minute fuzzing of this version (fuzz_pe, fuzz_zip, fuzz_worker_proto) replaces the run of D63, which never started because the charger was not connected; it waits for the charger. 60 s runs: fuzz_pe 7,693, fuzz_zip 113,612, fuzz_worker_proto 739,660 inputs, 0 crashes.
 - Debug 55 of 55, Release 51 of 51, preview package 55 of 55, corpus 48 of 48.
 - ASan: 54 of 54; test_key_forms ran on battery power longer than its limit of 300 s and passed when run by itself without a limit (328 s, 521 objects, 0 wrong). Its limit is 900 s now.
+
+## 2026-12-25: large scans, container images, Linux machine code (D67 to D69)
+
+- **The package used like a buyer would**, on six real program folders. Every SUPPORTED finding was traced to its evidence (imports, call arguments, functions, parsed keys); no false one was seen. What got in the way: 4,037 terminal lines for E:\Git (now 161), exit 3 for a whole folder because of an empty .pem file, no single CBOM, container layers not opened.
+- **Container image** (S80): 275 programs and keys in the layers by Python's own tarfile and gzip, 275 scanned, 0 missed. 295 reports and the CBOM of the scan valid.
+- **ELF code:** 248 ELF files of Debian 13: 98.4% of the bytes in executable segments decoded. An independent reading of .eh_frame (`build/elf_truth.py`) finds 110,553 functions, none missing from the list; all 49 reported constants are at the reported place. `wg` (X25519 in its own code), missed before, is found. Among the ordinary programs: no finding and no big-number note.
+- ELF files can now be COMPLETE; before, they were always PARTIAL. A stripped, statically linked program without an unwind table (musl busybox) stays PARTIAL.
+- The report page listed all members of an image under the same cut-off name and opened on the first file; members now show their own name first, and scans of more than 20 files open on the overview.
+- 405 post-quantum assessments recomputed: 0 differences. 380-file regression: the same 8 differences as D62. Corpus 48 of 48.
+- Planted bugs in the new code: 29 of 41 caught at first, 37 of 41 after more tests; one of the rest is checked twice, three only limit work.
+- Fuzzing, 60 s: fuzz_pe 7,462, fuzz_zip 135,437 inputs, 0 crashes.

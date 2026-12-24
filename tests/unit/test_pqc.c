@@ -261,7 +261,7 @@ static void print_line(void) {
     QS_CHECK(strstr(out, "ECDH                   key establishment (named in evidence) | P-256 128-bit, P-521 256-bit | "
                          "NIST: deprecated after 2030, disallowed after 2035 | HNDL risk | use ML-KEM (FIPS 203)\n") != NULL);
     QS_CHECK(strstr(out, "RSA                    digital signature (named in evidence) or key establishment |") != NULL);
-    QS_CHECK(strstr(out, "DSA                    digital signature | NIST IR 8547: not named | use ML-DSA (FIPS 204)\n") != NULL);
+    QS_CHECK(strstr(out, "DSA                    digital signature | NIST IR 8547: not named; OMB M-26-15: quantum-vulnerable | use ML-DSA (FIPS 204)\n") != NULL);
     QS_CHECK(strstr(out, "X25519                 key establishment (named in evidence) | Curve25519 ~128-bit") != NULL);
     QS_CHECK(strstr(out, "| HNDL if key exchange |") != NULL);
     QS_CHECK(strstr(out, "use ML-KEM (FIPS 203) / ML-DSA (FIPS 204)\n") != NULL);

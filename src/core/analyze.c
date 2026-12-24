@@ -14,6 +14,7 @@
 #include "qs/pe_security.h"
 #include "qs/numscan.h"
 #include "qs/elf.h"
+#include "qs/elf_code.h"
 #include "qs/zip.h"
 #include "qs/keystore.h"
 #include "qs/rsakey.h"
@@ -554,7 +555,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
 
     /* SPEC D54: functions of a Go program by name; the first one of each name */
     qs_go_table go;
-    if (rc == QS_RC_OK && !budget_hit && !elf && qs_go_find(f, &a->pe, &go)) {
+    if (rc == QS_RC_OK && !budget_hit && (!elf || a->pe.num_sections) && qs_go_find(f, &a->pe, &go)) {
         uint8_t *seen = (uint8_t *)calloc((size_t)db->n + 1, 1);
         if (!seen) rc = QS_RC_NO_MEMORY;
         char name[QS_GO_MAX_NAME];
@@ -986,6 +987,67 @@ static qs_rc java_classes(qs_analysis *a, qs_buf f, qs_zip *z) {
 }
 
 /* SPEC D56: a file that is not a Windows program. *done = 0 when it is not a kind that can be read. */
+static void watch_immediates(qs_analysis *a, const qs_sigdb *db, qs_code_limits *lim) {
+    for (uint32_t i = 0; i < db->n && a->n_imm_watch < QS_SIGDB_MAX_IMMEDIATES; i++) {
+        const qs_db_entry *e = &db->entries[i];
+        if (e->kind != QS_PK_IMMEDIATE || e->pattern_len != 8) continue;
+        uint64_t v = 0;
+        for (int k = 0; k < 8; k++) v |= (uint64_t)e->pattern[k] << (8 * k);
+        a->imm_watch[a->n_imm_watch] = v;
+        a->imm_entry[a->n_imm_watch++] = e;
+    }
+    lim->imm_watch = a->imm_watch;
+    lim->n_imm_watch = a->n_imm_watch;
+}
+
+static qs_rc keep_bignum(qs_analysis *a, const qs_code_result *code) {
+    qs_json bj;
+    qs_json_init(&bj, 0, 0);
+    qs_rc rc = qs_bn_write(&bj, &code->bn);
+    if (rc == QS_RC_OK) rc = qs_json_finish(&bj);
+    if (rc == QS_RC_OK) {
+        a->bignum_json = (char *)malloc(bj.len + 1);
+        if (a->bignum_json) memcpy(a->bignum_json, bj.buf, bj.len + 1), a->bignum_len = bj.len;
+        else rc = QS_RC_NO_MEMORY;
+    }
+    qs_json_free(&bj);
+    return rc;
+}
+
+/* SPEC D69: *have = 1 if the machine code was decoded; a->pe then holds the layout of the segments, for this analysis only */
+static qs_rc elf_machine_code(qs_analysis *a, qs_buf f, const qs_elf *elf, const qs_sigdb *db, const qs_scan_impl *impl, qs_code_result *code, int *have) {
+    qs_elf_code ec;
+    int k = qs_elf_code_open(f, elf, &a->pe, &ec);
+    *have = 0;
+    if (k <= 0) {
+        memset(&a->pe, 0, sizeof a->pe);
+        if (k < 0) return QS_RC_NO_MEMORY;
+        return qs_model_add_coverage(&a->m, QS_STAGE_INSTRUCTIONS, QS_COV_UNANALYZED, QS_CR_NOT_IMPLEMENTED, 0, 0,
+                                     elf->machine == 62 ? "no loadable x86-64 code in this ELF file" : "machine code of ELF files is read for x86-64 only");
+    }
+    qs_code_limits lim = qs_code_limits_default();
+    watch_immediates(a, db, &lim);
+    lim.find_bignum = 1, lim.roots = ec.roots, lim.n_roots = ec.n_roots, lim.follow_addresses = 1;
+    qs_rc rc = qs_code_analyze(f, &a->pe, NULL, &ec.funcs, strcmp(qs_impl_name(impl), "scalar-masm") == 0, &lim, code);
+    if (rc == QS_RC_OK) {
+        *have = 1;
+        rc = keep_bignum(a, code);
+        char text[400];
+        /* without a list of functions, code that only pointers in data lead to is not found */
+        int known = ec.unwind_table || elf->sym.n;
+        /* a packed or encrypted program: most of its "code" is not code yet */
+        int mostly = code->code_bytes < 4096 || code->decoded_bytes * 2 >= code->code_bytes;
+        snprintf(text, sizeof text, "%llu instructions (%llu from the entry point and exported functions), %llu of %llu bytes in executable segments; %u functions listed%s; %u indirect jumps/calls not resolved",
+                 (unsigned long long)code->insns, (unsigned long long)code->insns_reachable, (unsigned long long)code->decoded_bytes, (unsigned long long)code->code_bytes,
+                 ec.funcs.n, known ? "" : " (no unwind table or symbols: code reached only through pointers in data is missed)", code->indirect);
+        if (rc == QS_RC_OK)
+            rc = qs_model_add_coverage(&a->m, QS_STAGE_INSTRUCTIONS, code->budget_hit || !known || !mostly ? QS_COV_PARTIAL : QS_COV_ANALYZED,
+                                       code->budget_hit ? QS_CR_BUDGET_EXHAUSTED : !mostly ? QS_CR_OPAQUE : known ? QS_CR_NONE : QS_CR_UNRESOLVED_INDIRECT, 0, 0, text);
+    }
+    qs_elf_code_free(&ec);
+    return rc;
+}
+
 static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl, int *done) {
     qs_model *m = &a->m;
     qs_pe_security sec;
@@ -1007,9 +1069,18 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const q
         snprintf(text, sizeof text, "ELF: %u dynamic and %u other symbols%s", elf.dyn.n, elf.sym.n,
                  !elf.sections ? "; no section table" : elf.sym.present ? "" : "; stripped, so its own functions have no names");
         rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED, partial ? QS_CR_MALFORMED : QS_CR_NONE, 0, 0, text);
-        if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, NULL, &clr, &t, NULL, 0, &elf);
+        qs_code_result code;
+        memset(&code, 0, sizeof code);
+        int have = 0;
+        if (rc == QS_RC_OK) rc = elf_machine_code(a, f, &elf, db, impl, &code, &have);
+        if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have ? &code : NULL, &clr, &t, NULL, 0, &elf);
+        qs_code_free(&code);
         free(pk);
-        if (rc == QS_RC_OK) rc = qs_model_add_coverage(m, QS_STAGE_INSTRUCTIONS, QS_COV_UNANALYZED, QS_CR_NOT_IMPLEMENTED, 0, 0, "machine code of ELF files is not read");
+        for (uint32_t i = 0; i < m->n_ev; i++) { /* places in the report are file offsets: ELF has no RVAs or PE sections */
+            m->ev[i].loc.validity &= QS_LOC_HAS_FILE_OFFSET;
+            m->ev[i].loc.rva = 0, m->ev[i].loc.section_id = QS_SECTION_NONE;
+        }
+        memset(&a->pe, 0, sizeof a->pe);
         return rc == QS_RC_OK ? finish(a) : rc;
     }
     if (qs_zip_is(f)) { /* SPEC D58: the members are analysed one by one, each with its own report */
@@ -1183,17 +1254,8 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     if (rc == QS_RC_OK && !arm) {
         int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0;
         /* SPEC D23: the DB's IMMEDIATE entries are matched on decoded instructions */
-        for (uint32_t i = 0; i < db->n && a->n_imm_watch < QS_SIGDB_MAX_IMMEDIATES; i++) {
-            const qs_db_entry *e = &db->entries[i];
-            if (e->kind != QS_PK_IMMEDIATE || e->pattern_len != 8) continue;
-            uint64_t v = 0;
-            for (int k = 0; k < 8; k++) v |= (uint64_t)e->pattern[k] << (8 * k);
-            a->imm_watch[a->n_imm_watch] = v;
-            a->imm_entry[a->n_imm_watch++] = e;
-        }
         qs_code_limits lim = qs_code_limits_default();
-        lim.imm_watch = a->imm_watch;
-        lim.n_imm_watch = a->n_imm_watch;
+        watch_immediates(a, db, &lim);
         lim.record_calls = want_cg || qs_pe_is32(&a->pe); /* 32-bit: call targets are the function starts */
         qs_df_import *dfi = NULL;
         rc = qs_df_imports(&t, &dfi, &lim.n_df_imports);
@@ -1222,16 +1284,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
         }
         if (rc == QS_RC_OK) {
             have_code = 1;
-            qs_json bj;
-            qs_json_init(&bj, 0, 0);
-            rc = qs_bn_write(&bj, &code.bn);
-            if (rc == QS_RC_OK) rc = qs_json_finish(&bj);
-            if (rc == QS_RC_OK) {
-                a->bignum_json = (char *)malloc(bj.len + 1);
-                if (a->bignum_json) memcpy(a->bignum_json, bj.buf, bj.len + 1), a->bignum_len = bj.len;
-                else rc = QS_RC_NO_MEMORY;
-            }
-            qs_json_free(&bj);
+            rc = keep_bignum(a, &code);
         }
         if (rc == QS_RC_OK) {
             a->heat_code = 1;

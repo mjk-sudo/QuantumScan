@@ -38,7 +38,7 @@ static const char *const k_not_performed[] = {
     "RUNTIME_OBSERVATION", "NON_ASCII_STRINGS", "SIGNATURE_VALIDITY"};
 
 static const char *const k_performed_key[] = {"RSA_KEY_AND_CERTIFICATE_SIZES"};
-static const char *const k_performed_elf[] = {"ELF_SYMBOL_NAMES", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "RSA_KEY_AND_CERTIFICATE_SIZES"};
+static const char *const k_performed_elf[] = {"ELF_SYMBOL_NAMES", "X86_64_INSTRUCTION_DECODING", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "RSA_KEY_AND_CERTIFICATE_SIZES"};
 
 /* YYYYMMDDhhmmss -> RFC 3339 */
 static void utc(qs_json *j, const char *key, uint64_t v) {

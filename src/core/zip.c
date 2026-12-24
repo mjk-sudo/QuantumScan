@@ -190,6 +190,9 @@ qs_zip_kind qs_zip_kind_of(const uint8_t *b, uint32_t got, const uint8_t *name, 
     if (got >= 3 && b[0] == 0x1F && b[1] == 0x8B && b[2] == 8)
         for (size_t i = 0; i < sizeof GZ / sizeof *GZ; i++)
             if (ends(name, len, GZ[i])) return QS_ZK_ARCHIVE;
+    if (qs_gz_holds_tar((qs_buf){b, got})) return QS_ZK_ARCHIVE; /* SPEC D68 */
+    /* archives of kinds that are not opened (zstd, xz, 7z, rar): what they hold must not be passed over in silence */
+    if (got >= 6 && (memcmp(b, "\x28\xB5\x2F\xFD", 4) == 0 || memcmp(b, "\xFD" "7zXZ\0", 6) == 0 || memcmp(b, "7z\xBC\xAF\x27\x1C", 6) == 0 || memcmp(b, "Rar!\x1A\x07", 6) == 0)) return QS_ZK_UNREADABLE;
     if (got >= 4 && (memcmp(b, "\xFE\xED\xFE\xED", 4) == 0 || memcmp(b, "\xCE\xCE\xCE\xCE", 4) == 0) && got >= 12 && b[4] == 0 && b[5] == 0 && b[6] == 0) return QS_ZK_FILE; /* SPEC D64 */
     if (got >= 8 && memcmp(b, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) == 0) /* also the format of old Office documents */
         return ends(name, len, ".msi") || ends(name, len, ".msp") || ends(name, len, ".msm") ? QS_ZK_ARCHIVE : QS_ZK_OTHER;

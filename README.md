@@ -43,6 +43,8 @@ quantumscan.exe --db m1.qsdb C:\Windows\System32\bcrypt.dll
 | `--no-archives` | do not look inside archives (.zip, .jar, .whl, .nupkg, .msix, .msi, .cab, .tar, .tar.gz, ...) |
 | `--recurse` | a folder argument stands for every program file below it (`.exe`, `.dll`, `.sys`, `.pyd`, `.node`, `.ocx`, `.cpl`, `.scr`, `.drv`, `.ax`, `.acm`, `.efi`, `.com`) |
 | `--html FILE` | only the self-contained HTML page |
+| `--cbom FILE` | one CycloneDX 1.6 CBOM for the whole scan (`--report-dir` writes it as `cbom-all.cdx.json`) |
+| `--verbose` | the evidence of every file, also for more than 20 files (otherwise one line per file and a table) |
 | `--jobs N` | files analysed at the same time (default: from CPU count and free memory); same output for any N |
 | `--json-dir DIR` / `--jsonl` | a JSON report per file (always with a coverage **heatmap**) |
 | `--cbom-dir DIR` | a CycloneDX 1.6 CBOM per file |

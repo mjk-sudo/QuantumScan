@@ -9,6 +9,8 @@ extern "C" {
 int qs_tar_is(qs_buf f); /* first header has the ustar magic and a correct checksum */
 int qs_gz_is(qs_buf f);
 qs_rc qs_tar_open(qs_buf f, qs_zip *z);
+/* SPEC D68: f is the beginning of a file. 1 if it is gzip whose content begins like a tar archive, as the layers of container images do. */
+int qs_gz_holds_tar(qs_buf f);
 qs_rc qs_gz_open(qs_buf f, qs_zip *z); /* one member; kind UNREADABLE when it is not one complete stream within the limits */
 #ifdef __cplusplus
 }

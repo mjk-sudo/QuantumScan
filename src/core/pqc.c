@@ -87,16 +87,16 @@ typedef struct alg_info {
 static const alg_info ALGS[] = {
     {"RSA", "integer factorization", R_SIG | R_KE, 1, "Table 2 (RSA, FIPS 186) and Table 4 (RSA, SP 800-56B)"},
     {"FFDH", "finite-field discrete logarithm", R_KE, 1, "Table 4 (Finite Field DH and MQV, SP 800-56A)"},
-    {"DSA", "finite-field discrete logarithm", R_SIG, 0, "not in Table 2 (IR 8547 lists ECDSA, EdDSA and RSA signatures)"},
+    {"DSA", "finite-field discrete logarithm", R_SIG, 0, "not in Table 2 (IR 8547 lists ECDSA, EdDSA and RSA signatures); OMB M-26-15 Appendix A lists DSA as quantum-vulnerable"},
     {"ECDSA", "elliptic-curve discrete logarithm", R_SIG, 1, "Table 2 (ECDSA, FIPS 186)"},
     {"ECDH", "elliptic-curve discrete logarithm", R_KE, 1, "Table 4 (Elliptic Curve DH and MQV, SP 800-56A)"},
     {"EC_UNSPECIFIED", "elliptic-curve discrete logarithm", R_SIG | R_KE, 1,
      "Table 2 (ECDSA) or Table 4 (Elliptic Curve DH): same dates"},
     {"X25519", "elliptic-curve discrete logarithm", R_KE, 0,
-     "not named: Table 4 lists Elliptic Curve DH under SP 800-56A; X25519 is not named"},
+     "not named: Table 4 lists Elliptic Curve DH under SP 800-56A; OMB M-26-15 Appendix A counts the asymmetric algorithms it does not name as quantum-vulnerable"},
     {"ED25519", "elliptic-curve discrete logarithm", R_SIG, 1, "Table 2 (EdDSA, FIPS 186; RFC 8032)"},
     {"CURVE25519_UNSPECIFIED", "elliptic-curve discrete logarithm", R_SIG | R_KE, 0,
-     "Table 2 (EdDSA) if it is Ed25519; X25519 is not named"},
+     "Table 2 (EdDSA) if it is Ed25519; X25519 is not named, but OMB M-26-15 Appendix A counts it as quantum-vulnerable"},
 };
 
 static const alg_info *alg_lookup(const qs_jv *d, uint32_t n) {
@@ -328,7 +328,7 @@ void qs_pqc_print(FILE *f, const char *report_json, size_t len) {
         uint32_t n = qs_jv_get(&d, x, "nist_ir_8547"), li = n ? qs_jv_get(&d, n, "listed") : 0;
         if (qs_jv_get(&d, x, "already_disallowed")) fputs(" | NIST: already disallowed (below 112-bit)", f);
         else if (li && d.v[li].type == QS_JV_TRUE) fputs(" | NIST: deprecated after 2030, disallowed after 2035", f);
-        else fputs(" | NIST IR 8547: not named", f);
+        else fputs(" | NIST IR 8547: not named; OMB M-26-15: quantum-vulnerable", f);
         uint32_t h = qs_jv_get(&d, x, "harvest_now_decrypt_later");
         span hs = sp(&d, h);
         if (hs.n >= 7 && memcmp(hs.p, "applies", 7) == 0) fputs(hs.n > 8 && hs.p[8] == 'i' ? " | HNDL if key exchange" : " | HNDL risk", f);

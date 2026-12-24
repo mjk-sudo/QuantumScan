@@ -159,11 +159,12 @@ static void mapping(void) {
     uint32_t desc = qs_jv_get(&d, rsa, "description");
     QS_CHECK(desc && strstr(d.text + d.v[desc].off, "does not establish") != NULL);
 
-    /* DSA: not named in IR 8547, so no level is asserted */
+    /* DSA: not named in IR 8547, but in OMB M-26-15 */
     uint32_t dap = qs_jv_get(&d, qs_jv_get(&d, dsa, "cryptoProperties"), "algorithmProperties");
-    QS_CHECK(qs_jv_get(&d, dap, "nistQuantumSecurityLevel") == 0);
+    uint32_t dl = qs_jv_get(&d, dap, "nistQuantumSecurityLevel");
+    QS_CHECK(dl && d.v[dl].type == QS_JV_INT && d.v[dl].u == 0);
     QS_CHECK(prop_is(&d, dsa, "quantumscan:quantum_vulnerable_source",
-                     "not asserted: family not named in NIST IR 8547"));
+                     "OMB M-26-15 (June 2026) Appendix A Sec. 2 (DSA); not named in NIST IR 8547"));
     uint32_t comp = d.v[qs_jv_get(&d, 0, "compositions")].first;
     QS_CHECK(qs_jv_str_is(&d, qs_jv_get(&d, comp, "aggregate"), "unknown"));
     QS_CHECK(strstr(j.buf, "confidence") == NULL);

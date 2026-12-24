@@ -67,7 +67,7 @@
 #define EXIT_DB 65
 
 typedef struct opts {
-    const wchar_t *db, *json_dir, *worker, *fault, *state_dir, *cbom_dir, *dep_map, *html;
+    const wchar_t *db, *json_dir, *worker, *fault, *state_dir, *cbom_dir, *dep_map, *html, *cbom;
     const wchar_t *policy, *baseline, *write_baseline, *sarif;
     int jsonl;
     const wchar_t *impl;
@@ -80,6 +80,14 @@ typedef struct opts {
 } opts;
 
 static FILE *g_human; /* stdout, or stderr with --jsonl */
+/* SPEC D67: more than BRIEF_FROM inputs without --verbose: one line per file with something to say, details only in the reports */
+#define BRIEF_FROM 20
+static FILE *g_nul;
+static int g_verbose;
+static struct { char alg[24]; uint32_t sup, weak; } g_tally[16];
+static uint32_t g_tallied, g_quiet;
+static FILE *g_cbom; /* --cbom: one CBOM for the whole scan */
+static uint32_t g_cbom_n;
 static qs_gate g_gate;        /* --policy, --baseline, --write-baseline, --sarif (SPEC D40) */
 static int g_gate_on;
 static int g_no_archives;      /* --no-archives */
@@ -165,6 +173,7 @@ typedef struct file_list {
     uint32_t root;        /* rel for the paths being added */
     uint32_t unread_archives; /* archives of which some members could not be listed */
     uint32_t unread_dirs; /* folders that could not be listed: said aloud, never silently skipped */
+    uint32_t empty;      /* empty program and key files passed over */
     int reports; /* collect saved reports (*.json) instead of programs */
     int oom;
 } file_list;
@@ -319,6 +328,7 @@ static void list_dir(file_list *l, const wchar_t *dir, int depth) {
         } else {
             const wchar_t *e = wcsrchr(fd.cFileName, L'.');
             const wchar_t *so = wcsstr(fd.cFileName, L".so.");
+            if (!l->reports && !fd.nFileSizeLow && !fd.nFileSizeHigh) { l->empty += e && is_program(e); continue; } /* nothing in it to read */
             if (l->reports ? e && _wcsicmp(e, L".json") == 0
                            : (e && (is_program(e) || (!g_no_archives && is_archive(e)))) || ((!e || so || _wcsicmp(e, L".keystore") == 0) && fd.nFileSizeLow && !(fd.dwFileAttributes & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) && known_start(p)))
                 list_add(&files, p);
@@ -981,6 +991,43 @@ static void scan_one(const opts *o, const wchar_t *worker, const file_list *in, 
 
 /* Reports one analysed input: text, JSON, CBOM, HTML. Consumes the slot; returns the exit class. */
 /* rel: path relative to the scanned folder, NULL for a single file (its name is used). */
+/* One line per file: algorithms with SUPPORTED findings, then those with weak evidence only. Counts files per algorithm. */
+static void brief(const qs_report_view *v, const char *result, const char *path, uint32_t index, uint32_t total) {
+    const qs_jv *d = &v->doc;
+    char sup[300] = "", weak[300] = "";
+    uint32_t fs = qs_jv_get(d, v->canonical, "findings"), seen_s = 0, seen_w = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (uint32_t f = fs ? d->v[fs].first : 0; f; f = d->v[f].next) {
+            int s = qs_jv_str_is(d, qs_jv_get(d, f, "outcome"), "SUPPORTED");
+            char a[24];
+            uint32_t t = 0;
+            if (s != !pass) continue;
+            qs_jv_str_copy(d, qs_jv_get(d, f, "algorithm"), a, sizeof a);
+            while (t < g_tallied && strcmp(g_tally[t].alg, a) != 0) t++;
+            if (t == _countof(g_tally)) continue;
+            if (t == g_tallied) strcpy_s(g_tally[g_tallied++].alg, sizeof a, a);
+            if ((seen_s | seen_w) >> t & 1) continue;
+            char *l = s ? sup : weak;
+            size_t n = strlen(l);
+            snprintf(l + n, sizeof sup - n, "%s%s", n ? ", " : "", a);
+            if (s) seen_s |= 1u << t, g_tally[t].sup++;
+            else seen_w |= 1u << t, g_tally[t].weak++;
+        }
+    int done = strcmp(result, "COMPLETE") == 0;
+    if (!sup[0] && !weak[0] && done) { g_quiet++; return; }
+    char shown[2048]; /* container layers are named by 64 hex digits: 12 tell them apart */
+    size_t n = 0;
+    for (const char *p = path; *p && n + 1 < sizeof shown;) {
+        size_t h = strspn(p, "0123456789abcdef");
+        if (h == 64) memcpy(shown + n, p, n + 12 < sizeof shown ? 12 : 0), n += n + 12 < sizeof shown ? 12 : 0, p += 64;
+        else if (!h) shown[n++] = *p++;
+        else for (; h && n + 1 < sizeof shown; h--) shown[n++] = *p++;
+    }
+    shown[n] = 0;
+    fprintf(g_human, "[%u/%u] %s\n       %s%s%s%s%s%s\n", index, total, shown, sup, weak[0] ? (sup[0] ? "; weak evidence: " : "weak evidence: ") : "", weak,
+            done ? "" : sup[0] || weak[0] ? "; " : "", done ? "" : result, done ? "" : " (see the report)");
+}
+
 static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wchar_t *rel, uint32_t index, uint32_t total) {
     char host[256] = "?";
     wchar_t hw[128];
@@ -998,6 +1045,11 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
     size_t json_len = 0;
     int cls;
     char shown[3 * PATH_CAP];
+    FILE *all = g_human;
+    if (g_nul) {
+        if (fail) fprintf(g_human, "[%u/%u] %s\n       FAILED / %s (NOT a clean result)\n", index, total, shown_name(path8, shown, sizeof shown), fail);
+        g_human = g_nul;
+    }
     fprintf(g_human, "[%u/%u] %s\n", index, total, shown_name(path8, shown, sizeof shown));
     if (t->was_trimmed) fputs("  note: trailing path separator removed (the path names a file, not a folder)\n", g_human);
     if (fail) {
@@ -1074,8 +1126,11 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
         if (v.call_graph)
             fprintf(g_human, "  call graph: %u functions (%u reachable from entry/exports), %u edges\n", v.cg_functions,
                     v.cg_reachable, v.cg_edges);
+        g_human = all;
+        if (g_nul) brief(&v, v.result, shown_name(path8, shown, sizeof shown), index, total);
         qs_report_view_free(&v);
     }
+    g_human = all;
     free(t->w.out.buf);
     t->w.out.buf = NULL;
     if (json == NULL) {
@@ -1083,8 +1138,8 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
         g_gate.bad = 1;
         return 3;
     }
-    qs_pqc_print(g_human, json, json_len);
-    if (o->heatmap) qs_heatmap_print(g_human, json, json_len);
+    if (!g_nul) qs_pqc_print(g_human, json, json_len);
+    if (o->heatmap && !g_nul) qs_heatmap_print(g_human, json, json_len);
     if (g_gate_on) {
         const wchar_t *base = wcsrchr(full, L'\\');
         char r8[3 * PATH_CAP];
@@ -1136,6 +1191,22 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
             g_write_failed = 1;
             cls = cls < 3 ? 3 : cls;
         }
+    }
+    if (g_cbom) {
+        qs_json cf;
+        char *p8 = _strdup(path8);
+        for (char *q = p8; q && *q; q++)
+            if (*q == '\\') *q = '/';
+        if (p8 && qs_cbom_scan_file(json, json_len, index, p8, &cf) == 0) {
+            if (g_cbom_n++) fputs(",\n", g_cbom);
+            fwrite(cf.buf, 1, cf.len, g_cbom);
+            qs_json_free(&cf);
+        } else {
+            fprintf(g_human, "  (not in the CBOM of the scan: %s)\n", path8);
+            g_write_failed = 1;
+            cls = cls < 3 ? 3 : cls;
+        }
+        free(p8);
     }
     if (g_html) {
         const wchar_t *base = wcsrchr(full, L'\\');
@@ -1254,7 +1325,7 @@ static void expand_archives(file_list *l, const opts *o, const wchar_t *worker, 
             r.unread_archives++;
         }
     }
-    r.unread_dirs = l->unread_dirs, r.oom |= l->oom;
+    r.unread_dirs = l->unread_dirs, r.empty = l->empty, r.oom |= l->oom;
     for (uint32_t i = 0; i < l->n; i++) free(l->v[i]);
     free(l->v), free(l->rel), free(l->arc), free(l->member);
     *l = r;
@@ -1305,8 +1376,8 @@ static int scan_all(const opts *o, const wchar_t *worker, const db_ctx *dc, cons
 }
 
 static int print_usage(FILE *to) {
-    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom-dir DIR] [--call-graph] [--heatmap] [--dep-map FILE]\n"
-          "                   [--report-dir DIR] [--html FILE] [--recurse] [--no-archives] [--impl masm|c]\n"
+    fputs("usage: quantumscan [--db PATH] [--json-dir DIR | --jsonl] [--cbom FILE] [--cbom-dir DIR] [--call-graph] [--heatmap] [--dep-map FILE]\n"
+          "                   [--report-dir DIR] [--html FILE] [--recurse] [--no-archives] [--verbose] [--impl masm|c]\n"
           "                   [--sarif FILE] [--policy FILE [--baseline FILE]] [--write-baseline FILE]\n"
           "                   [--jobs N] [--timeout-ms N] [--mem-mb N] [--cpu-s N] [--state-dir DIR] FILE...\n"
           "exit: 0 complete, no SUPPORTED finding (NOT 'no crypto'); 1 SUPPORTED finding; 2 partial;\n"
@@ -1580,6 +1651,7 @@ int wmain(int argc, wchar_t **argv) {
         if (wcscmp(a, L"--heatmap") == 0) { o.heatmap = 1; continue; }
         if (wcscmp(a, L"--no-archives") == 0) { g_no_archives = 1; continue; }
         if (wcscmp(a, L"--recurse") == 0) { o.recurse = 1; continue; }
+        if (wcscmp(a, L"--verbose") == 0) { g_verbose = 1; continue; }
         if (val == NULL || wcsncmp(val, L"--", 2) == 0) {
             fwprintf(stderr, L"quantumscan: option %ls needs a value\n", a);
             return usage();
@@ -1587,6 +1659,7 @@ int wmain(int argc, wchar_t **argv) {
         if (wcscmp(a, L"--db") == 0) o.db = val;
         else if (wcscmp(a, L"--json-dir") == 0) o.json_dir = val;
         else if (wcscmp(a, L"--cbom-dir") == 0) o.cbom_dir = val;
+        else if (wcscmp(a, L"--cbom") == 0) o.cbom = val;
         else if (wcscmp(a, L"--dep-map") == 0) o.dep_map = val, o.call_graph = 1;
         else if (wcscmp(a, L"--html") == 0) o.html = val;
         else if (wcscmp(a, L"--sarif") == 0) o.sarif = val;
@@ -1649,7 +1722,7 @@ int wmain(int argc, wchar_t **argv) {
         return 3;
     }
 
-    static wchar_t rd_json[MAX_PATH], rd_cbom[MAX_PATH], rd_dep[MAX_PATH], rd_html[MAX_PATH];
+    static wchar_t rd_all[MAX_PATH], rd_json[MAX_PATH], rd_cbom[MAX_PATH], rd_dep[MAX_PATH], rd_html[MAX_PATH];
     if ((o.json_dir && !folder(L"--json-dir", o.json_dir)) || (o.cbom_dir && !folder(L"--cbom-dir", o.cbom_dir))) return EXIT_USAGE;
     if (report_dir) {
         if (wcslen(report_dir) > MAX_PATH - 32) {
@@ -1658,6 +1731,8 @@ int wmain(int argc, wchar_t **argv) {
         }
         swprintf(rd_json, MAX_PATH, L"%s\\json", report_dir);
         swprintf(rd_cbom, MAX_PATH, L"%s\\cbom", report_dir);
+        swprintf(rd_all, MAX_PATH, L"%s\\cbom-all.cdx.json", report_dir);
+        if (!o.cbom) o.cbom = rd_all;
         swprintf(rd_dep, MAX_PATH, L"%s\\dependency-map.json", report_dir);
         swprintf(rd_html, MAX_PATH, L"%s\\report.html", report_dir);
         CreateDirectoryW(report_dir, NULL); /* may exist; the two below tell whether it is usable */
@@ -1739,9 +1814,42 @@ int wmain(int argc, wchar_t **argv) {
         free(dbb);
         return EXIT_USAGE;
     }
+    if (o.cbom) {
+        unsigned char rnd[16];
+        char serial[46], utc[32], what[3 * PATH_CAP];
+        qs_json h;
+        int have = BCryptGenRandom(NULL, rnd, sizeof rnd, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+        if (have) qs_cbom_uuid_urn(rnd, serial);
+        utc_now(utc, sizeof utc);
+        to_utf8(files[0], what, sizeof what);
+        if (_wfopen_s(&g_cbom, o.cbom, L"wb") != 0) g_cbom = NULL;
+        if (!g_cbom || qs_cbom_scan_head(have ? serial : NULL, utc, qs_version_string(), what, &h) != 0) {
+            fprintf(stderr, "quantumscan: cannot write the CBOM %ls\n", o.cbom);
+            return EXIT_USAGE;
+        }
+        fwrite(h.buf, 1, h.len, g_cbom);
+        qs_json_free(&h);
+    }
+    if (in.n > BRIEF_FROM && !g_verbose) {
+        if (fopen_s(&g_nul, "NUL", "w") != 0) g_nul = NULL;
+    }
     uint32_t per_class[4] = {0};
     int sw = scan_all(&o, worker, &dc, &in, per_class);
     if (sw > worst) worst = sw;
+    if (g_cbom) {
+        int bad = fputs("]}\n", g_cbom) < 0 || ferror(g_cbom);
+        if (fclose(g_cbom) != 0 || bad) {
+            fprintf(g_human, "CBOM of the scan: NOT written completely\n");
+            worst = 3, g_write_failed = 1;
+        } else fprintf(g_human, "CBOM of the scan: %ls\n", o.cbom);
+    }
+    if (g_nul) {
+        fclose(g_nul), g_nul = NULL;
+        fprintf(g_human, "\nfiles per algorithm           SUPPORTED   weak evidence only\n");
+        for (uint32_t k = 0; k < g_tallied; k++) fprintf(g_human, "  %-24s %10u %20u\n", g_tally[k].alg, g_tally[k].sup, g_tally[k].weak);
+        fprintf(g_human, "%u file(s) without a finding are not listed above. --verbose prints the details of every file.\n", g_quiet);
+    }
+    if (in.empty) fprintf(g_human, "note: %u empty file(s) skipped\n", in.empty);
     if (in.n > 1)
         fprintf(g_human, "%u files: %u with a SUPPORTED finding, %u without, %u partial, %u failed or unsupported\n", in.n,
                 per_class[1], per_class[0], per_class[2], per_class[3]);

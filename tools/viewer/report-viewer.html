@@ -230,7 +230,7 @@ function addDoc(name, doc) {
   else if (doc.schema === "quantumscan-inventory/1" && Array.isArray(doc.hosts)) reports.push({ name, doc, kind: "inventory" });
   else return "not a QuantumScan report, inventory, dependency map or impact document.";
   renderList();
-  if (current === -1) show(0);
+  if (current === -1) { if (reports.filter(r => r.kind === "report").length > 20) showOverview(); else show(0); }
   return null;
 }
 document.getElementById("pick").addEventListener("change", e => readFiles(e.target.files));
@@ -245,7 +245,11 @@ function fileLabel(r) {
   if (r.kind === "inventory") return "Inventory (" + r.doc.hosts.length + " computers)";
   const p = r.doc.run_metadata && typeof r.doc.run_metadata.input_path === "string" ? r.doc.run_metadata.input_path : r.name;
   const at = p.indexOf("!\\"); /* a member of an archive (SPEC D58): keep the archive's name, so that equal file names stay apart */
-  if (at > 0) return p.slice(p.slice(0, at).search(/[^\\/]*$/));
+  if (at > 0) { /* the member's own name first: the list cuts long texts at the end */
+    const whole = p.slice(p.slice(0, at).search(/[^\\/]*$/)).replace(/([0-9a-f]{12})[0-9a-f]{52}/g, "$1\u2026").replace(/blobs\\sha256\\/g, "").replace(/!\\content(?=!)/g, "");
+    const cut = Math.max(whole.lastIndexOf("\\"), whole.lastIndexOf("/"));
+    return whole.slice(cut + 1) + " (" + whole.slice(0, cut).replace(/!$/, "") + ")";
+  }
   return p.split(/[\\/]/).pop();
 }
 
@@ -553,10 +557,10 @@ function heatmap(h) {
     el("div", { class: "heat" },
       el("span", { class: "row-label" }, "What the bytes are"), kinds,
       el("span", { class: "row-label" }, "Decoded code"), h.code_decoded ? decoded
-        : el("span", { class: "note" }, "Code was not decoded for this file (not an x64 or x86 PE image, or the scan stopped early)."),
+        : el("span", { class: "note" }, "No strip for this file: it is drawn for x64 and x86 Windows programs only. What was decoded is listed under coverage."),
       el("span", { class: "row-label" }, "Evidence"), evidence,
       el("span", { class: "row-label" }, "Not fully analyzed"), unanalyzed,
-      el("p", { class: "note" }, `${decodedTotal.toLocaleString()} bytes decoded as instructions; ${evTotal} evidence item(s) placed, ` +
+      el("p", { class: "note" }, `${h.code_decoded ? decodedTotal.toLocaleString() + " bytes decoded as instructions; " : ""}${evTotal} evidence item(s) placed, ` +
         `${supTotal} of them backing a SUPPORTED finding; ${unTotal.toLocaleString()} bytes not fully analyzed.`)),
     el("div", { class: "legend" }, ...HEAT_CLASSES.map(([, col, name]) => el("span", null, el("i", { style: "background:" + col }), name)),
       el("span", null, el("i", { style: "background:var(--supported)" }), "evidence for a SUPPORTED finding"),
@@ -748,12 +752,14 @@ function showOverview() {
 
   /* matrix: files x algorithms */
   const LW = 230, CW = 92, RH = 30, TOP = 46;
-  const W = LW + cols.length * CW, H = TOP + reps.length * RH + 4;
+  /* a large scan: rows for files with a finding only, and it says so */
+  const matrixRows = reps.length > 20 ? reps.filter(({ r }) => arr(r.doc.canonical.findings).length) : reps;
+  const W = LW + cols.length * CW, H = TOP + matrixRows.length * RH + 4;
   const m = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: W, class: "chart", role: "img",
     "aria-label": "Matrix of files and the algorithms found in each; the table below has the same data." });
   hatchDefs(m);
   cols.forEach((a, c) => m.append(txt(LW + c * CW + CW / 2, TOP - 12, ALG_SHORT[a] || a, "lbl head", "middle")));
-  reps.forEach(({ r, i }, row) => {
+  matrixRows.forEach(({ r, i }, row) => {
     const y = TOP + row * RH;
     if (row % 2 === 0) m.append(sv("rect", { x: 0, y, width: W, height: RH, class: "band" }));
     const name = fileLabel(r), t = txt(LW - 12, y + RH / 2 + 5, name.length > 30 ? name.slice(0, 29) + "…" : name, "lbl link", "end");
@@ -773,7 +779,8 @@ function showOverview() {
     });
   });
   const matrix = el("section", null, el("h3", null, "Which file holds which algorithm"),
-    el("p", { class: "note" }, "The number in a cell is the evidence count. Hover a cell for details; click a file to open its report."),
+    el("p", { class: "note" }, "The number in a cell is the evidence count. Hover a cell for details; click a file to open its report." +
+      (matrixRows.length < reps.length ? ` ${reps.length - matrixRows.length} file(s) without a finding are not shown here; they are in the list on the left.` : "")),
     el("div", { class: "scroll" }, m), legendOutcome());
 
   /* bars: files per algorithm, SUPPORTED then UNRESOLVED */
@@ -1031,6 +1038,7 @@ function depGraph(d) {
   let list;
   try { list = JSON.parse(emb.textContent); } catch { return; }
   for (const x of arr(list)) if (isObj(x)) addDoc(String(x.name), x.doc);
+  if (reports.filter(r => r.kind === "report").length > 20) showOverview();
 })();
 </script>
 </body>

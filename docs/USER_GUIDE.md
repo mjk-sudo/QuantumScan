@@ -66,8 +66,8 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
 - Crypto code without any names is found by the fixed numbers of its curve or group. RSA and DSA code has none, and DH with its own
   parameters neither: often only the note about big-number code appears, sometimes nothing.
 - Values that come from variables or other functions are often not determined; the report says so.
-- Linux programs and libraries (ELF) are searched for function names, constants and keys; their machine code is not read, so the
-  result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers that are programs (setup.exe), .7z, .rar, .xz and .zst
+- Linux programs and libraries (ELF) are searched for function names, constants and keys, and on x86-64 their machine code is read
+  too; there is no call graph for them, and on other processors the result is PARTIAL. macOS programs are not read. Not opened: installers that are programs (setup.exe), .7z, .rar, .xz and .zst
   archives, encrypted ZIP members, Java source, scripts and
   Python code. Unpack them first; Java and Python source stays unread.
 - Go programs changed by an obfuscator such as garble: their function names are gone.

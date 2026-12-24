@@ -7,11 +7,11 @@ First version meant for use outside the project.
 **Decodes** names that a program hides with simple encryption, by interpreting its functions in software.
 
 **Reads** 64-bit, 32-bit and .NET Windows programs; UPX and many other packed files, without running them; key and
-certificate files; Linux ELF programs and libraries by their function names, constants and keys (always PARTIAL).
+certificate files; Linux ELF programs and libraries by function names, constants and keys, and by their machine code on x86-64.
 
 Programs and keys inside ZIP archives (.zip, .jar, .whl, .nupkg, .msix and others), Windows installers (.msi, .msp, .msm) and cabinets (.cab) are read too, in memory. In Java classes, calls to the Java crypto API and to BouncyCastle are found, with key sizes and curves.
 
-Java key stores, tar and gzip archives, and ARM64 programs (without their machine code) are read as well.
+Java key stores, tar and gzip archives, saved container images (gzip layers), and ARM64 programs (without their machine code) are read as well.
 
 **Finds** RSA, DH, DSA, ECDH, ECDSA, X25519 and Ed25519 by Windows API names, function names, object
 identifiers, curve constants (also in programs without any names: the numbers of the NIST, secp256k1 and Brainpool

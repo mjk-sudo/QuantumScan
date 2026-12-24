@@ -168,6 +168,28 @@ static void gz(void) {
     qs_zip_free(&z);
 }
 
+/* SPEC D68: is a gzip file without a telling name a compressed tar (a container layer)? */
+static void layer(void) {
+    static uint8_t g[2000];
+    uint32_t n = put(0, "a.exe", '0', "MZ", 2);
+    for (int fl = 0; fl < 32; fl++) { /* every combination of the optional header fields */
+        uint32_t o = 10;
+        memset(g, 0, sizeof g);
+        g[0] = 0x1F, g[1] = 0x8B, g[2] = 8, g[3] = (uint8_t)fl;
+        if (fl & 4) g[o] = 3, o += 5;
+        if (fl & 8) g[o] = 'n', o += 2;
+        if (fl & 16) g[o] = 'c', o += 2;
+        if (fl & 2) o += 2;
+        g[o] = 1, g[o + 1] = (uint8_t)n, g[o + 2] = (uint8_t)(n >> 8), g[o + 3] = (uint8_t)~n, g[o + 4] = (uint8_t)(~n >> 8);
+        memcpy(g + o + 5, T, n);
+        QS_CHECK(qs_gz_holds_tar((qs_buf){g, o + 5 + n + 8}) == 1);
+        QS_CHECK(qs_gz_holds_tar((qs_buf){g, o + 5 + 511}) == 0); /* not even one header */
+        QS_CHECK(qs_gz_holds_tar((qs_buf){g, o}) == 0);
+        g[o + 5 + 257] = 'x'; /* no tar */
+        QS_CHECK(qs_gz_holds_tar((qs_buf){g, o + 5 + n + 8}) == 0);
+    }
+}
+
 static void jks(void) {
     static const uint8_t J[] = {0xFE, 0xED, 0xFE, 0xED, 0, 0, 0, 2, 0, 0, 0, 2,
         0, 0, 0, 1, 0, 1, 'k', 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 2, 9, 9, 0, 0, 0, 1, 0, 1, 'X', 0, 0, 0, 1, 7,
@@ -204,4 +226,4 @@ static void jks(void) {
     qs_gp_free(&g);
 }
 
-QS_TEST_MAIN(QS_T(tar), QS_T(hostile), QS_T(gz), QS_T(jks))
+QS_TEST_MAIN(QS_T(tar), QS_T(hostile), QS_T(gz), QS_T(layer), QS_T(jks))

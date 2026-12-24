@@ -133,6 +133,26 @@ qs_rc qs_tar_open(qs_buf f, qs_zip *z) {
     return QS_RC_OK;
 }
 
+int qs_gz_holds_tar(qs_buf f) {
+    if (!qs_gz_is(f) || (f.ptr[3] & 0xE0)) return 0;
+    uint64_t o = 10, got = 0;
+    if (f.ptr[3] & 4) {
+        uint16_t x;
+        if (qs_rd_u16le(f, o, &x) != QS_RC_OK) return 0;
+        o += 2u + (uint64_t)x;
+    }
+    for (int k = 8; k <= 16; k *= 2) {
+        if (!(f.ptr[3] & k)) continue;
+        while (o < f.len && f.ptr[o]) o++;
+        o++;
+    }
+    if (f.ptr[3] & 2) o += 2;
+    if (o >= f.len) return 0;
+    uint8_t head[512];
+    qs_inflate(f.ptr + o, f.len - o, head, sizeof head, &got); /* the input ends early: what came out is what counts */
+    return got == sizeof head && qs_tar_is((qs_buf){head, sizeof head});
+}
+
 qs_rc qs_gz_open(qs_buf f, qs_zip *z) {
     memset(z, 0, sizeof *z);
     z->format = QS_AF_GZ;

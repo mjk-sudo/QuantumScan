@@ -619,6 +619,34 @@ static int tables32(ctx *c) {
     return found;
 }
 
+/* SPEC D69: decode, then go on at the code addresses the new instructions name, until there are no more */
+static void descend_addresses(ctx *c, int reachable) {
+    qs_code_result *o = c->out;
+    uint32_t k = o->n_refs;
+    do {
+        descend(c, reachable);
+        for (; k < o->n_refs && !c->nomem; k++) {
+            const exec_sec *s = sec_of(c, o->refs[k].target_rva);
+            if (s && !bit_get(s->covered, o->refs[k].target_rva - s->va)) push_work(c, o->refs[k].target_rva), mark_entry(c, o->refs[k].target_rva);
+        }
+    } while (c->n_work && !c->nomem && !o->budget_hit);
+}
+
+static void sweep(ctx *c, const qs_pe_pdata *pd) {
+    for (uint32_t i = 0; i < pd->n && !c->nomem && !c->out->budget_hit; i++) {
+        const exec_sec *s = sec_of(c, pd->v[i].begin);
+        if (!s) continue;
+        uint32_t o = pd->v[i].begin - s->va, end = pd->v[i].end - s->va;
+        if (end > s->backed) end = s->backed;
+        for (; o < end; o++) {
+            if (bit_get(s->covered, o)) continue;
+            push_work(c, s->va + o), mark_entry(c, s->va + o);
+            descend_addresses(c, 0);
+            if (!bit_get(s->covered, o)) break; /* not an instruction: data, or a wrong range */
+        }
+    }
+}
+
 static void descend32(ctx *c, int reachable) {
     do descend(c, reachable);
     while (!c->nomem && !c->out->budget_hit && tables32(c));
@@ -967,6 +995,14 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
                 if (t->exports_v[i].kind == QS_EXPK_CODE)
                     push_work(&c, t->exports_v[i].rva), mark_entry(&c, t->exports_v[i].rva), add_root(&c, t->exports_v[i].rva, QS_CROOT_EXPORT),
                         out->roots_entry++;
+        for (uint32_t i = 0; i < c.lim->n_roots; i++) push_work(&c, c.lim->roots[i]), mark_entry(&c, c.lim->roots[i]), out->roots_entry++;
+        if (c.lim->follow_addresses) {
+            descend_addresses(&c, 1);
+            for (uint32_t i = pd ? pd->n : 0; i-- > 0;) push_work(&c, pd->v[i].begin), out->roots_pdata++;
+            descend_addresses(&c, 0);
+            if (pd) sweep(&c, pd);
+            pd = NULL;
+        }
         tls_roots(&c);
         if (c.is32) {
             analyze32(&c);
@@ -1014,7 +1050,7 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
             free(other);
             free(fr);
         }
-        if (!c.nomem && !out->budget_hit && !c.is32) relocations(&c);
+        if (!c.nomem && !out->budget_hit && !c.is32 && !c.lim->follow_addresses) relocations(&c);
     }
     if (!c.nomem && c.lim->find_bignum && qs_bn_finish(&out->bn, c.is32, c.lim->find_bignum == 2) != QS_RC_OK) c.nomem = 1;
     if (!c.nomem && c.lim->n_df_imports) watched_calls(&c);

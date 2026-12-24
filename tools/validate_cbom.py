@@ -75,12 +75,19 @@ def own_rules(bom):
         errs.append(f"metadata.timestamp is not an RFC 3339 date-time: {ts!r}")
     if "component" in md:
         refs.append(md["component"].get("bom-ref"))
+    flat = []
     for c in bom.get("components", []):
+        if c.get("type") == "file":  # SPEC D67: the CBOM of a whole scan, a file with its findings inside
+            refs.append(c.get("bom-ref"))
+            flat += c.get("components", [])
+        else:
+            flat.append(c)
+    for c in flat:
         refs.append(c.get("bom-ref"))
         if c.get("type") != "cryptographic-asset":
             errs.append(f"component {c.get('bom-ref')} is not a cryptographic-asset")
         props = {p["name"]: p["value"] for p in c.get("properties", [])}
-        pq = str(c.get("bom-ref")).startswith("qs-pq-")  # SPEC D44
+        pq = "-pq-" in str(c.get("bom-ref")) or str(c.get("bom-ref")).startswith("qs-pq-")  # SPEC D44
         if "quantumscan:outcome" not in props and not pq:
             errs.append(f"component {c.get('bom-ref')} has no quantumscan:outcome")
         ap = c.get("cryptoProperties", {}).get("algorithmProperties", {})
@@ -93,8 +100,8 @@ def own_rules(bom):
         elif "nistQuantumSecurityLevel" in ap:
             if ap["nistQuantumSecurityLevel"] != 0:
                 errs.append(f"component {c.get('bom-ref')}: level is not 0")
-            if not props.get("quantumscan:quantum_vulnerable_source", "").startswith("NIST IR 8547"):
-                errs.append(f"component {c.get('bom-ref')}: level without IR 8547 source")
+            if not props.get("quantumscan:quantum_vulnerable_source", "").startswith(("NIST IR 8547", "OMB M-26-15")):
+                errs.append(f"component {c.get('bom-ref')}: level without a source")
     if len(refs) != len(set(refs)):
         errs.append("bom-ref values are not unique")
     if "confidence" in set(walk_keys(bom)):

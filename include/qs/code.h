@@ -134,6 +134,11 @@ typedef struct qs_code_limits {
     uint64_t *heat_decoded;
     uint64_t heat_bin_size;
     uint32_t heat_bins;
+    /* SPEC D69, ELF programs: more entry roots; and follow_addresses: code whose address code takes (main, callbacks) is decoded too, and
+     * what is left undecoded inside the ranges of pd (switch cases: the tables of gcc and clang are not read) is decoded from its first byte on */
+    const uint32_t *roots;
+    uint32_t n_roots;
+    int follow_addresses;
 } qs_code_limits;
 
 qs_code_limits qs_code_limits_default(void);
