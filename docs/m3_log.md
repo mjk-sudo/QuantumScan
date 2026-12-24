@@ -802,3 +802,4 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Fuzzing, 60 s: fuzz_pe 7,462, fuzz_zip 135,437 inputs, 0 crashes.
 - 30 minutes of the version before (17e292a, D66): fuzz_pe 140,804 inputs (78/s), fuzz_zip 5,852,415, fuzz_worker_proto 31,152,617; 0 crashes, 0 timeouts. The same run for D69 was started after this entry.
 - Debug 56 of 56, Release 52 of 52, ASan 55 of 55 (without test_key_forms, whose code did not change), preview package 56 of 56. The package was unpacked into a new folder and gave the same results for the image, `wg` and bcrypt.dll.
+- 30 minutes of D69 (262b38b): fuzz_pe 131,450 inputs (72/s), fuzz_zip 6,123,970, fuzz_worker_proto 42,476,430; 0 crashes, 0 timeouts.
