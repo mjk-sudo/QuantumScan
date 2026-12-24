@@ -273,6 +273,21 @@
                 "key_bits": { "type": "integer", "minimum": 128, "maximum": 65535 } } } }
           }
         },
+        "java_code": {
+          "type": "object", "additionalProperties": false,
+          "required": ["classes", "undecodable", "calls", "algorithm_not_constant", "truncated", "listed"],
+          "description": "The Java classes directly in this archive and their calls to the Java crypto API and to BouncyCastle (SPEC D59). Equal calls are one row. A row that is only a name in quotes is a string constant that no call was seen to take. key_bits: a constant key size, or the size the curve's name states. That the method runs is not shown.",
+          "properties": {
+            "classes": { "$ref": "#/$defs/u64" }, "undecodable": { "$ref": "#/$defs/u64" }, "calls": { "$ref": "#/$defs/u64" },
+            "algorithm_not_constant": { "$ref": "#/$defs/u64" }, "truncated": { "type": "boolean" },
+            "listed": { "type": "array", "maxItems": 256, "items": {
+              "type": "object", "additionalProperties": false, "required": ["calls", "algorithm", "count", "first_in"],
+              "properties": { "calls": { "type": "string", "pattern": "^[ -~]{1,95}$" }, "first_in": { "type": "string", "pattern": "^[ -~]{1,159}$" },
+                "count": { "type": "integer", "minimum": 1 },
+                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED", "X25519", "ED25519"] },
+                "key_bits": { "type": "integer", "minimum": 112, "maximum": 65535 } } } }
+          }
+        },
         "bignum_code": {
           "type": "object", "additionalProperties": false, "required": ["regions", "reachable", "truncated", "listed"],
           "description": "Code shaped like big-number multiplication (SPEC D37). An observation, not a finding.",
@@ -341,7 +356,7 @@
         "id": { "$ref": "#/$defs/u64" },
         "kind": { "enum": ["IMPORT", "DELAY_IMPORT", "BOUND_IMPORT", "EXPORT", "FORWARDER", "STRING_ANSI", "STRING_UTF16",
                            "BYTE_PATTERN", "DER_OBJECT", "AUTHENTICODE", "PDATA_FUNCTION", "KEY_MATERIAL",
-                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF", "CALL_ARGUMENT", "CLR_CALL", "CLR_TYPEDEF", "BUILT_STRING", "GO_FUNCTION", "SYMBOL"] },
+                           "PACKING_INDICATOR", "CODE_REFERENCE", "CODE_IMMEDIATE", "CLR_TYPEREF", "CALL_ARGUMENT", "CLR_CALL", "CLR_TYPEDEF", "BUILT_STRING", "GO_FUNCTION", "SYMBOL", "JAVA_CALL"] },
         "subtype": { "$ref": "#/$defs/u64" },
         "strength": { "$ref": "#/$defs/strength" },
         "flags": { "type": "array", "items": { "enum": ["CODE_SIGNING_CONTEXT", "WHOLE_STRING", "IN_PACKED_REGION", "TOOL_DERIVED", "DECODED_FROM_ENTRY_ROOT"] } },

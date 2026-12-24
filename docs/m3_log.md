@@ -692,3 +692,14 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Debug 50 of 50, command line 159 of 159; 380 Windows and Git files as before.
 - Fuzzing, 60 s: fuzz_zip 108,613, fuzz_worker_proto 145,817, fuzz_pe 3,096 inputs (an ASan build ran at the same time), 0 crashes.
 - Not read: Java classes, .msi, .7z, .tar, methods other than stored and DEFLATE.
+
+## 2026-12-24: Java classes (D59)
+
+- `corpus/java/Calls.java` (compiled, never run): 34 of 34 expected calls, and the 6 names that are not constant are counted as such (`tools/check_java.py`).
+- Real archives against javap: 6 Java libraries from Maven Central (7,555 classes) and 186 jars of a JDK 8 (57,579 classes): 0 classes undecodable, 0 problems. 64 `getInstance` calls were derived from javap's listing, all found with at least that count; 14 more are only ours (constant through a variable or a longer argument), checked only for the constant being in the class. The BouncyCastle `new` rows and key sizes are not covered by this comparison.
+- First version showed java-jwt and sshd-common as empty: they hand the names over through fields. Such names are now UNRESOLVED evidence.
+- Also fixed: a report with more evidence items at one offset than bytes in a heatmap bin was refused (small archives).
+- Planted bugs: 41 of 58 caught. Of the 17 others most are double checks and guards that only a memory checker sees; the test of a jump that lands between a constant and its call is a real gap.
+- Debug 51, Release 47, ASan 51 tests pass; 380 Windows and Git files: only the 4 known differences; 6 reports and 6 CBOMs of the libraries valid.
+- Fuzzing, 60 s, three at once: fuzz_zip (with a Java branch) 200,996, fuzz_pe 7,677, fuzz_worker_proto 640,469 inputs, 0 crashes.
+- Not read: .dex, loose .class files, reflection, configuration files, Java crypto libraries other than BouncyCastle.

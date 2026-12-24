@@ -44,6 +44,11 @@ def main():
             if x.compress_type == 8:
                 at = x.header_offset + 30 + len(x.filename)
                 open(os.path.join(out, "zip", f"deflate{i}"), "wb").write(bytes([128, 16]) + data[at:at + x.compress_size])
+        h = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "unit", "java_data.h")
+        java = bytes(int(x, 16) for x in re.findall(r"0x(..),", open(h, encoding="ascii").read()))
+        open(os.path.join(out, "zip", "java"), "wb").write(b"\x7F" + java)
+        with zipfile.ZipFile(os.path.join(out, "pe", "java.jar"), "w", 8) as z:
+            z.writestr("Calls.class", java)
         rec = b"\3\0\0\0\1\5\0a.exe" + b"\4\0\0\0\2\5\0b.zip"
         open(os.path.join(out, "proto", "members"), "wb").write(b"QSA1" + len(rec).to_bytes(4, "little") + rec + b"QEND")
 

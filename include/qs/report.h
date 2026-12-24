@@ -70,6 +70,7 @@ typedef struct qs_report_info {
     const qs_pe *pe;             /* NULL if not parsed */
     const char *format;          /* SPEC D56: canonical "file_format" when not NULL */
     uint32_t elf_machine;
+    const struct qs_java *java;  /* SPEC D59: "java_code", when classes were read */
     const qs_libvers *libs;      /* SPEC D57: canonical "crypto_libraries" when it holds any */
     qs_report_db db;
     qs_report_options options;

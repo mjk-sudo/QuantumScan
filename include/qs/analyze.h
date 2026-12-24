@@ -22,6 +22,7 @@
 
 #include "qs/pqscan.h"
 #include "qs/input.h"
+#include "qs/java.h"
 #include "qs/json.h"
 #include "qs/libver.h"
 #include "qs/model.h"
@@ -41,6 +42,7 @@ extern "C" {
 #define QS_RULE_CALL_ARGUMENT 1006u /* SPEC D42 */
 #define QS_RULE_CLR_CALL 1007u /* SPEC D46 */
 #define QS_RULE_ENCRYPTED_KEY 1008u /* SPEC D48: encrypted private key or key store; evidence only, no finding */
+#define QS_RULE_JAVA_CALL 1009u /* SPEC D59 */
 #define QS_RULE_PRIVATE_KEY 1005u /* SPEC D36: RSA private key stored in the file */
 #define QS_ANALYZE_MAX_KEYS 4096u  /* budget: more => BYTE_SCAN PARTIAL(BUDGET_EXHAUSTED) */
 #define QS_CODE_REFS_PER_EVIDENCE 3u   /* reference evidence items reported per referenced evidence */
@@ -53,6 +55,7 @@ typedef struct qs_analysis {
     int have_pe;
     const char *format;       /* SPEC D56: "KEY_FILE", "ELF" or "ARCHIVE" (D58); NULL for a Windows program or an unknown file */
     uint32_t elf_machine;
+    qs_java java;             /* SPEC D59: classes of an archive */
     qs_libvers libs;          /* SPEC D57 */
     qs_file_result result;
     const char *reason; /* static string or NULL */

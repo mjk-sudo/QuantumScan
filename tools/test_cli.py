@@ -430,6 +430,12 @@ def main():
         with open(os.path.join(ad, "fake.zip"), "wb") as f:
             f.write(b"no archive")
 
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "unit", "java_data.h"), encoding="ascii") as f:
+            calls = bytes(int(x, 16) for x in re.findall(r"0x(..),", f.read()))
+        jd = os.path.join(work, "java"); os.mkdir(jd)
+        with zipfile.ZipFile(os.path.join(jd, "j.jar"), "w", 8) as z:
+            z.writestr("Calls.class", calls); z.writestr("META-INF/versions/9/Calls.class", calls)
+
         def arch(args, name):
             rd = os.path.join(work, name)
             rc, out, err = run(["--db", DB, "--report-dir", rd] + args, state)
@@ -443,9 +449,18 @@ def main():
         want = {"a.jar": ("PARTIAL", 0), "a.jar!\\k\\a.pem": ("COMPLETE", 1), "a.jar!\\in.zip": ("COMPLETE", 0), "a.jar!\\in.zip!\\k\\in.pem": ("COMPLETE", 1),
                 "a.jar!\\..\\..\\up_x.pem": ("COMPLETE", 1)}
         check("archive: every member has its own report", rc == 2 and got == want, f"rc={rc} {got}")
-        check("archive: what was not read is said", "1 Java class file(s) are not read" in out, out[-600:])
+        check("archive: what was not read is said", "1 member(s) could not be read" in out, out[-600:])
         r = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, os.path.join(rd, "json")], capture_output=True, text=True)
         check("archive reports follow the schema", r.returncode == 0, r.stdout[-300:])
+        rd = os.path.join(work, "out_j")
+        rc, out, err = run(["--db", DB, "--report-dir", rd, os.path.join(jd, "j.jar")], state)
+        f = os.path.join(rd, "json", os.listdir(os.path.join(rd, "json"))[0])
+        c = json.load(open(f, encoding="utf-8"))["canonical"]
+        check("java: calls become findings of the archive", rc == 1 and c["result"] == "COMPLETE" and c["java_code"]["calls"] == 68 and c["java_code"]["classes"] == 2 and
+              {x["algorithm"] for x in c["findings"] if x["outcome"] == "SUPPORTED"} == {"RSA", "DSA", "ECDSA", "EC_UNSPECIFIED", "FFDH", "ECDH", "X25519", "ED25519"}, f"rc={rc} {out[-600:]}")
+        check("java: the terminal names call, size and method", 'KeyPairGenerator.initialize(2048), 2048 bits: 2 call(s), first in Calls.rsa' in out, out[-1500:])
+        r2 = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, os.path.join(rd, "json")], capture_output=True, text=True)
+        check("java: the report follows the schema", r2.returncode == 0, r2.stdout[-300:])
         check("archive: nothing is written outside the report folder", not os.path.exists(os.path.join(work, "up_x.pem")) and sorted(os.listdir(ad)) ==
               ["a.jar", "bad.zip", "deep.zip", "fake.zip"], str(os.listdir(ad)))
         rc, out, got, _ = arch([os.path.join(ad, "deep.zip")], "out_a2")

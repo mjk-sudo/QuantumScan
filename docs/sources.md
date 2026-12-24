@@ -408,3 +408,7 @@ Added for SPEC D45, same header: ECC blob names bcrypt.h:503-509, legacy DH 597-
 - **S54** Go: `api/go1.24.txt` (crypto/mlkem is new in 1.24) and `src/debug/buildinfo/buildinfo.go` of S48. Mbed TLS text: `include/mbedtls/build_info.h` of 3.6.8. LibreSSL's text form is assumed to be like OpenSSL's: TODO-VERIFY.
 - **S55** PKWARE APPNOTE.TXT (ZIP), https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT, SHA-256 1a61ac9c3efe22a15866d8be4f15cdc62aa39369b08ff0ec1b242394cc72e1ae: Sec. 4.3.7, 4.3.12, 4.3.14-4.3.16, 4.4.4, 4.4.5, 4.5.3. Checked against Python's zipfile.
 - **S56** RFC 1951 (DEFLATE), SHA-256 5ebf4b5b7fe1c3a0c0ab9aa3ac8c0f3853a7dc484905e76e03b0b0f301350009: Sec. 3.2.2-3.2.7.
+
+- **S57** Java Virtual Machine Specification, Java SE 25: chapter 4 (class file, SHA-256 9e37aa58ad108153a9364f4589caa1e058aee77db8858fcb926b91e35b5bf211) and chapter 6 (instructions, SHA-256 3fb9fc44ed33b874c336a4f8ff0ad391ffb489f7b7dc954f4e2c006f30ccd931), docs.oracle.com. The length table in `java.c` equals the one derived from chapter 6.
+- **S58** Java Security Standard Algorithm Names, JDK 25, docs.oracle.com, SHA-256 68379df964e82c4d96a812371eb499a80edbb70ddb875a39e77f246661444430.
+- **S59** BouncyCastle class names: bcprov-jdk18on 1.80 from Maven Central, SHA-256 e8ad209f8c58d291a37ca9750e9e9fac60596956c983e49dd8282381dd8b3249. Test archives from the same place (SHA-1 as published): jsch 0.2.21, nimbus-jose-jwt 10.0.1, java-jwt 4.4.0, netty-handler 4.1.115, sshd-common 2.14.0.

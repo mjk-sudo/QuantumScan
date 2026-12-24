@@ -602,6 +602,17 @@ function findings(c, evById, read) {
         el("td", null, (r.algorithm || "not determined") + (r.followed ? " (on one path)" : "")), el("td", null, r.key_bits ? r.key_bits + " bits" : ""), el("td", null, r.reachable ? "yes" : "not shown")))))));
     if (rows.length > MAXC) sec.append(el("p", { class: "note" }, `${rows.length - MAXC} more are in the JSON report.`));
   }
+  const jc = c.java_code;
+  if (jc) { /* SPEC D59 */
+    const MAXJ = 40, rows = arr(jc.listed);
+    sec.append(el("p", { class: "note" }, `Java code: ${Number(jc.classes).toLocaleString()} class files read, ${Number(jc.undecodable).toLocaleString()} not fully decoded; ` +
+      `${Number(jc.calls).toLocaleString()} call(s) with public-key algorithms. ${Number(jc.algorithm_not_constant).toLocaleString()} more get their algorithm name from somewhere else (not determined). That a method runs is not shown.`));
+    if (rows.length) sec.append(el("div", { style: "overflow-x:auto" }, el("table", null,
+      el("thead", null, el("tr", null, ...["Call, or name held by a class", "Algorithm", "Key size", "Count", "First in"].map(h => el("th", null, h)))),
+      el("tbody", null, ...rows.slice(0, MAXJ).map(r => el("tr", null, el("td", null, String(r.calls)[0] === '"' ? "name " + r.calls : r.calls), el("td", null, r.algorithm),
+        el("td", null, r.key_bits ? r.key_bits + " bits" : "not stated"), el("td", null, String(r.count)), el("td", { class: "mono" }, r.first_in)))))));
+    if (rows.length > MAXJ || jc.truncated) sec.append(el("p", { class: "note" }, "The table does not show all rows."));
+  }
   const mc = c.managed_code;
   if (mc) { /* one row per different call */
     const MAXM = 40, by = new Map();

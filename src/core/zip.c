@@ -187,7 +187,7 @@ static qs_zip_kind kind_of(qs_buf f, const qs_zip_entry *e) {
     }
     if (got >= 4 && (memcmp(b, "PK\3\4", 4) == 0)) return QS_ZK_ARCHIVE;
     if (got >= 4 && memcmp(b, "\xCA\xFE\xBA\xBE", 4) == 0 && ends(f, e, ".class")) return QS_ZK_JAVA;
-    if (got >= 4 && memcmp(b, "dex\n", 4) == 0) return QS_ZK_JAVA;
+    if (got >= 4 && memcmp(b, "dex\n", 4) == 0) return QS_ZK_DEX;
     if ((got >= 2 && b[0] == 'M' && b[1] == 'Z') || (got >= 4 && memcmp(b, "\x7f" "ELF", 4) == 0) || (got >= 11 && memcmp(b, "-----BEGIN ", 11) == 0))
         return QS_ZK_FILE;
     for (size_t i = 0; i < sizeof KEY / sizeof *KEY; i++)
@@ -252,16 +252,16 @@ qs_rc qs_zip_open(qs_buf f, qs_zip *z) {
                 ok = qs_range_ok(f.len, t->data_off, t->csize) && (t->method == 8 || t->csize == t->usize);
             }
             t->kind = (uint8_t)(!ok ? QS_ZK_UNREADABLE : t->usize == 0 ? QS_ZK_OTHER : kind_of(f, t));
-            if (t->kind == QS_ZK_FILE || t->kind == QS_ZK_ARCHIVE) {
+            if (t->kind == QS_ZK_FILE || t->kind == QS_ZK_ARCHIVE || t->kind == QS_ZK_JAVA) {
                 /* members that share data ("zip bombs") add up to more than the file holds */
-                if (t->usize > QS_ZIP_MAX_MEMBER || t->usize > QS_ZIP_MAX_TOTAL - total || t->csize > f.len - packed ||
-                    z->files + z->archives == QS_ZIP_MAX_SCANNED)
+                if (t->usize > (t->kind == QS_ZK_JAVA ? QS_ZIP_MAX_CLASS : QS_ZIP_MAX_MEMBER) || t->usize > QS_ZIP_MAX_TOTAL - total || t->csize > f.len - packed ||
+                    (t->kind != QS_ZK_JAVA && z->files + z->archives == QS_ZIP_MAX_SCANNED))
                     t->kind = QS_ZK_UNREADABLE;
                 else packed += t->csize, total += t->usize;
             }
         }
         z->files += t->kind == QS_ZK_FILE, z->archives += t->kind == QS_ZK_ARCHIVE;
-        z->java += t->kind == QS_ZK_JAVA, z->unreadable += t->kind == QS_ZK_UNREADABLE;
+        z->java += t->kind == QS_ZK_JAVA, z->dex += t->kind == QS_ZK_DEX, z->unreadable += t->kind == QS_ZK_UNREADABLE;
         p += len;
     }
     return QS_RC_OK;
@@ -274,7 +274,7 @@ void qs_zip_free(qs_zip *z) {
 
 qs_rc qs_zip_extract(qs_buf f, const qs_zip *z, uint32_t i, uint8_t **out, uint64_t *len) {
     *out = NULL, *len = 0;
-    if (i >= z->n || (z->e[i].kind != QS_ZK_FILE && z->e[i].kind != QS_ZK_ARCHIVE)) return QS_RC_BAD_ARG;
+    if (i >= z->n || (z->e[i].kind != QS_ZK_FILE && z->e[i].kind != QS_ZK_ARCHIVE && z->e[i].kind != QS_ZK_JAVA)) return QS_RC_BAD_ARG;
     const qs_zip_entry *t = &z->e[i];
     uint8_t *b = (uint8_t *)malloc((size_t)t->usize);
     if (b == NULL) return QS_RC_NO_MEMORY;

@@ -30,6 +30,7 @@ void qs_analysis_free(qs_analysis *a) {
     free(a->bignum_json);
     free(a->calls_json);
     free(a->il_json);
+    qs_java_free(&a->java);
     memset(a, 0, sizeof *a);
 }
 
@@ -895,6 +896,59 @@ static qs_rc finish(qs_analysis *a) {
     return rc;
 }
 
+/* SPEC D59: the class files directly in an archive: calls to the Java crypto API and BouncyCastle; names of post-quantum algorithms. */
+static qs_rc java_classes(qs_analysis *a, qs_buf f, qs_zip *z) {
+    if (!z->java) return QS_RC_OK;
+    qs_rc rc = QS_RC_OK;
+    for (uint32_t i = 0; i < z->n && rc == QS_RC_OK; i++) {
+        if (z->e[i].kind != QS_ZK_JAVA) continue;
+        qs_buf c = {NULL, 0};
+        uint8_t *b;
+        rc = qs_zip_extract(f, z, i, &b, &c.len);
+        if (rc == QS_RC_BAD_ARG) { z->java--, z->unreadable++, rc = QS_RC_OK; continue; }
+        if (rc != QS_RC_OK) break;
+        c.ptr = b;
+        rc = qs_java_class(&a->java, c, z->e[i].data_off, (uint32_t)z->e[i].csize);
+        qs_pq_result pq;
+        if (rc == QS_RC_OK) rc = qs_pq_scan(c, 0, 0, &pq);
+        for (uint32_t k = 0; rc == QS_RC_OK && k < qs_pq_n_items(); k++) {
+            if (pq.count[k] && !a->pq.count[k]) a->pq.first[k] = z->e[i].data_off;
+            else if (pq.count[k] && z->e[i].data_off < a->pq.first[k]) a->pq.first[k] = z->e[i].data_off;
+            a->pq.count[k] += pq.count[k];
+        }
+        free(b);
+    }
+    a->have_pq = 1;
+    qs_java_done(&a->java);
+    group g[QS_ALG_COUNT_];
+    memset(g, 0, sizeof g);
+    for (uint32_t i = 0; i < a->java.n_rows && rc == QS_RC_OK; i++) {
+        const qs_java_row *w = &a->java.rows[i];
+        char text[180];
+        uint32_t idx;
+        qs_evidence ev;
+        memset(&ev, 0, sizeof ev);
+        qs_java_text(w->calls, w->algorithm, w->bits, text, sizeof text);
+        ev.kind = QS_EV_JAVA_CALL, ev.strength = qs_java_is_name(w->calls) ? QS_STR_WEAK : QS_STR_STRONG, ev.rule_id = QS_RULE_JAVA_CALL, ev.rule_version = 1;
+        ev.loc.file_offset = w->off, ev.loc.validity = QS_LOC_HAS_FILE_OFFSET, ev.loc.section_id = QS_SECTION_NONE;
+        ev.length = w->len;
+        rc = qs_model_add_evidence(&a->m, &ev, text, &idx);
+        if (rc == QS_RC_OK && group_add(&g[w->algorithm], idx, ev.strength) != 0) rc = QS_RC_NO_MEMORY;
+    }
+    for (uint32_t alg = 0; alg < QS_ALG_COUNT_; alg++) {
+        if (g[alg].n && rc == QS_RC_OK) {
+            qs_hypothesis h;
+            memset(&h, 0, sizeof h);
+            h.algorithm = (uint16_t)alg, h.asset_class = QS_AC_API_DEPENDENCY, h.strength = g[alg].strength, h.outcome = h.strength == QS_STR_STRONG ? QS_OUT_SUPPORTED : QS_OUT_UNRESOLVED;
+            h.reach = h.strength == QS_STR_STRONG ? QS_REACH_REFERENCED : QS_REACH_NO_REFERENCE_FOUND; /* by a method; whether that method is called is not known */
+            h.runtime = QS_RT_NOT_TESTED, h.rule_id = QS_RULE_JAVA_CALL, h.rule_version = 1;
+            rc = qs_model_add_hypothesis(&a->m, &h, g[alg].ev, g[alg].n, NULL);
+        }
+        free(g[alg].ev);
+    }
+    return rc;
+}
+
 /* SPEC D56: a file that is not a Windows program. *done = 0 when it is not a kind that can be read. */
 static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl, int *done) {
     qs_model *m = &a->m;
@@ -928,12 +982,17 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const q
         if (rc != QS_RC_OK) return rc;
         if (z.n || !z.damaged) {
             a->format = "ARCHIVE";
-            char text[300];
+            rc = java_classes(a, f, &z);
+            if (rc != QS_RC_OK) { qs_zip_free(&z); return rc; }
+            z.unreadable += a->java.undecodable;
+            char text[400];
             int n = snprintf(text, sizeof text, "ZIP archive: %u entries, %u program or key file(s) and %u archive(s) inside, reported separately", z.n, z.files, z.archives);
-            if (z.java) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java class file(s) are not read", z.java);
+            if (z.java) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java class file(s) read", z.java);
+            if (z.dex) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Android code file(s) (.dex) are not read", z.dex);
+            if (a->java.unknown) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java call(s) take their algorithm name from elsewhere", a->java.unknown);
             if (z.unreadable) n += snprintf(text + n, sizeof text - (size_t)n, "; %u member(s) could not be read (encrypted, other compression, damaged or over a limit)", z.unreadable);
             if (z.damaged) snprintf(text + n, sizeof text - (size_t)n, "; the directory is damaged");
-            int partial = z.java || z.unreadable || z.damaged;
+            int partial = z.dex || z.unreadable || z.damaged;
             rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                        z.damaged ? QS_CR_MALFORMED : partial ? QS_CR_OPAQUE : QS_CR_NONE, 0, 0, text);
             qs_zip_free(&z);
@@ -1315,6 +1374,7 @@ void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *
     memcpy(info->input_sha256, a->input_sha256, 32);
     info->format = a->format;
     info->elf_machine = a->elf_machine;
+    info->java = a->java.classes ? &a->java : NULL;
     info->libs = a->libs.n ? &a->libs : NULL;
     info->pe = a->have_pe ? &a->pe : NULL;
     if (db) {

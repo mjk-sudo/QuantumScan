@@ -13,9 +13,10 @@ extern "C" {
 #define QS_ZIP_MAX_ENTRIES 1000000u
 #define QS_ZIP_MAX_SCANNED 20000u                  /* members scanned per archive */
 #define QS_ZIP_MAX_MEMBER (UINT64_C(512) << 20)    /* one member, unpacked */
-#define QS_ZIP_MAX_TOTAL (UINT64_C(8) << 30)       /* all scanned members, unpacked */
+#define QS_ZIP_MAX_TOTAL (UINT64_C(8) << 30)       /* all members read, unpacked */
+#define QS_ZIP_MAX_CLASS (UINT64_C(16) << 20)      /* one Java class */
 
-typedef enum { QS_ZK_OTHER = 0, QS_ZK_FOLDER, QS_ZK_FILE, QS_ZK_ARCHIVE, QS_ZK_JAVA, QS_ZK_UNREADABLE } qs_zip_kind;
+typedef enum { QS_ZK_OTHER = 0, QS_ZK_FOLDER, QS_ZK_FILE, QS_ZK_ARCHIVE, QS_ZK_JAVA, QS_ZK_DEX, QS_ZK_UNREADABLE } qs_zip_kind;
 
 typedef struct qs_zip_entry {
     uint64_t data_off, csize, usize, name_off;
@@ -28,7 +29,7 @@ typedef struct qs_zip {
     uint32_t n;
     int damaged;                      /* the directory ends early or names more entries than can be read */
     qs_zip_entry *e;                  /* malloc'ed */
-    uint32_t files, archives, java, unreadable;
+    uint32_t files, archives, java, dex, unreadable; /* java: class files; dex: Android code */
 } qs_zip;
 
 int qs_zip_is(qs_buf f);              /* starts like a ZIP file */

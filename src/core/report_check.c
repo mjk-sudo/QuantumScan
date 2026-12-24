@@ -10,6 +10,7 @@
 #include "qs/pqc.h"
 #include "qs/pqscan.h"
 #include "qs/pe_il.h"
+#include "qs/java.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -75,6 +76,41 @@ static const char *check_pq(const qs_jv *d, uint32_t b, uint32_t findings, qs_re
     uint32_t st = qs_jv_get(d, b, "status");
     if (!st || !qs_jv_str_is(d, st, qs_pq_status(d->v[findings].count != 0, d->v[l].count != 0))) return "post_quantum status";
     v->pq = b;
+    return NULL;
+}
+
+/* SPEC D59: the counts, and one evidence item for each row, with exactly its text */
+static const char *check_java(const qs_jv *d, uint32_t b, uint32_t ev, qs_report_view *v) {
+    static const char *const names[] = {"classes", "undecodable", "calls", "algorithm_not_constant"};
+    uint64_t n[4], sum = 0;
+    uint32_t t = qs_jv_get(d, b, "truncated"), l = qs_jv_get(d, b, "listed");
+    if (d->v[b].type != QS_JV_OBJ || d->v[b].count != 6 || !is_bool(d, t)) return "java_code members";
+    for (int i = 0; i < 4; i++) {
+        uint32_t x = qs_jv_get(d, b, names[i]);
+        if (!is_u(d, x, UINT32_MAX)) return "java_code counts";
+        n[i] = d->v[x].u;
+    }
+    if (!n[0] || n[1] > n[0] || !l || d->v[l].type != QS_JV_ARR || d->v[l].count > QS_JAVA_MAX_ROWS || d->v[l].count != d->v[ev].count) return "java_code counts and list";
+    for (uint32_t s = d->v[l].first; s; s = d->v[s].next) {
+        uint32_t p = qs_jv_get(d, s, "calls"), g = qs_jv_get(d, s, "algorithm"), k = qs_jv_get(d, s, "key_bits"), w = qs_jv_get(d, s, "first_in"), q = qs_jv_get(d, s, "count");
+        char name[QS_JAVA_CALL], text[180];
+        uint32_t alg = 0;
+        if (d->v[s].type != QS_JV_OBJ || d->v[s].count != 4u + (k != 0) || !p || d->v[p].type != QS_JV_STR || !w || d->v[w].type != QS_JV_STR || !is_u(d, q, UINT32_MAX) ||
+            !d->v[q].u || (k && (!is_u(d, k, 65535) || d->v[k].u < 112)))
+            return "java_code item";
+        for (uint32_t i = 1; i < QS_ALG_COUNT_; i++)
+            if (g && qs_jv_str_is(d, g, qs_algorithm_name(i))) alg = i;
+        if (!alg) return "java_code algorithm";
+        qs_jv_str_copy(d, p, name, sizeof name);
+        if (!qs_java_is_name(name)) sum += d->v[q].u;
+        qs_java_text(name, alg, k ? (uint32_t)d->v[k].u : 0, text, sizeof text);
+        int found = 0;
+        for (uint32_t x = d->v[ev].first; x && !found; x = d->v[x].next)
+            found = qs_jv_str_is(d, qs_jv_get(d, x, "kind"), "JAVA_CALL") && qs_jv_str_is(d, qs_jv_get(d, x, "text"), text);
+        if (!found) return "java_code without evidence";
+    }
+    if (sum > n[2] || (sum != n[2] && d->v[t].type != QS_JV_TRUE)) return "java_code call count";
+    v->java = b;
     return NULL;
 }
 
@@ -238,7 +274,8 @@ static const char *check_heatmap(const qs_jv *d, uint32_t hm, uint32_t canon) {
         uint64_t len = size - (uint64_t)b * bs < bs ? size - (uint64_t)b * bs : bs, sum = 0;
         for (int k = 0; k < 10; k++) {
             uint32_t n = a[k];
-            if (d->v[n].type != QS_JV_INT || d->v[n].neg || d->v[n].u > len) { err = "heatmap value"; break; }
+            /* k >= 7 counts evidence: several items may start at one byte */
+            if (d->v[n].type != QS_JV_INT || d->v[n].neg || (k < 7 && d->v[n].u > len)) { err = "heatmap value"; break; }
             if (k < 5) sum += d->v[n].u;
             if (k == 5 && d->v[n].u && d->v[cd].type != QS_JV_TRUE) { err = "heatmap decoded without code analysis"; break; }
             if (k >= 7 && d->v[n].u != want[(size_t)(k - 7) * nb + b]) { err = "heatmap evidence count"; break; }
@@ -489,12 +526,18 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
         v->libs = lib;
     }
     uint32_t ff = qs_jv_get(d, c, "file_format"); /* SPEC D56 */
+    if (!ff && qs_jv_get(d, c, "java_code")) FAIL("java_code outside an archive");
     if (ff) {
         static const char *const fmt[] = {"KEY_FILE", "ELF", "ARCHIVE"};
         uint32_t pe = qs_jv_get(d, c, "pe");
         if (!one_of(d, ff, fmt, 3) || !pe || d->v[pe].type != QS_JV_NULL || qs_jv_get(d, c, "bignum_code") || unn) FAIL("file_format");
         if (qs_jv_str_is(d, ff, "ELF") && v->exit_class != 2) FAIL("an ELF file is never analysed in full");
-        if (qs_jv_str_is(d, ff, "ARCHIVE") && (v->n_evidence || v->n_findings)) FAIL("an archive has no findings of its own");
+        uint32_t jv = qs_jv_get(d, c, "java_code");
+        if (jv ? !qs_jv_str_is(d, ff, "ARCHIVE") : qs_jv_str_is(d, ff, "ARCHIVE") && (v->n_evidence || v->n_findings)) FAIL("java_code and file_format");
+        if (jv) {
+            const char *w = check_java(d, jv, qs_jv_get(d, c, "evidence"), v);
+            if (w) FAIL(w);
+        }
     }
     uint32_t bnn = qs_jv_get(d, c, "bignum_code");
     if (bnn) {

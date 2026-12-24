@@ -60,6 +60,7 @@
 #include "qs/version.h"
 #include "trusted_key.h"
 #include "qs/pe_il.h"
+#include "qs/java.h"
 
 #define EXIT_POLICY 4
 #define EXIT_USAGE 64
@@ -765,6 +766,26 @@ static void print_pq(const qs_report_view *v) {
 }
 
 /* SPEC D46: one line per different call, with one method that makes it */
+static void print_java(const qs_report_view *v) { /* SPEC D59 */
+    const qs_jv *d = &v->doc;
+    uint32_t n = 0;
+    uint64_t un = d->v[qs_jv_get(d, v->java, "algorithm_not_constant")].u;
+    fprintf(g_human, "  Java code: %llu class files read, %llu call(s) with public-key algorithms\n", (unsigned long long)d->v[qs_jv_get(d, v->java, "classes")].u,
+            (unsigned long long)d->v[qs_jv_get(d, v->java, "calls")].u);
+    for (uint32_t s = d->v[qs_jv_get(d, v->java, "listed")].first; s; s = d->v[s].next) {
+        if (n++ == 12) { fprintf(g_human, "    ... more in the JSON report\n"); break; }
+        char what[QS_JAVA_CALL], where[QS_JAVA_WHERE], size[32] = "";
+        uint32_t k = qs_jv_get(d, s, "key_bits");
+        qs_jv_str_copy(d, qs_jv_get(d, s, "calls"), what, sizeof what);
+        qs_jv_str_copy(d, qs_jv_get(d, s, "first_in"), where, sizeof where);
+        char *o = what;
+        for (const char *p = what; *p; p++) if (*p != '\\') *o++ = *p; /* the JSON text's escapes; a name holds no backslash */
+        *o = 0;
+        if (k) snprintf(size, sizeof size, ", %llu bits", (unsigned long long)d->v[k].u);
+        fprintf(g_human, what[0] == '"' ? "    holds the name %s%s: %llu class(es), first %s\n" : "    %s%s: %llu call(s), first in %s\n", what, size, (unsigned long long)d->v[qs_jv_get(d, s, "count")].u, where);
+    }
+    if (un) fprintf(g_human, "    %llu more call(s) get their algorithm name from somewhere else: not determined\n", (unsigned long long)un);
+}
 static void print_managed(const qs_report_view *v) {
     const qs_jv *d = &v->doc;
     struct { char what[QS_IL_NAME], where[QS_IL_NAME]; uint64_t bits, n; } *row = calloc(12, sizeof *row);
@@ -1016,6 +1037,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
             else fprintf(g_human, "\n");
         }
         if (v.calls) print_calls(&v);
+        if (v.java) print_java(&v);
         if (v.il) print_managed(&v);
         if (v.bn_regions)
             fprintf(g_human, "  note: big-number multiplication code in %u place(s) (%u reachable). RSA, DH and elliptic-curve code has this\n"

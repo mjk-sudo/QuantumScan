@@ -1,5 +1,6 @@
 /* Fuzz harness for the ZIP reader and the DEFLATE decoder (SPEC D58).
  * First byte 0..127: the rest is an archive; 128..255: the rest is a DEFLATE stream, decoded into a buffer of a small exact size.
+ * First byte 127: the rest is a Java class file (SPEC D59).
  * Invariants: only documented return values; an extracted member has the length and CRC-32 that the directory states; a smaller buffer
  * gets a prefix of what a larger one gets. */
 #include <stdint.h>
@@ -7,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "qs/java.h"
 #include "qs/zip.h"
 
 static void die(const char *what) {
@@ -27,6 +29,25 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             if (gb > half || memcmp(a, b, (size_t)gb) != 0 || (ra != rb && !(rb == 2 && gb == half))) die("smaller buffer");
         }
         free(in), free(a), free(b);
+        return 0;
+    }
+    if (data[0] == 127) {
+        uint8_t *b = (uint8_t *)malloc(size - 1); /* exact size: a read past the end is seen */
+        qs_java r;
+        memset(&r, 0, sizeof r);
+        if (b) {
+            memcpy(b, data + 1, size - 1);
+            qs_buf c = {b, size - 1};
+            for (int k = 0; k < 2; k++)
+                if (qs_java_class(&r, c, 0, 1) != QS_RC_OK) die("java result");
+            uint64_t n = 0;
+            for (uint32_t i = 0; i < r.n_rows; i++) {
+                if (!r.rows[i].algorithm || !r.rows[i].n || !r.rows[i].calls[0]) die("java row");
+                if (!qs_java_is_name(r.rows[i].calls)) n += r.rows[i].n;
+            }
+            if (r.classes != 2 || (r.undecodable & 1) || (!r.truncated && n != r.calls)) die("java counts");
+        }
+        qs_java_free(&r), free(b);
         return 0;
     }
     qs_buf f = {data + 1, size - 1};

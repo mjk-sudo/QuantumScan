@@ -14,7 +14,9 @@ Key and certificate files (.pem .crt .cer .der .key .pfx .p12 .p7b, SSH private 
 report lists certificates by how long they outlive the NIST dates, and the versions of crypto libraries.
 
 ZIP archives (.zip, .jar, .whl, .nupkg, .msix and others) are opened in memory and each program or key file inside gets its own
-report, named `archive.zip!\folder\file.dll`. Java classes (.class, .dex) are not read, so an archive that holds them is PARTIAL.
+report, named `archive.zip!\folder\file.dll`. The Java classes
+of an archive are read together, in the archive's own report: calls such as `KeyPairGenerator.getInstance("RSA")`,
+with the key size or curve when the code states it. Android code (.dex) is not read; an archive that holds it is PARTIAL.
 `--no-archives` leaves archives out.
 
 ## Read a finding
@@ -59,7 +61,7 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
 - Values that come from variables or other functions are often not determined; the report says so.
 - Linux programs and libraries (ELF) are searched for function names, constants and keys; their machine code is not read, so the
   result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers (.msi), .7z, .rar and .tar
-  archives, encrypted ZIP members, scripts and Java or
+  archives, encrypted ZIP members, Java source, scripts and
   Python code. Unpack them first; Java and Python source stays unread.
 - Go programs changed by an obfuscator such as garble: their function names are gone.
 - Not read: the content of encrypted keys and PKCS#12 stores (they are reported as present), certificates with post-quantum keys,
