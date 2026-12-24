@@ -25,7 +25,7 @@ Exit codes
   0   complete, no SUPPORTED finding. This does NOT mean "no cryptography".
   1   at least one SUPPORTED finding
   2   partial: something could not be analysed (for example a packed file)
-  3   failed or unsupported (not a PE, ARM64, missing)
+  3   failed or unsupported (unknown file type, ARM64EC/ARM64X, missing)
   64  wrong usage
   65  signature database refused (changed, expired or signed by someone else)
 

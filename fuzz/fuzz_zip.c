@@ -64,7 +64,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
     }
     for (uint32_t i = 0; i < z.n; i++)
-        if (z.names ? z.e[i].name_off + z.e[i].name_len > 64ull * (size / 128 + 1) : z.e[i].name_off + z.e[i].name_len > f.len) die("name");
+        if (z.format == QS_AF_TAR || z.format == QS_AF_GZ) { /* a name is a piece of the file, or two joined by '/'; every byte is read */
+            if (!z.names || z.e[i].name_len > size + 8) die("tar name");
+            volatile uint8_t sink = 0;
+            for (uint32_t k = 0; k < z.e[i].name_len; k++) sink ^= z.names[z.e[i].name_off + k];
+        } else if (z.names ? z.e[i].name_off + z.e[i].name_len > 64ull * (size / 128 + 1) : z.e[i].name_off + z.e[i].name_len > f.len) die("name");
     uint64_t left = 4u << 20;
     for (uint32_t i = 0; i < z.n; i++) {
         uint8_t *b;

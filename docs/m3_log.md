@@ -775,3 +775,14 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Debug 54 of 54, Release 50 of 50, ASan 54 of 54, preview package 54 of 54, corpus 48 of 48; the package gives the same counts. After the last test line was added only test_bignum was run again in Debug; the package build includes it.
 - Fuzzing, 60 s: fuzz_pe 8,649, fuzz_worker_proto 533,476 inputs, 0 crashes.
 - 30 minutes of the version before (1f68033, D62): fuzz_pe 121,733 inputs (67/s), fuzz_worker_proto 18,202,021; 0 crashes, 0 timeouts.
+
+## 2026-12-25: key stores, tar, five more libraries, ARM64 (D64 to D66)
+
+- **Key stores:** `tools/check_keystore.py` makes JKS, JCEKS and PKCS#12 stores and tar archives and compares with keytool, tarfile and gzip: 31 checks, 0 bad. Four Java `cacerts` stores of this computer: 519 certificates, the same keys as keytool lists.
+- **Linux libraries of Debian 13:** 41 ELF files of 21 packages. The names of D65 were taken from these libraries, so the hits there are a tuning result, not an independent one. Independent check for false alarms: 193 ordinary programs and modules of 10 packages (coreutils, util-linux, gawk, grep, sed, jq, findutils, tar, gzip, less), 0 findings. Dropbear, libssh, stunnel and Tor, which no rule was made from, are found; `wg` and `libstunnel.so` show nothing (WireGuard does its cryptography in the kernel).
+- **Nameless set (D62):** 57 of 60 instead of 47, because 9 Crypto++ programs now show class names and one more signs with the padding of D63. Those 9 are not nameless any more; the figure for code without any names does not improve. 0 false findings in 33 crypto-free programs.
+- **ARM64:** `tools/check_arm64.py` compares 267 ARM64 programs of the Windows Kits with the x64 build of the same program: 265 with the same algorithms, in 2 x64 shows more, from its machine code. Only 13 of the pairs have findings at all; 60 of the 267 are .NET programs with an x86 header.
+- 380-file regression: the same 8 differences as D62. 2,100 installed files: the new names occur in libhogweed-6.dll and msys-gnutls-30.dll only.
+- Planted bugs in tar.c and keystore.c: 24 of 35 caught at first, 33 of 35 after more tests. The other two are length checks in the pax reader that overlap with later ones.
+- Fuzzing found no error in the scanner. `fuzz_zip` stopped once, on its own rule for the length of names, which was made for installers; the rule now fits gzip and tar.
+- `check_key_forms.py` expected no certificate in a PKCS#12 file made with `-nomac`; openssl leaves it open there, the scanner is right, the test was corrected.

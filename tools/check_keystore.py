@@ -19,7 +19,7 @@ def text(c): return next((x.get("label", "") for x in c["coverage"] if "key stor
 def certs(c): return collections.Counter(f"{e.get('key_algorithm')}-{e.get('key_bits')}" for e in c["evidence"] if e.get("key_form") == "X509_CERTIFICATE")
 def kinds(store, pw):
     """what keytool sees: entries and certificate keys"""
-    t = subprocess.run([kt, "-J-Duser.language=en", "-list", "-v", "-keystore", store, *(["-storepass", pw] if pw else [])], input="\n", capture_output=True, text=True, errors="replace").stdout
+    t = subprocess.run([kt, "-J-Duser.language=en", "-list", "-v", "-keystore", store, *(["-storetype", "JCEKS"] if store.endswith(".jceks") else []), *(["-storepass", pw] if pw else [])], input="\n", capture_output=True, text=True, errors="replace").stdout
     k = collections.Counter(re.findall(r"Entry type: (\w+)", t))
     c = collections.Counter()
     for bits, alg in re.findall(r"Subject Public Key Algorithm: (?:(\d+)-bit )?([\w.]+)", t): c[{"EC": "EC_UNSPECIFIED"}.get(alg, alg) + "-" + bits] += 1

@@ -13,7 +13,9 @@ From a command prompt:
 Key and certificate files (.pem .crt .cer .der .key .pfx .p12 .p7b, SSH private keys) are scanned too. The overview page of the
 report lists certificates by how long they outlive the NIST dates, and the versions of crypto libraries.
 
-ZIP archives (.zip, .jar, .whl, .nupkg, .msix and others) are opened in memory and each program or key file inside gets its own
+Java key stores (.jks, .jceks, .keystore) are read for their certificates; private keys in them are counted, no password is needed.
+
+Archives (.zip, .jar, .whl, .nupkg, .msix, .tar, .tar.gz, .tgz and others) are opened in memory and each program or key file inside gets its own
 report, named `archive.zip!\folder\file.dll`. The Java classes
 of an archive are read together, in the archive's own report: calls such as `KeyPairGenerator.getInstance("RSA")`,
 with the key size or curve when the code states it. Android code (.dex) is not read; an archive that holds it is PARTIAL.
@@ -59,19 +61,20 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
 
 - Not opened: Themida, VMProtect, TELock, Yoda-Protector, Molebox, Alienyze and other strong protectors. They are usually marked PARTIAL, not always.
 - Encrypted names: the scanner interprets each function for a moment and finds names that it decodes by itself
-  (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm. ARM64 programs are not supported.
+  (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm. Of ARM64 programs
+  everything but the machine code is read, so they are PARTIAL; ARM64EC and ARM64X files are not supported.
 - Crypto code without any names is found by the fixed numbers of its curve or group. RSA and DSA code has none, and DH with its own
   parameters neither: often only the note about big-number code appears, sometimes nothing.
 - Values that come from variables or other functions are often not determined; the report says so.
 - Linux programs and libraries (ELF) are searched for function names, constants and keys; their machine code is not read, so the
-  result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers that are programs (setup.exe), .7z, .rar and .tar
+  result is always PARTIAL, and a stripped program shows little. macOS programs are not read. Not opened: installers that are programs (setup.exe), .7z, .rar, .xz and .zst
   archives, encrypted ZIP members, Java source, scripts and
   Python code. Unpack them first; Java and Python source stays unread.
 - Go programs changed by an obfuscator such as garble: their function names are gone.
 - Post-quantum keys and certificates (ML-KEM, ML-DSA, SLH-DSA) are listed but are no findings: a file that holds only these gives exit 0.
   A certificate with such a key that was signed with RSA, ECDSA or Ed25519 is a finding: a quantum computer could forge that signature.
-- Not read: the content of encrypted keys and PKCS#12 stores (they are reported as present), composite (hybrid) certificates,
-  Java key stores, one-line OpenSSH public keys, keys on other curves than those listed in `docs/SPEC.md` (D43, D48, D51).
+- Not read: the content of encrypted keys and of encrypted parts of key stores (they are counted), composite (hybrid) certificates,
+  Bouncy Castle key stores (BKS), one-line OpenSSH public keys, keys on other curves than those listed in `docs/SPEC.md` (D43, D48, D51).
 
 ## Problems
 

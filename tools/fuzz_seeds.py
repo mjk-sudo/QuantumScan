@@ -61,7 +61,15 @@ def main():
             while p + 8 <= len(c):  # no checksums: a changed byte reaches the decoder
                 c[p:p + 4] = bytes(4); p += 8 + int.from_bytes(c[p + 4:p + 6], "little")
             open(os.path.join(out, "zip", name), "wb").write(b"\0" + c)
-        import zipfile, zlib
+        import gzip, io, tarfile, zipfile, zlib
+        tb = io.BytesIO()  # SPEC D64
+        with tarfile.open(fileobj=tb, mode="w", format=tarfile.PAX_FORMAT) as tf:
+            for nm, x in (("a.exe", b"MZ12"), ("d/" * 60 + "k.pem", b"-----BEGIN x"), ("k\u00e9y.jks", b"\xFE\xED\xFE\xED\0\0\0\2\0\0\0\0" + bytes(20))):
+                ti = tarfile.TarInfo(nm); ti.size = len(x); tf.addfile(ti, io.BytesIO(x))
+        for nm, x in (("tar", tb.getvalue()), ("tgz", gzip.compress(tb.getvalue()))):
+            open(os.path.join(out, "zip", nm), "wb").write(b"\0" + x); open(os.path.join(out, "pe", nm), "wb").write(x)
+        jks = b"\xFE\xED\xFE\xED\0\0\0\2\0\0\0\1\0\0\0\2\0\1a" + bytes(8) + b"\0\5X.509\0\0\0\4\x30\2\5\0" + bytes(20)
+        open(os.path.join(out, "pe", "jks"), "wb").write(jks); open(os.path.join(out, "pe", "jceks"), "wb").write(b"\xCE" * 4 + jks[4:])
         for i, x in enumerate(zipfile.ZipFile(f).infolist()):
             if x.compress_type == 8:
                 at = x.header_offset + 30 + len(x.filename)

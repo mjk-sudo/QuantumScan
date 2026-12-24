@@ -55,7 +55,9 @@ with tempfile.TemporaryDirectory() as d:
     for ci in ("-aes128", "-aes256", "-des3"): cases["oldpem" + ci] = (o("rsa", "-in", r, "-traditional", ci, "-passout", "pass:test"), {("RSA", None, "PEM_ENCRYPTED", "PEM")})
     cases["oldpem_dsa"] = (o("dsa", "-in", os.path.join(d, "dsa2048.pem"), "-aes256", "-passout", "pass:test"), {("DSA", None, "PEM_ENCRYPTED", "PEM")})
     for n, a in {"": [], "_nomac": ["-nomac"], "_nocerts": ["-nocerts"]}.items():
-        cases["pfx" + n] = (o("pkcs12", "-export", "-inkey", r, "-in", cr, "-passout", "pass:test", *a), {(None, None, "PKCS12", "DER")})
+        cases["pfx" + n] = (o("pkcs12", "-export", "-inkey", r, "-in", cr, "-passout", "pass:test", *a), {(None, None, "PKCS12", "DER"), (None, None, "PKCS8_ENCRYPTED", "DER")})  # D64: the key bag inside is not hidden
+        if n == "_nomac":  # openssl leaves the certificate open then, so it is read
+            cases["pfx" + n][1].add(("RSA", 2048, "X509_CERTIFICATE", "DER"))
     p7 = o("crl2pkcs7", "-nocrl", "-certfile", cr, "-outform", "DER")                           # certificates in CMS: the certificate, no key store
     cases["p7b"] = (p7, {("RSA", 2048, "X509_CERTIFICATE", "DER")})
     x = bytearray(cases["enc_pbes2_DER"][0]); x[x.index(bytes.fromhex("2a864886f70d01050d")) + 8] = 12  # PBKDF2 is no encryption scheme

@@ -79,6 +79,65 @@ static void tar(void) {
     }
 }
 
+static void hostile(void) {
+    qs_zip z;
+    /* a size from a pax header is for one member only; a link has no data whatever its size field says */
+    uint32_t e = put(0, "x", 'x', "9 size=1\n", 9);
+    e = put(e, "q.key", '0', "MZ", 2), e = put(e, "r.key", '0', "MZ3", 3);
+    uint32_t link = e;
+    e = put(e, "l", '2', "", 0);
+    snprintf((char *)T + link + 124, 12, "%011o", 512), sum(T + link);
+    e = put(e, "s.key", '0', "MZ", 2);
+    QS_REQUIRE(qs_zip_open(B(e), &z) == QS_RC_OK && z.n == 4);
+    QS_CHECK(!z.damaged && z.e[0].usize == 1 && z.e[1].usize == 3 && named(&z, 3, "s.key"));
+    qs_zip_free(&z);
+    /* number fields: negative, more than 55 bits, no digit, not octal */
+    static const uint8_t N[4][12] = {{0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, {0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1}, {' ', 0}, {'1', '9', 0}};
+    for (int i = 0; i < 4; i++) {
+        e = put(0, "a.key", '0', "M", 1);
+        memcpy(T + 124, N[i], 12), sum(T);
+        QS_REQUIRE(qs_zip_open(B(e), &z) == QS_RC_OK);
+        QS_CHECK(z.n == 0 && z.damaged);
+        qs_zip_free(&z);
+    }
+    /* a pax record longer than its data, shorter than its own number, or without its end: the member keeps nothing from it */
+    static const char *const PAX[] = {"600 path=long.key\n", "2 path=a\n", "4 \n=\n", "17 path=long.keyX"};
+    for (int i = 0; i < 4; i++) {
+        e = put(0, "x", 'x', PAX[i], (uint32_t)strlen(PAX[i])), e = put(e, "q.key", '0', "MZ", 2);
+        QS_REQUIRE(qs_zip_open(B(e), &z) == QS_RC_OK);
+        QS_CHECK(z.damaged || (z.n == 1 && named(&z, 0, "q.key")));
+        QS_CHECK(i == 2 || z.damaged);
+        qs_zip_free(&z);
+    }
+    /* every length, ending at the guard page */
+    e = put(0, "x", 'x', "17 path=long.key\n", 17), e = put(e, "q.key", '0', "MZ", 2);
+    static const uint8_t G[24] = {0x1F, 0x8B, 8, 4, 0, 0, 0, 0, 0, 3, 0xFF, 0xFF};
+    qs_gp_region g;
+    QS_REQUIRE(qs_gp_alloc(e, &g) == 0);
+    for (uint32_t n = 1; n <= e; n += n < 700 ? 1 : 7) {
+        uint8_t *p = qs_gp_trailing(&g, n);
+        memcpy(p, T, n);
+        qs_buf f = {p, n};
+        if (qs_zip_is(f) && qs_zip_open(f, &z) == QS_RC_OK) {
+            for (uint32_t i = 0; i < z.n; i++) {
+                uint8_t *b;
+                uint64_t got;
+                if (qs_zip_extract(f, &z, i, &b, &got) == QS_RC_OK) free(b);
+            }
+            qs_zip_free(&z);
+        }
+        if (n > sizeof G) continue;
+        for (int fl = 0; fl < 32; fl++) {
+            memcpy(p, G, n);
+            if (n > 3) p[3] = (uint8_t)fl;
+            QS_CHECK(!qs_gz_is(f) || n >= 18);
+            QS_CHECK(qs_gz_open(f, &z) == QS_RC_OK);
+            qs_zip_free(&z);
+        }
+    }
+    qs_gp_free(&g);
+}
+
 static void gz(void) {
     /* gzip of "MZhello" (stored block), with a file name */
     static const uint8_t G[] = {0x1F, 0x8B, 8, 8, 0, 0, 0, 0, 0, 3, 'a', '.', 'e', 'x', 'e', 0, 1, 7, 0, 0xF8, 0xFF, 'M', 'Z', 'h', 'e', 'l', 'l', 'o', 0, 0, 0, 0, 7, 0, 0, 0};
@@ -131,6 +190,11 @@ static void jks(void) {
     QS_CHECK(qs_keystore_jks(f, &k) && k.kind == QS_KS_JCEKS && k.secrets == 1 && !k.complete);
     p[7] = 3;
     QS_CHECK(!qs_keystore_jks(f, &k));
+    memcpy(p, J, sizeof J);
+    p[33] = 2; /* a chain of two: what follows is not a second certificate */
+    QS_CHECK(qs_keystore_jks(f, &k) && k.certs == 1 && !k.complete);
+    memcpy(p, J, sizeof J), p[38] = 0xFF; /* a certificate of 4 GB */
+    QS_CHECK(qs_keystore_jks(f, &k) && k.certs == 0 && k.keys == 1 && !k.complete);
     for (uint32_t i = 1; i < sizeof J; i++) { /* every shorter prefix, ending at the guard page */
         memcpy(p + i, J, sizeof J - i);
         qs_buf c = {p + i, sizeof J - i};
@@ -140,4 +204,4 @@ static void jks(void) {
     qs_gp_free(&g);
 }
 
-QS_TEST_MAIN(QS_T(tar), QS_T(gz), QS_T(jks))
+QS_TEST_MAIN(QS_T(tar), QS_T(hostile), QS_T(gz), QS_T(jks))
