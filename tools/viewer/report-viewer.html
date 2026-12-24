@@ -244,6 +244,8 @@ function fileLabel(r) {
   if (r.kind === "impact") return "Change impact";
   if (r.kind === "inventory") return "Inventory (" + r.doc.hosts.length + " computers)";
   const p = r.doc.run_metadata && typeof r.doc.run_metadata.input_path === "string" ? r.doc.run_metadata.input_path : r.name;
+  const at = p.indexOf("!\\"); /* a member of an archive (SPEC D58): keep the archive's name, so that equal file names stay apart */
+  if (at > 0) return p.slice(p.slice(0, at).search(/[^\\/]*$/));
   return p.split(/[\\/]/).pop();
 }
 
