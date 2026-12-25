@@ -40,6 +40,8 @@ The HTML page starts with **In short**: what was found, how sure that is, and wh
 | Possible | UNRESOLVED | something points to it, but not enough to be sure. A library linked into a program usually looks like this |
 | calls the operating system or another library | API_DEPENDENCY | the program names the algorithm for a Windows or library function |
 | contains an implementation | IMPLEMENTATION | code or constants of the algorithm are inside the file |
+| holds a name, but no call was shown | API_DEPENDENCY | the name of the algorithm is in the file, for example in a list of methods; "possible" only |
+| holds an identifier, but no code was shown | IMPLEMENTATION | the file knows the number that standards give the algorithm. Programs that only read certificates have it too |
 | contains a key, a certificate | KEY_MATERIAL, CERTIFICATE | a key or certificate is stored in the file |
 | can be reached from the start | POTENTIALLY_REACHABLE | code reached from the start of the program or its exported functions uses it |
 | code uses it, no path found | REFERENCED | code that was read refers to the evidence |

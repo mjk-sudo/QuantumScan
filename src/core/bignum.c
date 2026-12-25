@@ -132,6 +132,12 @@ qs_rc qs_bn_back(qs_bn *b, uint32_t rva, uint32_t ilen, int64_t target) {
 qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int64_t target, int is32, int reachable) {
     uint32_t c = qs_bn_class(ins, j->ilen, is32);
     uint8_t k = 0;
+    if (b->fill) { /* SPEC D83 */
+        int on = rva == b->fill_next && rva - b->marks[b->fill - 1].rva <= QS_BN_PAD_NEAR;
+        if (on && (j->kind == QS_X86_K_CALL || j->kind == QS_X86_K_CALL_IND)) b->marks[b->fill - 1].called = 1;
+        if (on && j->kind == QS_X86_K_NONE) b->fill_next = rva + j->ilen;
+        else b->fill = 0;
+    }
     uint32_t mk = qs_bn_mark_of(ins, j->ilen, is32);
     if (mk && b->n_marks < QS_BN_MAX_OPS) {
         if (b->n_marks == b->cap_marks) {
@@ -141,6 +147,7 @@ qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva,
             b->marks = q, b->cap_marks = nc;
         }
         b->marks[b->n_marks++] = (qs_bn_mark){rva, (uint8_t)mk, j->ilen, (uint8_t)(reachable != 0), 0};
+        if (mk == QS_BN_M_FILL) b->fill = b->n_marks, b->fill_next = rva + j->ilen;
     }
     if (c == QS_BN_NONE) c = qs_bn_limb(ins, j->ilen, is32, &k);
     if (c != QS_BN_NONE) {
@@ -213,13 +220,14 @@ static int mark_cmp(const void *a, const void *b) {
     const qs_bn_mark *x = (const qs_bn_mark *)a, *y = (const qs_bn_mark *)b;
     return x->rva < y->rva ? -1 : x->rva > y->rva;
 }
-/* keep each FILL that has a ONE at most QS_BN_PAD_NEAR bytes away */
+/* keep each FILL that goes to a call and has a ONE at most QS_BN_PAD_NEAR bytes away */
 static void pair_marks(qs_bn *b) {
     if (b->n_marks > 1) qsort(b->marks, b->n_marks, sizeof *b->marks, mark_cmp);
     uint32_t w = 0, one = UINT32_MAX; /* rva of the last ONE */
     for (uint32_t i = 0; i < b->n_marks; i++) {
         qs_bn_mark x = b->marks[i];
         if (x.kind == QS_BN_M_ONE) { one = x.rva; continue; }
+        if (!x.called) continue;
         int near = one != UINT32_MAX && x.rva - one <= QS_BN_PAD_NEAR;
         for (uint32_t k = i + 1; !near && k < b->n_marks && b->marks[k].rva - x.rva <= QS_BN_PAD_NEAR; k++) near = b->marks[k].kind == QS_BN_M_ONE;
         if (near) b->marks[w++] = x;

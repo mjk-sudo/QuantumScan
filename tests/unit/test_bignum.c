@@ -200,6 +200,8 @@ static void marks(void) {
     QS_CHECK(M(0, 0xC6, 0x44, 0x24, 1, 1) == 0 && M(0, 0xC6, 0x83, 1, 0, 0, 0, 1) == 0 && M(0, 0xC6, 0x0B, 1) == 0);
     QS_CHECK(M(0, 0xC6) == 0 && M(0, 0x66) == 0 && M(0, 0x41) == 0 && M(0, 0xC6, 0x03) == 0 && M(0, 0x66, 0xC7, 0x07, 0) == 0);
 }
+/* what follows the FILL at 0x2005: 0 a call; 1 a conditional jump, then a call; 2 other code far enough, then a call; 3 an indirect call; 4 a gap */
+static int g_after;
 static uint32_t pads(int32_t d1, int32_t d2, uint32_t *first) { /* FILL at 0x2000, stores at 0x2000 + d1, + d2 (0: none) */
     static const uint8_t fill[] = {0xBA, 0xFF, 0, 0, 0}, one[] = {0xC6, 0x03, 1};
     qs_bn b;
@@ -209,7 +211,22 @@ static uint32_t pads(int32_t d1, int32_t d2, uint32_t *first) { /* FILL at 0x200
     j.ilen = 3;
     if (d1) QS_CHECK(qs_bn_add(&b, &j, one, (uint32_t)(0x2000 + d1), -1, 0, 0) == QS_RC_OK);
     j.ilen = 5;
-    QS_CHECK(qs_bn_add(&b, &j, fill, 0x2000, -1, 0, 1) == QS_RC_OK && qs_bn_add(&b, &j, fill, 0x9000, -1, 0, 0) == QS_RC_OK);
+    QS_CHECK(qs_bn_add(&b, &j, fill, 0x2000, -1, 0, 1) == QS_RC_OK);
+    static const uint8_t call[] = {0xE8, 0, 0, 0, 0}, nop[] = {0x0F, 0x1F, 0x44, 0, 0};
+    uint32_t at = 0x2005;
+    for (int i = 0; i < (g_after == 2 ? 10 : 1); i++) { /* the call: at + 10 or at + 55 */
+        QS_CHECK(qs_bn_add(&b, &j, nop, at, -1, 0, 1) == QS_RC_OK);
+        at += 5;
+    }
+    j.kind = QS_X86_K_JCC;
+    if (g_after == 1) {
+        QS_CHECK(qs_bn_add(&b, &j, call, at, 0x9100, 0, 1) == QS_RC_OK);
+        at += 5;
+    }
+    j.kind = g_after == 3 ? QS_X86_K_CALL_IND : QS_X86_K_CALL;
+    QS_CHECK(qs_bn_add(&b, &j, call, at + (g_after == 4), -1, 0, 1) == QS_RC_OK);
+    j.kind = QS_X86_K_NONE;
+    QS_CHECK(qs_bn_add(&b, &j, fill, 0x9000, -1, 0, 0) == QS_RC_OK);
     j.ilen = 3;
     if (d2) QS_CHECK(qs_bn_add(&b, &j, one, (uint32_t)(0x2000 + d2), -1, 0, 0) == QS_RC_OK);
     QS_CHECK(qs_bn_finish(&b, 0, 0) == QS_RC_OK);
@@ -243,6 +260,8 @@ static void padding(void) {
     QS_CHECK(pads(48, 0, &r) == 1 && r == 0x2000 && pads(49, 0, &r) == 0);
     QS_CHECK(pads(-48, 0, &r) == 1 && r == 0x2000 && pads(-49, 0, &r) == 0);
     QS_CHECK(pads(-100, 20, &r) == 1 && pads(100, -100, &r) == 0);
+    for (g_after = 1; g_after < 5; g_after++) QS_CHECK(pads(-3, 0, &r) == (g_after == 3 ? 1u : 0u)); /* SPEC D83 */
+    g_after = 0;
 }
 
 static void straight_line(void) {

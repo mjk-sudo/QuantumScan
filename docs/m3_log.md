@@ -844,3 +844,14 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Debug 64 of 65 at first; the command-line test expected a bare name to be clear evidence. Its test file now holds a key as well: passes.
 - Debug, Release (58 of 58) and ASan (64 of 64) pass. One new unit test failed at times because it read memory it had not set; the test was corrected and passes three times in a row in Debug and Release, and with ASan.
 - Fuzzing, 60 s on battery: fuzz_pe 2,147, fuzz_worker_proto 118,871 inputs, 0 crashes.
+
+## 2026-12-26: identifiers and padding code (D83)
+
+- **A third sample from places not looked at before:** user folders, .NET folders, Windows apps, drive E: 2,490 files chosen, 2,554 reports (archives count more than once), 103 files with findings. The judge of D82 (names, keys, certificates, bytes) confirms all it can judge.
+- **Found by reading every group of findings that rests on little:** (1) rg.exe (two copies) and Qt6Core.dll: "possible RSA" from the padding rule of D63 alone. The code belongs to the regular expression library PCRE2; FF is an operand of a conditional move there, not of memset. No other file in the three samples had a finding on that rule alone, so alone it was wrong each time on installed programs. (2) 36 pairs of file and algorithm whose only evidence is an object identifier, in files without any big-number code: the report said "contains code for it" (ncrypt.dll, ntasn1.dll, signtool.exe, CertEnroll.dll, p11-kit.exe). (3) The page said "calls the operating system" for a name without a call.
+- **Checked and right:** MakeCert.exe passes CALG_DH_SF (0xAA01) to CryptGenKey, read in the disassembly.
+- **After:** the padding findings are gone; identifiers without a reference or next to a finding for the use through a library are no finding; the others say what they are. Left as they are: three findings in System.Formats.Asn1.dll and one in Azure.Identity.dll (.NET, where the absence of big-number code is not measured).
+- **Nothing true lost:** programs without names 57 of 60 and 8 of 16, DH 2 of 2, 0 wrong in the crypto-free ones; corpus 48 of 48; 380-file regression: the same 9 differences as after D82.
+- **Calls, imports and types judged again** on the 421 files with findings of all three samples: 2,661 of 2,661 imports, exports and .NET types confirmed by another reader; of 430 checks of calls to Windows functions 419 agree with dumpbin's text. The other 11 are 8 places: 5 were read by hand and are right, 3 are ARM64 calls (msalruntime_arm64.dll twice, MakeCert.exe) that were not read. 224 calls to OpenSSL functions were not judged here.
+- Planted bugs: 12 of 13 caught. The other: the condition that the file is not packed.
+- Debug 65, Release 58, ASan 64: all pass. After the last changes of wording and one unit test: the command-line test and the two unit tests again in Debug.

@@ -256,6 +256,15 @@ static int only_names(const qs_model *m, const group *g) {
     return r;
 }
 
+/* SPEC D83: 1 if the group holds object identifiers alone. They name an algorithm, as text does; they are not code of it. */
+static int only_ids(const qs_model *m, const group *g) {
+    for (uint32_t i = 0; i < g->n; i++) {
+        const qs_evidence *e = &m->ev[g->ev[i]];
+        if (e->kind != QS_EV_BYTE_PATTERN || (e->subtype != QS_PK_OID_DER && e->subtype != QS_PK_OID_VALUE)) return 0;
+    }
+    return 1;
+}
+
 static const qs_db_entry *symbol_entry(const qs_sigdb *db, const qs_pe_tables *t, qs_str name) {
     const char *s = qs_pe_str(t, name);
     if (!s || !name.len) return NULL;
@@ -900,12 +909,16 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         rc = qs_model_add_coverage(m, QS_STAGE_STRINGS, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                    budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, built[0] ? built : NULL);
     int use = -1; /* key_functions, when it is needed */
+    /* SPEC D83: the native code was decoded, most of it, and none of it multiplies big numbers, which every algorithm looked for needs */
+    int no_math = code && !code->budget_hit && !code->bn.budget_hit && !code->bn.n && !code->bn.word_loops && clr->info.status == QS_TBL_ABSENT &&
+                  pk->outcome == QS_PACK_NOT_INDICATED && (code->code_bytes < 4096 || code->decoded_bytes * 2 >= code->code_bytes);
     for (uint32_t alg = 1; alg < QS_ALG_COUNT_ && rc == QS_RC_OK; alg++) {
+        int used = 0; /* there is a finding for the use through another library */
         for (int fam = 0; fam < 2 && rc == QS_RC_OK; fam++) {
             group *g = fam ? &impl_g[alg] : &api[alg];
             if (g->n == 0) continue;
             if (!fam && !cng && only_two_letter_names(m, db, g)) continue; /* the evidence stays, without a finding */
-            if (!fam && impl_g[alg].n && only_ascii_names(m, db, g)) continue;
+            if (!fam && impl_g[alg].n && !(no_math && only_ids(m, &impl_g[alg])) && only_ascii_names(m, db, g)) continue;
             int names = fam ? 0 : only_names(m, g), usable = 1;
             if (names) {
                 if (use < 0) use = key_functions(f);
@@ -921,11 +934,13 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             h.outcome = (uint8_t)((!fam || exported[alg]) && g->strength >= QS_STR_MODERATE ? QS_OUT_SUPPORTED : QS_OUT_UNRESOLVED);
             rc = reach_of(a, code, g->ev, g->n, &h.reach);
             if (rc != QS_RC_OK) break;
+            if (fam && no_math && (used || h.reach == QS_REACH_NO_REFERENCE_FOUND) && only_ids(m, g)) continue; /* the evidence stays */
+            if (!fam) used = 1;
             /* SPEC D82: a name is clear evidence only with a function to use it, and in native code with a reference to it */
             if (names && (!usable || (code && clr->info.status == QS_TBL_ABSENT && h.reach == QS_REACH_NO_REFERENCE_FOUND))) h.outcome = QS_OUT_UNRESOLVED;
             h.runtime = QS_RT_NOT_TESTED;
             h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
-            h.rule_version = 3; /* 2: SPEC D34; 3: D82 */
+            h.rule_version = 4; /* 2: SPEC D34; 3: D82; 4: D83 */
             rc = qs_model_add_hypothesis(m, &h, g->ev, g->n, NULL);
             if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
         }

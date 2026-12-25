@@ -327,6 +327,24 @@ static char *failed_report(const db_ctx *dc, const char *reason, qs_cov_reason c
     return out;
 }
 
+/* SPEC D83: does the finding rest on object identifiers alone (ids), or on text alone? Then nothing shows code or a call. */
+static int only_of(int ids, const qs_jv *d, uint32_t evs, uint32_t ev_arr) {
+    uint32_t n = 0;
+    for (uint32_t e = evs ? d->v[evs].first : 0; e; e = d->v[e].next)
+        for (uint32_t x = d->v[ev_arr].first; x; x = d->v[x].next) {
+            uint32_t id = qs_jv_get(d, x, "id");
+            if (!id || d->v[id].type != QS_JV_INT || d->v[e].type != QS_JV_INT || d->v[id].u != d->v[e].u) continue;
+            char t[8];
+            qs_jv_str_copy(d, qs_jv_get(d, x, "text"), t, sizeof t);
+            uint32_t kd = qs_jv_get(d, x, "kind");
+            if (ids ? !qs_jv_str_is(d, kd, "BYTE_PATTERN") || (strncmp(t, "OID ", 4) != 0 && strncmp(t, "DER ", 4) != 0)
+                    : !qs_jv_str_is(d, kd, "STRING_ANSI") && !qs_jv_str_is(d, kd, "STRING_UTF16") && !qs_jv_str_is(d, kd, "BUILT_STRING")) return 0;
+            n++;
+            break;
+        }
+    return n != 0;
+}
+
 /* SPEC D81: plain words for the codes of a report */
 static const char *say(const char *code) {
     static const char *const W[][2] = {
@@ -366,7 +384,10 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
     uint32_t nev = evs ? d->v[evs].count : 0;
     (void)rt; /* always NOT_TESTED: the file is never run (stated once, below the results) */
     int keys = strcmp(ac, "KEY_MATERIAL") == 0;
-    fprintf(g_human, "    %-10s %-22s %s\n               %s; %u piece(s) of evidence, %s\n", oc, say(alg), keys ? "contains a key" : say(ac), say(re), nev, st);
+    const char *what = keys ? "contains a key" : say(ac);
+    if (strcmp(ac, "IMPLEMENTATION") == 0 && only_of(1, d, evs, ev_arr)) what = "names it by its identifier; code for it was not shown";
+    if (strcmp(ac, "API_DEPENDENCY") == 0 && strcmp(oc, "UNRESOLVED") == 0 && only_of(0, d, evs, ev_arr)) what = "names it in text; a call for it was not shown";
+    fprintf(g_human, "    %-10s %-22s %s\n               %s; %u piece(s) of evidence, %s\n", oc, say(alg), what, say(re), nev, st);
     uint32_t shown = 0;
     for (uint32_t e = evs ? d->v[evs].first : 0; e && shown < 3; e = d->v[e].next, shown++) {
         if (d->v[e].type != QS_JV_INT) continue;

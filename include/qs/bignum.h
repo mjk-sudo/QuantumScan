@@ -37,11 +37,13 @@ typedef struct qs_bn_region {
 /* A store of 00 02 (the encryption block, Sec. 7.2.1) was tried and dropped: message headers look the same. */
 enum { QS_BN_M_FILL = 1, QS_BN_M_ONE };
 #define QS_BN_PAD_NEAR 48u /* bytes between the two instructions */
-typedef struct qs_bn_mark { uint32_t rva; uint8_t kind, ilen, reachable, pad; } qs_bn_mark;
+/* SPEC D83: a FILL counts only if the next change of control flow behind it is a call: the value is then an argument. */
+typedef struct qs_bn_mark { uint32_t rva; uint8_t kind, ilen, reachable, called; } qs_bn_mark;
 
 typedef struct qs_bn {
     qs_bn_mark *marks; /* FILL and ONE while decoding; after qs_bn_finish: the FILL of each pair, sorted by rva */
     uint32_t n_marks, cap_marks;
+    uint32_t fill, fill_next; /* while decoding: index + 1 of a FILL whose call has not come yet; the rva that follows */
     qs_bn_op *ops;
     qs_bn_loop *loops;
     uint32_t n_ops, cap_ops, n_loops, cap_loops;

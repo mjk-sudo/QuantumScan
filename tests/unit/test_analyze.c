@@ -183,13 +183,13 @@ static void synthetic(void) {
     const qs_hypothesis *ecdh = find_hyp(&a.m, QS_ALG_ECDH, QS_AC_API_DEPENDENCY);
     const qs_hypothesis *rsa_api = find_hyp(&a.m, QS_ALG_RSA, QS_AC_API_DEPENDENCY);
     const qs_hypothesis *rsa_impl = find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION);
-    QS_REQUIRE(ecdh && !rsa_api && rsa_impl); /* SPEC D55: the ASCII name is evidence, the OID already makes the finding */
+    QS_REQUIRE(ecdh && rsa_api && !rsa_impl); /* SPEC D83: no code multiplies big numbers here, so the OID makes no finding; the name does */
     uint32_t names = 0;
     for (uint32_t i = 0; i < a.m.n_ev; i++) names += a.m.ev[i].kind == QS_EV_STRING_ANSI;
     QS_CHECK_EQ_U64(names, 1);
     QS_CHECK_EQ_U64(a.m.n_hyp, 2);
     QS_CHECK_EQ_U64(ecdh->outcome, QS_OUT_UNRESOLVED); /* SPEC D82: a name that no code refers to */
-    QS_CHECK_EQ_U64(rsa_impl->outcome, QS_OUT_UNRESOLVED); /* OIDs: always UNRESOLVED in M1 */
+    QS_CHECK_EQ_U64(rsa_api->outcome, QS_OUT_UNRESOLVED);
     for (uint32_t i = 0; i < a.m.n_hyp; i++) {
         QS_CHECK_EQ_U64(a.m.hyp[i].reach, QS_REACH_NO_REFERENCE_FOUND);
         QS_CHECK_EQ_U64(a.m.hyp[i].runtime, QS_RT_NOT_TESTED);
@@ -638,7 +638,7 @@ static void failed_input(void) {
 static void oid_value(void) {
     QS_REQUIRE(setup());
     size_t n;
-    uint8_t *p = read_corpus("pk_plain.bin", &n);
+    uint8_t *p = read_corpus("clr_defs.bin", &n); /* .NET: native code says nothing here (SPEC D83) */
     QS_REQUIRE(p);
     /* bare value; then 06 08 + value (length byte does not match the 9-byte value): still bare */
     static const uint8_t tail[] = {0x11, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x22,
@@ -959,8 +959,15 @@ static void ids_in_objects(void) {
     QS_REQUIRE(setup());
     for (int k = 0; k < 4; k++) { /* 0: certificates; 1: and a bare OID; 2: a signature with an OID; 3: an OID right behind it */
         size_t n = 0, jl = 0;
-        uint8_t *p = read_corpus(k < 2 ? "key_rsa.bin" : "pk_plain.bin", &n);
+        uint8_t *p = read_corpus("clr_defs.bin", &n), *q = NULL;
         QS_REQUIRE(p != NULL);
+        if (k < 2) { /* the certificates as data of the program */
+            size_t kn = 0;
+            uint8_t *c = read_corpus("key_rsa.bin", &kn);
+            QS_REQUIRE(c != NULL && (q = (uint8_t *)realloc(p, n + kn + 4096)) != NULL);
+            p = q, memcpy(p + n, c, kn), n += kn;
+            free(c);
+        }
         size_t len = n;
         memset(p + n, 0, 320); /* read_corpus leaves room */
         if (k == 1) memcpy(p + n + 8, P_OID, sizeof P_OID), len = n + 64;
@@ -980,6 +987,46 @@ static void ids_in_objects(void) {
         QS_CHECK_EQ_U64(sign, k == 2);
         if (k == 1 || k == 3) QS_CHECK(h != NULL && h->n_ev == 1);
         else QS_CHECK(h == NULL);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+}
+
+/* SPEC D83: an identifier alone, with or without a reference to it, code that multiplies big numbers, and a name */
+static void ids_need_math(void) {
+    static const uint8_t lea[] = {0x48, 0x8D, 0x05, 0xF9, 0, 0, 0}, loop[] = {0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xC1, 0xE8, 0x20, 0x75, 0xF6, 0xC3};
+    static const struct { uint8_t ref, math, name, impl, api; } T[] = {
+        {0, 0, 0, 0, 0}, {1, 0, 0, 1, 0}, {1, 0, 1, 0, 1}, {0, 1, 0, 1, 0}, {0, 0, 1, 0, 1}, {1, 1, 1, 1, 0}, {1, 1, 0, 1, 0},
+        {2, 0, 0, 1, 0}}; /* 2: 8 KB of code of which almost nothing was decoded, no reference */
+    QS_REQUIRE(setup());
+    for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus("pk_plain.bin", &n);
+        QS_REQUIRE(p != NULL && n == 0x600);
+        uint8_t *c = p + 0x400; /* .text and the entry point, RVA 0x1000 */
+        if (T[k].ref == 1) memcpy(c, lea, sizeof lea), c += sizeof lea;
+        if (T[k].math) memcpy(c, loop, sizeof loop);
+        else *c = 0xC3;
+        memcpy(p + 0x500, P_OID, sizeof P_OID);
+        if (T[k].ref == 2) {
+            uint8_t *q = (uint8_t *)realloc(p, 0x2400 + 64);
+            QS_REQUIRE(q != NULL);
+            p = q, memset(p + n, 0, 0x2400 - n), n = 0x2400;
+            uint32_t pe, size = 0x2000, image = 0x3000;
+            memcpy(&pe, p + 60, 4);
+            uint8_t *sec = p + pe + 24 + (p[pe + 20] | p[pe + 21] << 8);
+            memcpy(sec + 8, &size, 4), memcpy(sec + 16, &size, 4), memcpy(p + pe + 24 + 56, &image, 4);
+        }
+        if (T[k].name) memcpy(p + n, "\0RSA", 5), n += 5;
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+        QS_CHECK_EQ_U64(find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION) != NULL, T[k].impl);
+        QS_CHECK_EQ_U64(find_hyp(&a.m, QS_ALG_RSA, QS_AC_API_DEPENDENCY) != NULL, T[k].api);
+        uint32_t ids = 0;
+        for (uint32_t i = 0; i < a.m.n_ev; i++) ids += a.m.ev[i].kind == QS_EV_BYTE_PATTERN && a.m.ev[i].loc.file_offset == 0x500;
+        QS_CHECK_EQ_U64(ids, 1); /* the evidence stays */
         free(js);
         qs_analysis_free(&a);
         free(p);
@@ -1182,7 +1229,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

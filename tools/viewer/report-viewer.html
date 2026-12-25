@@ -244,10 +244,15 @@ function summary(doc) {
 const ASSET = {
   API_DEPENDENCY: "calls the operating system or another library",
   IMPLEMENTATION: "contains an implementation",
+  IDENTIFIER: "holds an identifier, but no code was shown,",
+  NAME: "holds a name, but no call was shown,",
   KEY_MATERIAL: "contains key material",
   CERTIFICATE: "contains a certificate",
   PROTOCOL_CONFIG: "protocol configuration",
 };
+// a finding that rests on object identifiers or text alone shows neither code of the algorithm nor a call for it
+const restsOn = (f, byId, ok) => arr(f.evidence).length > 0 && arr(f.evidence).every(i => { const e = byId.get(i); return e && ok(e); });
+const classOf = (f, byId) => f.asset_class === "API_DEPENDENCY" && f.outcome === "UNRESOLVED" && restsOn(f, byId, e => /^(STRING_ANSI|STRING_UTF16|BUILT_STRING)$/.test(e.kind)) ? "NAME" : f.asset_class === "IMPLEMENTATION" && restsOn(f, byId, e => e.kind === "BYTE_PATTERN" && /^(OID|DER) /.test(e.text)) ? "IDENTIFIER" : f.asset_class;
 const REACH = {
   NO_REFERENCE_FOUND: "No code that uses it was found. That does not prove it is unused",
   REFERENCED: "Code in the file uses it, but no path to that code from the start of the program or its exported functions was found",
@@ -739,7 +744,7 @@ function findings(c, evById, read) {
     sec.append(el("div", { class: "finding" },
       el("div", null, el("div", { class: "alg" + (ALG_SAY[f.algorithm] && !f.param ? " long" : "") }, sayFinding(f)), el("div", { class: "outcome " + f.outcome }, SURE[f.outcome] || f.outcome)),
       el("div", { class: "fdesc" },
-        el("div", null, f.param && f.rule && f.rule.id === 1005 ? "The file contains " + aKey(f) + " private key. Anyone who has the file has the key." : f.param ? "The file contains " + (f.asset_class === "CERTIFICATE" ? "a certificate with " : "") + aKey(f) + " public key. This does not show what the key is used for." : "The file " + (ASSET[f.asset_class] || f.asset_class) + " for " + (f.algorithm === "EC_UNSPECIFIED" ? "elliptic-curve cryptography" : sayAlg(f.algorithm)) + "."),
+        el("div", null, f.param && f.rule && f.rule.id === 1005 ? "The file contains " + aKey(f) + " private key. Anyone who has the file has the key." : f.param ? "The file contains " + (f.asset_class === "CERTIFICATE" ? "a certificate with " : "") + aKey(f) + " public key. This does not show what the key is used for." : "The file " + (ASSET[classOf(f, evById)] || f.asset_class) + " for " + (f.algorithm === "EC_UNSPECIFIED" ? "elliptic-curve cryptography" : sayAlg(f.algorithm)) + "."),
         f.param && f.reachability === "NO_REFERENCE_FOUND" ? null : el("div", { class: "dims" }, (REACH[f.reachability] || f.reachability) + "."),
         ev, rest.children.length ? el("details", null, el("summary", null, `Show ${rest.children.length} more piece(s) of evidence`), rest) : null,
         el("div", { class: "dims code" }, `${f.outcome}, ${STRONG[f.strength] || f.strength} evidence, ${f.asset_class}, ${f.reachability}, rule ${f.rule && f.rule.id} v${f.rule && f.rule.version}`))));
@@ -814,6 +819,7 @@ function showOverview() {
   for (const { r, i } of reps) {
     const pq = pqcOf(r.doc);
     let any = false;
+    const evs = new Map(arr(r.doc.canonical.evidence).map(e => [e.id, e]));
     for (const f of arr(r.doc.canonical.findings)) {
       algs.add(f.algorithm);
       const k = i + "|" + f.algorithm, prev = cell.get(k);
@@ -822,7 +828,8 @@ function showOverview() {
       if (f.outcome === "SUPPORTED") v.f = f;
       v.n += arr(f.evidence).length;
       v.ps.push(pq.get(f.id));
-      if (!v.ac.includes(f.asset_class)) v.ac.push(f.asset_class);
+      const cls = classOf(f, evs);
+      if (!v.ac.includes(cls)) v.ac.push(cls);
       cell.set(k, v);
       if (f.outcome === "SUPPORTED") { sup++; any = true; } else unr++;
       const roles = arr(pq.get(f.id) && pq.get(f.id).roles);
