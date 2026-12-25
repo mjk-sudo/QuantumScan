@@ -467,7 +467,12 @@ qs_rc qs_java_class(qs_java *r, qs_buf f, uint64_t off, uint32_t len) {
     r->classes++;
     if (f.len > UINT32_MAX || be(&c, 0, 4) != 0xCAFEBABEu || !pool(&c)) { r->undecodable++; return QS_RC_OK; }
     c.at += 2;
-    site s = {r, name_of(&c, next(&c, 2), 7), {(const uint8_t *)"", 0}, off, len};
+    uint32_t self = next(&c, 2);
+    for (uint32_t i = 1; r->prot && i < c.n_cp; i++) {
+        str n = entry(&c, i, 7) ? name_of(&c, i, 7) : (str){(const uint8_t *)"", 0};
+        if (n.n) qs_pr_name(r->prot, i == self ? QS_PR_CONTAINS : QS_PR_CALLS, n.p, n.n);
+    }
+    site s = {r, name_of(&c, self, 7), {(const uint8_t *)"", 0}, off, len};
     names(&c, &s);
     if (!watched(&c)) return QS_RC_OK;
     c.at += 2;

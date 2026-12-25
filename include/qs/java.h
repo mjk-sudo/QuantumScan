@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "qs/bytes.h"
 #include "qs/json.h"
+#include "qs/protocol.h"
 #include "qs/status.h"
 #ifdef __cplusplus
 extern "C" {
@@ -28,6 +29,7 @@ typedef struct qs_java {
     int truncated;                /* more than QS_JAVA_MAX_ROWS different calls */
     uint32_t n_rows;
     qs_java_row *rows;
+    qs_protocols *prot;           /* SPEC D76: set by the caller, or NULL: names of classes go there */
     struct qs_java_work *work;
 } qs_java;
 

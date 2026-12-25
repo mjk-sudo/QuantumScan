@@ -4,7 +4,7 @@
 /* Input acquisition (SPEC §3.1, §5.1).
  * The file is opened with FILE_SHARE_READ only (deny write and delete), its size
  * is checked against the maximum, it is read completely into a private buffer,
- * and that buffer is then made read-only. It is never memory-mapped, so a
+ * and that buffer is then made read-only. Programs and keys are never memory-mapped (only archives are), so a
  * shrinking file or a lost network drive cannot fault mid-scan, and the SHA-256
  * is computed from the exact bytes that are analyzed. */
 

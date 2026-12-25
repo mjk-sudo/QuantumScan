@@ -59,6 +59,47 @@ static const char *check_bignum(const qs_jv *d, uint32_t b, qs_report_view *v) {
     return NULL;
 }
 
+/* SPEC D76: known items in table order, each with what the table says about it; names that belong to the item */
+static const char *check_protocols(const qs_jv *d, uint32_t b, qs_report_view *v) {
+    uint32_t l = qs_jv_get(d, b, "items"), ts = qs_jv_get(d, b, "tls_cipher_suites"), kx = qs_jv_get(d, b, "ssh_key_exchange"), i = 0;
+    if (d->v[b].type != QS_JV_OBJ || d->v[b].count != 3 || !l || !ts || !kx || d->v[l].type != QS_JV_ARR || d->v[ts].type != QS_JV_ARR || d->v[kx].type != QS_JV_ARR) return "protocols members";
+    for (uint32_t s = d->v[l].first; s; s = d->v[s].next, i++) {
+        uint32_t p = qs_jv_get(d, s, "protocol"), ve = qs_jv_get(d, s, "version"), ba = qs_jv_get(d, s, "basis"), th = qs_jv_get(d, s, "through"), up = qs_jv_get(d, s, "update"), ho = qs_jv_get(d, s, "https_only");
+        uint32_t nm = qs_jv_get(d, s, "names"), at = qs_jv_get(d, s, "first_file_offset"), basis = 0;
+        const qs_pr_item *t;
+        if (d->v[s].type != QS_JV_OBJ || !p || !ba || !up) return "protocols item";
+        while ((t = qs_pr_item_at(i)) != NULL && !(qs_jv_str_is(d, p, t->protocol) && (t->version ? ve && qs_jv_str_is(d, ve, t->version) : !ve) && (t->through ? th && qs_jv_str_is(d, th, t->through) : !th))) i++;
+        for (uint32_t k = 1; k <= QS_PR_CODE; k++)
+            if (qs_jv_str_is(d, ba, qs_pr_basis_name(k))) basis = k;
+        if (!t || !basis || (basis == QS_PR_CODE) != !t->through) return "protocols item";
+        if (!qs_jv_str_is(d, up, basis == QS_PR_CONTAINS || !t->update ? "THIS_FILE" : t->update) || (t->https_only ? !ho || d->v[ho].type != QS_JV_TRUE : ho != 0)) return "protocols item";
+        if (basis == QS_PR_CODE ? nm || !is_u(d, at, UINT64_MAX) : at || !nm || d->v[nm].type != QS_JV_ARR || !d->v[nm].count) return "protocols evidence";
+        if (d->v[s].count != 4u + (ve != 0) + (th != 0) + (ho != 0)) return "protocols item members";
+        char prev[64] = "";
+        for (uint32_t n = nm ? d->v[nm].first : 0; n; n = d->v[n].next) {
+            char x[64];
+            if (d->v[n].type != QS_JV_STR || d->v[n].len >= sizeof x) return "protocols name";
+            qs_jv_str_copy(d, n, x, sizeof x);
+            if (!qs_pr_name_of(x, i) || strcmp(x, prev) == 0) return "protocols name";
+            memcpy(prev, x, sizeof x);
+        }
+    }
+    uint32_t k = 0;
+    for (uint32_t s = d->v[ts].first; s; s = d->v[s].next, k++) {
+        const char *n;
+        while ((n = qs_pr_suite(k, NULL, NULL)) != NULL && !qs_jv_str_is(d, s, n)) k++;
+        if (!n) return "protocols cipher suite";
+    }
+    k = 0;
+    for (uint32_t s = d->v[kx].first; s; s = d->v[s].next, k++) {
+        const char *n;
+        while ((n = qs_pr_kex(k, NULL)) != NULL && !qs_jv_str_is(d, s, n)) k++;
+        if (!n) return "protocols key exchange";
+    }
+    v->prot = b;
+    return NULL;
+}
+
 /* SPEC D42: the counts add up and agree with the list; each listed call with an algorithm has its evidence */
 /* SPEC D44: known items in table order, and the status that follows from them and the findings */
 static const char *check_pq(const qs_jv *d, uint32_t b, uint32_t findings, qs_report_view *v) {
@@ -495,6 +536,11 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
     uint32_t pqs = qs_jv_get(d, c, "post_quantum");
     if (pqs) {
         const char *w = check_pq(d, pqs, qs_jv_get(d, c, "findings"), v);
+        if (w) FAIL(w);
+    }
+    uint32_t prn = qs_jv_get(d, c, "protocols");
+    if (prn) {
+        const char *w = check_protocols(d, prn, v);
         if (w) FAIL(w);
     }
     uint32_t dcn = qs_jv_get(d, c, "crypto_calls");

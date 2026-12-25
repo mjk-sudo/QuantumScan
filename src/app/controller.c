@@ -439,6 +439,48 @@ static void print_pq(const qs_report_view *v) {
     }
 }
 
+/* SPEC D76: protocols and who has to change them; cipher suites by how the key is agreed */
+static void print_protocols(const qs_report_view *v) {
+    const qs_jv *d = &v->doc;
+    uint32_t l = qs_jv_get(d, v->prot, "items"), ts = qs_jv_get(d, v->prot, "tls_cipher_suites"), kx = qs_jv_get(d, v->prot, "ssh_key_exchange");
+    if (d->v[l].count) fputs("  protocols (the algorithms are agreed when the program runs, so these are no findings):\n", g_human);
+    for (uint32_t s = d->v[l].first; s; s = d->v[s].next) {
+        char p[20], ve[12], ba[12], th[48], up[20], nm[80] = "";
+        uint32_t n = qs_jv_get(d, s, "names"), t = qs_jv_get(d, s, "through");
+        qs_jv_str_copy(d, qs_jv_get(d, s, "protocol"), p, sizeof p), qs_jv_str_copy(d, qs_jv_get(d, s, "version"), ve, sizeof ve);
+        qs_jv_str_copy(d, qs_jv_get(d, s, "basis"), ba, sizeof ba), qs_jv_str_copy(d, t, th, sizeof th), qs_jv_str_copy(d, qs_jv_get(d, s, "update"), up, sizeof up);
+        if (n) qs_jv_str_copy(d, d->v[n].first, nm, sizeof nm);
+        fprintf(g_human, "    %s%s%s %s%s", strcmp(p, "SIGNATURE_CHECK") == 0 ? "checks of signatures" : p, ve[0] ? " " : "", ve, strcmp(ba, "CODE") == 0 ? "code in this file" : strcmp(ba, "CONTAINS") == 0 ? "in this file: " : strcmp(ba, "NAME") == 0 ? "perhaps through " : "through ", th);
+        if (n) fprintf(g_human, " (%s%s)", nm, d->v[n].count > 1 ? ", ..." : "");
+        fprintf(g_human, "%s; to change it, update %s\n", qs_jv_get(d, s, "https_only") ? ", for https addresses" : "",
+                strcmp(up, "OPERATING_SYSTEM") == 0 ? "Windows" : strcmp(up, "RUNTIME") == 0 ? "the runtime" : strcmp(up, "LIBRARY") == 0 ? "the library" : "this file");
+    }
+    if (d->v[ts].count) {
+        uint32_t by[16] = {0}, k = 0, kinds = 0;
+        const char *kn[16] = {0};
+        for (uint32_t s = d->v[ts].first; s; s = d->v[s].next, k++) {
+            const char *how = NULL, *n;
+            while ((n = qs_pr_suite(k, NULL, &how)) != NULL && !qs_jv_str_is(d, s, n)) k++;
+            uint32_t x = 0;
+            while (x < kinds && how && strcmp(kn[x], how) != 0) x++;
+            if (how && x < 16) kn[x] = how, by[x]++, kinds += x == kinds;
+        }
+        fprintf(g_human, "  names of %u TLS cipher suite(s); key by", d->v[ts].count);
+        for (uint32_t x = 0; x < kinds; x++) fprintf(g_human, "%s %s: %u", x ? "," : "", kn[x], by[x]);
+        fputc('\n', g_human);
+    }
+    if (d->v[kx].count) {
+        uint32_t pq = 0, k = 0;
+        for (uint32_t s = d->v[kx].first; s; s = d->v[s].next, k++) {
+            int q = 0;
+            const char *n;
+            while ((n = qs_pr_kex(k, &q)) != NULL && !qs_jv_str_is(d, s, n)) k++;
+            pq += n && q;
+        }
+        fprintf(g_human, "  names of %u SSH key exchange method(s), %u of them post-quantum\n", d->v[kx].count, pq);
+    }
+}
+
 /* SPEC D46: one line per different call, with one method that makes it */
 static void print_java(const qs_report_view *v) { /* SPEC D59 */
     const qs_jv *d = &v->doc;
@@ -773,6 +815,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
         print_locked_keys(&v, qs_jv_get(&v.doc, v.canonical, "evidence"));
         print_pq_keys(&v, qs_jv_get(&v.doc, v.canonical, "evidence"));
         if (v.pq) print_pq(&v);
+        if (v.prot) print_protocols(&v);
         for (uint32_t s = v.libs ? v.doc.v[v.libs].first : 0; s; s = v.doc.v[s].next) { /* SPEC D57 */
             char nm[16], ve[16], si[8];
             uint32_t pb = qs_jv_get(&v.doc, s, "post_quantum");

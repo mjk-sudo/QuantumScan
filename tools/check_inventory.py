@@ -10,7 +10,8 @@ import os
 import re
 import sys
 
-PRIVATE = {"PKCS1_PRIVATE", "PKCS8_PRIVATE", "SEC1_PRIVATE", "CAPI_PRIVATE", "CNG_PRIVATE"}
+PRIVATE = {"PKCS1_PRIVATE", "PKCS8_PRIVATE", "SEC1_PRIVATE", "CAPI_PRIVATE", "CNG_PRIVATE", "DSA_PRIVATE", "OPENSSH_PRIVATE", "PUTTY_PRIVATE",
+           "OPENPGP_PRIVATE", "JWK_PRIVATE", "WIREGUARD_PRIVATE"}
 
 
 def main():
@@ -28,7 +29,9 @@ def main():
                                         "sha": (c.get("input") or {}).get("sha256", ""), "size": (c.get("input") or {}).get("size", 0),
                                         "result": c["result"], "reason": c.get("result_reason"),
                                         "f": [(f["algorithm"], f["asset_class"], f["param"], f["outcome"], f["reachability"]) for f in c["findings"]],
-                                        "keys": {e["sha256"]: e["key_bits"] for e in c["evidence"]
+                                        "p": {(p["protocol"], p.get("version"), p["basis"], p.get("through"), p["update"], p.get("https_only"))
+                                              for p in c.get("protocols", {}).get("items", [])},
+                                        "keys": {e["sha256"]: e.get("key_bits", 0) for e in c["evidence"]
                                                  if e["kind"] == "KEY_MATERIAL" and e["key_form"] in PRIVATE}})
                     else:
                         other += 1
@@ -76,6 +79,13 @@ def main():
         same("algorithms of " + h["host"], {a["algorithm"]: (a["files_supported"], a["files_not_established"]) for a in h["algorithms"]}, per)
     same("algorithms", {a["algorithm"]: [a["hosts_supported"], a["hosts_not_established"], a["files_supported"], a["files_not_established"]]
                         for a in inv["algorithms"]}, dict(algs))
+    pro = collections.defaultdict(list)
+    for r in use:
+        for p in r["p"]:
+            pro[p].append(r["host"].lower())
+    got = {(p["protocol"], p.get("version"), p["basis"], p.get("through"), p["update"], p.get("https_only")): (p["hosts"], p["files"]) for p in inv["protocols"]}
+    same("protocols", got, {p: (len(set(h)), len(h)) for p, h in pro.items()})
+    same("protocol rows", len(got), len(inv["protocols"]))
     place = lambda s: (names[s["host"]], s["path"], s["scanned_utc"])
     spot = lambda r: (r["host"].lower(), r["path"], r["when"])
     prog = collections.defaultdict(list)

@@ -7,7 +7,7 @@ specification tag 1.6.2, see docs/sources.md). Every *.cdx.json under a director
 Besides the schema, checks the rules QuantumScan adds (cbom.h):
   - metadata.timestamp is an RFC 3339 date-time (checked here: jsonschema checks the
     "date-time" format only when an optional package is installed, and it is not)
-  - bom-refs are unique; every component is a cryptographic-asset with a quantumscan:outcome
+  - bom-refs are unique; every component is a cryptographic-asset; findings have a quantumscan:outcome
   - nothing that looks like a probability or score: no "confidence" key anywhere
   - nistQuantumSecurityLevel, when present, is 0 and comes with an IR 8547 source property
   - pure ASCII
@@ -87,7 +87,9 @@ def own_rules(bom):
         if c.get("type") != "cryptographic-asset":
             errs.append(f"component {c.get('bom-ref')} is not a cryptographic-asset")
         props = {p["name"]: p["value"] for p in c.get("properties", [])}
-        pq = "-pq-" in str(c.get("bom-ref")) or str(c.get("bom-ref")).startswith("qs-pq-")  # SPEC D44
+        pq = re.match(r"qs-(file-\d+-)?(pq|pr)-\d+$", str(c.get("bom-ref")))  # no findings: SPEC D44 post-quantum, D76 protocols
+        if str(c.get("bom-ref", "")).split("-")[-2:-1] == ["pr"] and c.get("cryptoProperties", {}).get("assetType") != "protocol":
+            errs.append(f"component {c.get('bom-ref')} is no protocol")
         if "quantumscan:outcome" not in props and not pq:
             errs.append(f"component {c.get('bom-ref')} has no quantumscan:outcome")
         ap = c.get("cryptoProperties", {}).get("algorithmProperties", {})

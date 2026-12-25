@@ -9,6 +9,7 @@
 #include "qs/model.h"
 #include "qs/report_check.h"
 #include "qs/rsakey.h"
+#include "qs/protocol.h"
 
 #define PRINT_MAX 40u
 
@@ -155,6 +156,15 @@ int qs_inv_add_doc(qs_inventory *v, const char *src, const qs_jv *d) {
         if (seen) continue;
         if (grow(v, (void **)&v->key, v->n_key, &v->cap_key, sizeof *v->key) != 0) return -1;
         v->key[v->n_key++] = k;
+    }
+    for (uint32_t s = kid(d, qs_jv_get(d, qs_jv_get(d, c, "protocols"), "items")); s; s = d->v[s].next) {
+        uint32_t pr = qs_jv_get(d, s, "protocol"), ve = qs_jv_get(d, s, "version"), th = qs_jv_get(d, s, "through"), ba = qs_jv_get(d, s, "basis");
+        const qs_pr_item *t;
+        for (uint32_t i = 0; (t = qs_pr_item_at(i)) != NULL; i++) {
+            if (!qs_jv_str_is(d, pr, t->protocol) || (t->version ? !ve || !qs_jv_str_is(d, ve, t->version) : ve != 0) || (t->through ? !th || !qs_jv_str_is(d, th, t->through) : th != 0)) continue;
+            for (uint32_t b = QS_PR_CALLS; b <= QS_PR_CODE; b++)
+                if (qs_jv_str_is(d, ba, qs_pr_basis_name(b))) r.prot[b] |= 1ull << i;
+        }
     }
     r.nf = v->n_find - r.f0, r.nk = v->n_key - r.k0;
     r.host = keep_node(v, d, h), r.path = keep_node(v, d, p), r.when = keep_node(v, d, w);
@@ -333,6 +343,21 @@ static void sum_algorithms(const qs_inventory *v, alg_sum s[QS_ALG_COUNT_]) {
     }
 }
 
+/* files and computers whose reports have one of these protocols, shown by one of these bases */
+static uint32_t count_protocol(const qs_inventory *v, uint64_t items, uint32_t bases, uint32_t *hosts) {
+    uint32_t files = 0, last = QS_INV_NONE;
+    *hosts = 0;
+    for (uint32_t i = 0; i < v->n_rec; i++) {
+        uint64_t have = 0;
+        for (uint32_t b = QS_PR_CALLS; b <= QS_PR_CODE; b++)
+            if (bases >> b & 1) have |= v->rec[i].prot[b];
+        if (!(have & items)) continue;
+        files++;
+        if (v->rec[i].host_i != last) last = v->rec[i].host_i, ++*hosts; /* sorted by computer */
+    }
+    return files;
+}
+
 qs_rc qs_inv_write_json(const qs_inventory *v, const char *tool_version, qs_json *j) {
     if (!v->finished) return QS_RC_BAD_ARG;
     g_sort = v;
@@ -416,6 +441,26 @@ qs_rc qs_inv_write_json(const qs_inventory *v, const char *tool_version, qs_json
         qs_json_ku64(j, "files_not_established", s[a].files_weak);
         qs_json_obj_end(j);
     }
+    qs_json_arr_end(j);
+
+    qs_json_key(j, "protocols"); /* SPEC D76 */
+    qs_json_arr_begin(j);
+    for (uint32_t i = 0; i < qs_pr_n_items(); i++)
+        for (uint32_t b = QS_PR_CALLS; b <= QS_PR_CODE; b++) {
+            const qs_pr_item *t = qs_pr_item_at(i);
+            uint32_t hosts, files = count_protocol(v, 1ull << i, 1u << b, &hosts);
+            if (!files) continue;
+            qs_json_obj_begin(j);
+            qs_json_kstr(j, "protocol", t->protocol);
+            if (t->version) qs_json_kstr(j, "version", t->version);
+            qs_json_kstr(j, "basis", qs_pr_basis_name(b));
+            if (t->through) qs_json_kstr(j, "through", t->through);
+            qs_json_kstr(j, "update", b == QS_PR_CONTAINS || !t->update ? "THIS_FILE" : t->update);
+            if (t->https_only) qs_json_kbool(j, "https_only", 1);
+            qs_json_ku64(j, "hosts", hosts);
+            qs_json_ku64(j, "files", files);
+            qs_json_obj_end(j);
+        }
     qs_json_arr_end(j);
 
     qs_json_key(j, "private_keys");
@@ -568,6 +613,28 @@ void qs_inv_print(const qs_inventory *v, FILE *f) {
         if (s[a].files_sup + s[a].files_weak)
             fprintf(f, "  %-24s SUPPORTED on %u computer(s) in %u file(s); weaker evidence in %u more file(s)\n", qs_algorithm_name(a),
                     s[a].hosts_sup, s[a].files_sup, s[a].files_weak);
+    for (uint32_t i = 0; i < qs_pr_n_items(); i++) { /* one line for each protocol: what has to be updated for how many files */
+        static const char *const UP[] = {"OPERATING_SYSTEM", "RUNTIME", "LIBRARY"}, *const SAY[] = {"through Windows", "through a runtime", "through a library", "with code of their own"};
+        const char *p = qs_pr_item_at(i)->protocol;
+        uint64_t all = 0, by[4] = {0, 0, 0, 0};
+        uint32_t first = i, hosts = 0, n = 0;
+        for (uint32_t k = 0; k < qs_pr_n_items(); k++) {
+            const qs_pr_item *t = qs_pr_item_at(k);
+            if (strcmp(t->protocol, p) != 0) continue;
+            if (k < first) first = k;
+            all |= 1ull << k;
+            for (uint32_t u = 0; u < 3; u++)
+                if (t->update && strcmp(t->update, UP[u]) == 0) by[u] |= 1ull << k;
+        }
+        uint32_t files = first == i ? count_protocol(v, all, 1u << QS_PR_CALLS | 1u << QS_PR_CONTAINS | 1u << QS_PR_NAME | 1u << QS_PR_CODE, &hosts) : 0;
+        if (!files) continue;
+        fprintf(f, "  %-24s in %u file(s) on %u computer(s):", strcmp(p, "SIGNATURE_CHECK") == 0 ? "checks of signatures" : p, files, hosts);
+        for (uint32_t u = 0; u < 4; u++) {
+            uint32_t h2, m = u < 3 ? count_protocol(v, by[u], 1u << QS_PR_CALLS | 1u << QS_PR_NAME, &h2) : count_protocol(v, all, 1u << QS_PR_CONTAINS | 1u << QS_PR_CODE, &h2);
+            if (m) fprintf(f, "%s %u %s", n++ ? "," : "", m, SAY[u]);
+        }
+        fputc('\n', f);
+    }
     uint32_t shared = 0, keys = 0;
     for (uint32_t i = 0, e; i < v->n_key; i = e, keys++) {
         int many = 0;

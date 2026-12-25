@@ -317,6 +317,10 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
         qs_json_key(j, "crypto_libraries");
         qs_libver_write(j, in->libs);
     }
+    if (in->prot) {
+        qs_json_key(j, "protocols");
+        qs_pr_write(j, in->prot);
+    }
     if (in->pq) {
         qs_json_key(j, "post_quantum");
         qs_pq_write(j, in->pq, m->n_hyp != 0);

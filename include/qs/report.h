@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "qs/pqscan.h"
+#include "qs/protocol.h"
 #include "qs/json.h"
 #include "qs/libver.h"
 #include "qs/model.h"
@@ -73,6 +74,7 @@ typedef struct qs_report_info {
     uint32_t elf_machine;
     const struct qs_java *java;  /* SPEC D59: "java_code", when classes were read */
     const qs_libvers *libs;      /* SPEC D57: canonical "crypto_libraries" when it holds any */
+    const qs_protocols *prot;    /* SPEC D76: canonical "protocols" when not NULL */
     qs_report_db db;
     qs_report_options options;
     qs_report_run run;

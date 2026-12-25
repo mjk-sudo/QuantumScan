@@ -53,6 +53,34 @@ static int has(const char *t, const char *what) {
     return 0;
 }
 
+/* SPEC D76 */
+#define PREP(host, path, items) "{\"schema\":\"quantumscan-report/1\",\"canonical\":{\"db\":null,\"result\":\"COMPLETE\",\"evidence\":[],\"findings\":[]," \
+    "\"protocols\":{\"items\":[" items "],\"tls_cipher_suites\":[],\"ssh_key_exchange\":[]}},\"run_metadata\":{\"host\":\"" host "\",\"input_path\":\"" path "\",\"finished_utc\":\"" T1 "\"}}"
+#define PI(p, basis, rest) "{\"protocol\":\"" p "\",\"basis\":\"" basis "\"" rest "}"
+#define OSSL ",\"through\":\"OpenSSL\""
+static void protocols(void) {
+    static const char *const t[] = {
+        PREP("PC1", "C:\\\\a", PI("TLS", "CALLS", OSSL) "," PI("TLS", "CODE", ",\"version\":\"1.3\"")), PREP("PC1", "C:\\\\b", PI("TLS", "CALLS", OSSL)),
+        PREP("PC2", "C:\\\\a", PI("TLS", "CALLS", OSSL)), PREP("PC2", "C:\\\\c", PI("TLS", "CONTAINS", OSSL)),
+        PREP("PC2", "C:\\\\d", PI("TLS", "CALLS", ",\"through\":\"nobody\"") "," PI("SSH", "?", ",\"version\":\"2.0\""))}; /* unknown: left out */
+    qs_inventory v;
+    char *a = merge(&v, t, 5, 0);
+    QS_CHECK(has(a, "\"protocols\":[{\"protocol\":\"TLS\",\"basis\":\"CALLS\",\"through\":\"OpenSSL\",\"update\":\"LIBRARY\",\"hosts\":2,\"files\":3},"
+                    "{\"protocol\":\"TLS\",\"basis\":\"CONTAINS\",\"through\":\"OpenSSL\",\"update\":\"THIS_FILE\",\"hosts\":1,\"files\":1},"
+                    "{\"protocol\":\"TLS\",\"version\":\"1.3\",\"basis\":\"CODE\",\"update\":\"THIS_FILE\",\"hosts\":1,\"files\":1}]"));
+    FILE *f = NULL;
+    char s[4096] = "";
+    if (tmpfile_s(&f) == 0 && f) {
+        qs_inv_print(&v, f);
+        rewind(f);
+        s[fread(s, 1, sizeof s - 1, f)] = 0;
+        fclose(f);
+        QS_CHECK(has(s, "in 4 file(s) on 2 computer(s): 3 through a library, 2 with code of their own"));
+    }
+    free(a);
+    qs_inv_free(&v);
+}
+
 static void merging(void) {
     static const char *const t[] = {
         REP("PC1", "C:\\\\x\\\\a.dll", T1, A, "COMPLETE", "", FI("RSA", 0, "SUPPORTED") "," FI("DSA", 0, "UNRESOLVED")),
@@ -199,4 +227,4 @@ static void csv_and_screen(void) {
     qs_inv_free(&v);
 }
 
-QS_TEST_MAIN(QS_T(merging), QS_T(relative_paths), QS_T(same_program), QS_T(private_keys), QS_T(refused), QS_T(csv_and_screen))
+QS_TEST_MAIN(QS_T(protocols), QS_T(merging), QS_T(relative_paths), QS_T(same_program), QS_T(private_keys), QS_T(refused), QS_T(csv_and_screen))

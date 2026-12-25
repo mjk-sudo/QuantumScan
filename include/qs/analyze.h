@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "qs/pqscan.h"
+#include "qs/protocol.h"
 #include "qs/input.h"
 #include "qs/java.h"
 #include "qs/json.h"
@@ -80,6 +81,7 @@ typedef struct qs_analysis {
     size_t il_len;
     qs_pq_result pq;          /* SPEC D44: post-quantum evidence, valid when have_pq */
     int have_pq;
+    qs_protocols prot;        /* SPEC D76, valid when have_pq */
     char *bignum_json;        /* SPEC D37: canonical "bignum_code", when code analysis ran */
     size_t bignum_len;
     qs_report_unpacked unpacked; /* SPEC D38: the model describes the image rebuilt from a packed file */

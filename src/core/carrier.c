@@ -85,7 +85,24 @@ static uint32_t utf8(uint32_t c, uint8_t *w) {
 }
 
 /* ---- where a program ends ---- */
-typedef struct bounds { uint64_t a[2], b[2], end, res, res_end, net, net_end; } bounds; /* behind the last section, before and after the certificates; resources; those of .NET */
+typedef struct bounds { uint64_t a[2], b[2], end, res, res_end, net, net_end, py, py_end; } bounds; /* behind the last section, before and after the certificates; resources; those of .NET; "pydata" */
+/* PyInstaller for Linux puts its archive in a section of its own. 1: there it is, 0: none, -1: the section headers are not in h. */
+static int pydata(qs_buf h, uint64_t size, uint64_t *at, uint64_t *n) {
+    int w = h.ptr[4] == 2;
+    uint64_t sh = w ? r64(h, 40) : r32(h, 32);
+    uint32_t se = r16(h, w ? 58 : 46), sn = r16(h, w ? 60 : 48), si = r16(h, w ? 62 : 50);
+    if (!sh || se != (w ? 64u : 40u) || si >= sn || !qs_range_ok(size, sh, (uint64_t)se * sn)) return 0;
+    if (!qs_range_ok(h.len, sh, (uint64_t)se * sn)) return -1;
+    uint64_t t = sh + (uint64_t)se * si, names = w ? r64(h, t + 24) : r32(h, t + 16);
+    for (uint32_t i = 0; i < sn; i++) {
+        uint64_t s = sh + (uint64_t)se * i, nm = names + r32(h, s), off = w ? r64(h, s + 24) : r32(h, s + 16), len = w ? r64(h, s + 32) : r32(h, s + 20);
+        if (nm < names || !qs_range_ok(h.len, nm, 7) || memcmp(h.ptr + nm, "pydata", 7) != 0) continue;
+        if (r32(h, s + 4) != 1 || !qs_range_ok(size, off, len)) return 0;
+        *at = off, *n = len;
+        return 1;
+    }
+    return 0;
+}
 static int layout(qs_buf f, bounds *o) {
     memset(o, 0, sizeof *o);
     if (f.len >= 512 && f.ptr[0] == 'M' && f.ptr[1] == 'Z') {
@@ -122,6 +139,8 @@ static int layout(qs_buf f, bounds *o) {
         }
         if (e > f.len) e = f.len;
         o->end = o->a[0] = e, o->b[0] = o->a[1] = o->b[1] = f.len;
+        uint64_t at, n;
+        if (pydata(f, f.len, &at, &n) == 1) o->py = at, o->py_end = at + n;
         return 1;
     }
     return 0;
@@ -164,6 +183,16 @@ int qs_carrier_may(const uint8_t *b, uint64_t got, uint64_t size) {
                 if (off + n > end) end = off + n;
             }
         } else if (sh >= size) return 0;
+        uint64_t at, n, ph = w ? r64(h, 32) : r32(h, 28), pe = r16(h, w ? 54 : 42), pn = r16(h, w ? 56 : 44), seg = 0;
+        int py = pydata(h, size, &at, &n);
+        if (py < 0 && qs_range_ok(got, ph, pe * pn)) { /* not to be seen here: only where much lies behind what is loaded */
+            for (uint64_t p = ph; pn; pn--, p += pe) {
+                uint64_t e = (w ? r64(h, p + 8) : r32(h, p + 4)) + (w ? r64(h, p + 32) : r32(h, p + 16));
+                if (e > seg) seg = e;
+            }
+            py = seg < size && size - seg >= 1u << 20;
+        }
+        if (py > 0) return 1;
         return size > end && size - end >= MIN_BEHIND;
     }
     return 0;
@@ -215,8 +244,8 @@ static qs_rc dotnet(qs_buf f, const bounds *o, list *l, int *found) {
 }
 
 /* ---- PyInstaller ---- */
-static qs_rc pyinstaller(qs_buf f, const bounds *o, list *l, int *found) {
-    uint64_t e = o->b[0], from = e - o->a[0] > 8192 ? e - 8192 : o->a[0];
+static qs_rc pyinstaller(qs_buf f, uint64_t lo, uint64_t e, list *l, int *found) {
+    uint64_t from = e - lo > 8192 ? e - 8192 : lo;
     const uint8_t *c = NULL, *q = f.ptr + from;
     while (from < e && (q = find(f, (uint64_t)(q - f.ptr), e, "MEI\014\013\012\013\016", 8)) != NULL) c = q++;
     if (!c || (uint64_t)(f.ptr + e - c) < 88) return QS_RC_OK;
@@ -832,8 +861,9 @@ qs_rc qs_carrier_open(qs_buf f, int full, qs_zip *z) {
     if (!qs_carrier_may(f.ptr, f.len, f.len) || !layout(f, &o)) return QS_RC_OK;
     if (o.b[0] > o.a[0]) {
         rc = dotnet(f, &o, &l, &found);
-        if (rc == QS_RC_OK && !found) rc = pyinstaller(f, &o, &l, &found);
+        if (rc == QS_RC_OK && !found) rc = pyinstaller(f, o.a[0], o.b[0], &l, &found);
     }
+    if (rc == QS_RC_OK && !found && o.py_end > o.py) rc = pyinstaller(f, o.py, o.py_end, &l, &found);
     if (rc == QS_RC_OK && !found) rc = nsis(f, &o, &l, &found);
     if (rc == QS_RC_OK && !found) rc = inno(f, &o, &l, full, &found);
     if (!found) {

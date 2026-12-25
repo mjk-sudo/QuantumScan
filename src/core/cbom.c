@@ -6,6 +6,7 @@
 #include "qs/cbom.h"
 #include "qs/jsonv.h"
 #include "qs/pe.h"
+#include "qs/protocol.h"
 #include "qs/report.h"
 
 #include <stdio.h>
@@ -337,6 +338,103 @@ static void pq_component(ctx *c, uint32_t items, uint32_t s, uint32_t n, const c
     qs_json_obj_end(c->j);
 }
 
+/* SPEC D76: one asset for each protocol, with everything that shows it. write 0: only says whether there are any.
+ * Checks of signatures are no protocol and are left out. */
+static int protocol_components(ctx *c, uint32_t can, const char *file_name, int write) {
+    static const struct { const char *protocol, *type, *text; } P[] = {
+        {"TLS", "tls", "TLS (Transport Layer Security)"}, {"DTLS", "other", "DTLS (TLS over datagrams)"}, {"SSH", "ssh", "SSH (Secure Shell)"}, {"QUIC", "other", "QUIC, which uses TLS 1.3"},
+        {"DTLS-SRTP", "other", "DTLS-SRTP (keys for media streams)"}, {"IKE", "ike", "IKE (Internet Key Exchange)"}, {"WireGuard", "other", "WireGuard"}};
+    const qs_jv *d = c->d;
+    uint32_t pr = qs_jv_get(d, can, "protocols"), l = pr ? qs_jv_get(d, pr, "items") : 0, ts = pr ? qs_jv_get(d, pr, "tls_cipher_suites") : 0, kx = pr ? qs_jv_get(d, pr, "ssh_key_exchange") : 0;
+    int any = 0;
+    for (uint32_t k = 0; pr && k < sizeof P / sizeof *P; k++) {
+        uint32_t first = 0, n_ver = 0, names = k == 0 ? ts : k == 2 ? kx : 0;
+        char ver[12] = "", x[64], ref[48], desc[256];
+        for (uint32_t s = is_type(d, l, QS_JV_ARR) ? d->v[l].first : 0; s; s = d->v[s].next) {
+            uint32_t v = qs_jv_get(d, s, "version");
+            if (!qs_jv_str_is(d, qs_jv_get(d, s, "protocol"), P[k].protocol)) continue;
+            if (!first) first = s;
+            if (v && is_type(d, v, QS_JV_STR)) n_ver++, qs_jv_str_copy(d, v, ver, sizeof ver);
+        }
+        if (names && (!is_type(d, names, QS_JV_ARR) || !d->v[names].first)) names = 0;
+        if (!first && !names) continue;
+        any = 1;
+        if (!write) break;
+        make_ref(c, ref, sizeof ref, "pr", k);
+        snprintf(desc, sizeof desc, first ? "%s: used or contained by this file. Which algorithms are used is agreed when the program runs and is not shown by the file."
+                                          : "%s: only names of its cipher suites or key exchange methods stand in this file.", P[k].text);
+        qs_json_obj_begin(c->j);
+        qs_json_kstr(c->j, "type", "cryptographic-asset");
+        qs_json_kstr(c->j, "bom-ref", ref);
+        qs_json_kstr(c->j, "name", P[k].protocol);
+        qs_json_kstr(c->j, "description", desc);
+        qs_json_key(c->j, "cryptoProperties");
+        qs_json_obj_begin(c->j);
+        qs_json_kstr(c->j, "assetType", "protocol");
+        qs_json_key(c->j, "protocolProperties");
+        qs_json_obj_begin(c->j);
+        qs_json_kstr(c->j, "type", P[k].type);
+        if (n_ver == 1) qs_json_kstr(c->j, "version", ver);
+        if (names && k == 0) {
+            qs_json_key(c->j, "cipherSuites");
+            qs_json_arr_begin(c->j);
+            uint32_t i = 0;
+            for (uint32_t s = d->v[names].first; s; s = d->v[s].next) {
+                const char *n;
+                uint16_t code = 0;
+                while ((n = qs_pr_suite(i, &code, NULL)) != NULL && !qs_jv_str_is(d, s, n)) i++;
+                if (!n) break;
+                char hi[8], lo[8];
+                snprintf(hi, sizeof hi, "0x%02X", code >> 8), snprintf(lo, sizeof lo, "0x%02X", code & 255);
+                qs_json_obj_begin(c->j);
+                qs_json_kstr(c->j, "name", n);
+                qs_json_key(c->j, "identifiers");
+                qs_json_arr_begin(c->j);
+                qs_json_str(c->j, hi), qs_json_str(c->j, lo);
+                qs_json_arr_end(c->j);
+                qs_json_obj_end(c->j);
+            }
+            qs_json_arr_end(c->j);
+        }
+        qs_json_obj_end(c->j);
+        qs_json_obj_end(c->j);
+        if (first) {
+            qs_json_key(c->j, "evidence");
+            qs_json_obj_begin(c->j);
+            qs_json_key(c->j, "occurrences");
+            qs_json_arr_begin(c->j);
+            for (uint32_t s = first; s; s = d->v[s].next) {
+                if (!qs_jv_str_is(d, qs_jv_get(d, s, "protocol"), P[k].protocol)) continue;
+                uint32_t o = qs_jv_get(d, s, "first_file_offset"), t = qs_jv_get(d, s, "through"), nm = qs_jv_get(d, s, "names");
+                char what[200], one[64] = "", up[24];
+                qs_jv_str_copy(d, qs_jv_get(d, s, "basis"), x, sizeof x);
+                int n = snprintf(what, sizeof what, "%s", x);
+                uint32_t vn = qs_jv_get(d, s, "version");
+                if (vn) qs_jv_str_copy(d, vn, ver, sizeof ver), n += snprintf(what + n, sizeof what - (size_t)n, " version %s", ver);
+                if (t) qs_jv_str_copy(d, t, x, sizeof x), n += snprintf(what + n, sizeof what - (size_t)n, " %s", x);
+                if (nm && d->v[nm].first) qs_jv_str_copy(d, d->v[nm].first, one, sizeof one), n += snprintf(what + n, sizeof what - (size_t)n, " (%s)", one);
+                qs_jv_str_copy(d, qs_jv_get(d, s, "update"), up, sizeof up);
+                snprintf(what + n, sizeof what - (size_t)n, "; to change it: %s", up);
+                qs_json_obj_begin(c->j);
+                qs_json_kstr(c->j, "location", file_name);
+                if (o && is_type(d, o, QS_JV_INT) && !d->v[o].neg) qs_json_ku64(c->j, "offset", d->v[o].u);
+                qs_json_kstr(c->j, "additionalContext", what);
+                qs_json_obj_end(c->j);
+            }
+            qs_json_arr_end(c->j);
+            qs_json_obj_end(c->j);
+        }
+        if (names && k == 2) {
+            qs_json_key(c->j, "properties");
+            qs_json_arr_begin(c->j);
+            for (uint32_t s = d->v[names].first; s; s = d->v[s].next) prop_node(c, "quantumscan:ssh_key_exchange", s);
+            qs_json_arr_end(c->j);
+        }
+        qs_json_obj_end(c->j);
+    }
+    return any;
+}
+
 int qs_cbom_from_report(const char *report, size_t len, const char *serial, qs_json *out, const char **why) {
     static const char *dummy;
     if (why == NULL) why = &dummy;
@@ -466,6 +564,7 @@ int qs_cbom_from_report(const char *report, size_t len, const char *serial, qs_j
             component(&c, f, ev, name);
     uint32_t pqn = qs_jv_get(d, qs_jv_get(d, 0, "canonical"), "post_quantum"), pi = pqn ? qs_jv_get(d, pqn, "items") : 0, np = 0;
     for (uint32_t s = pi ? d->v[pi].first : 0; s; s = d->v[s].next) pq_component(&c, pi, s, np++, name);
+    protocol_components(&c, qs_jv_get(d, 0, "canonical"), name, 1);
     qs_json_arr_end(out);
 
     /* best effort: whether the inventory is complete is not known (SPEC principle: absence of a
@@ -568,12 +667,13 @@ int qs_cbom_scan_file(const char *report, size_t len, uint32_t number, const cha
         qs_json_arr_end(out);
     }
     uint32_t pqn = qs_jv_get(d, can, "post_quantum"), pi = pqn ? qs_jv_get(d, pqn, "items") : 0, np = 0;
-    if (d->v[fi].first || (pi && d->v[pi].first)) {
+    if (d->v[fi].first || (pi && d->v[pi].first) || protocol_components(&c, can, name, 0)) {
         qs_json_key(out, "components");
         qs_json_arr_begin(out);
         for (uint32_t f = d->v[fi].first; f; f = d->v[f].next)
             if (is_type(d, f, QS_JV_OBJ) && is_type(d, qs_jv_get(d, f, "algorithm"), QS_JV_STR)) component(&c, f, ev, name);
         for (uint32_t s = pi ? d->v[pi].first : 0; s; s = d->v[s].next) pq_component(&c, pi, s, np++, name);
+        protocol_components(&c, can, name, 1);
         qs_json_arr_end(out);
     }
     qs_json_key(out, "properties");

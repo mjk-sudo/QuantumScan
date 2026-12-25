@@ -321,6 +321,23 @@ function finish(...secs) {
   window.scrollTo(0, 0);
 }
 
+/* SPEC D76 */
+const PR_WHO = { OPERATING_SYSTEM: "Windows", RUNTIME: "the runtime (.NET or Java)", LIBRARY: "the library", THIS_FILE: "the program itself" };
+const protoName = p => p.protocol === "SIGNATURE_CHECK" ? "Check of signatures" : p.protocol + (p.version ? " " + p.version : "");
+const protoHow = p => (p.basis === "CODE" ? "code in this file, first text at " + hex(p.first_file_offset)
+  : (p.basis === "CONTAINS" ? "in this file: " : p.basis === "NAME" ? "perhaps through " : "through ") + p.through + " (" + arr(p.names).slice(0, 3).join(", ") + (arr(p.names).length > 3 ? ", ..." : "") + ")") +
+  (p.https_only ? ", for https addresses" : "");
+const SUITE_KX = [[/^TLS_(ECDHE|ECDH_anon|ECCPWD)/, "ECDHE"], [/^TLS_(DHE|DH_anon|PSK_DHE)/, "DHE"], [/^TLS_(DH|ECDH)_/, "static DH"], [/^TLS_RSA/, "RSA"], [/^TLS_SRP/, "SRP"], [/^TLS_(PSK|KRB5)/, "shared key"]];
+const suiteKx = n => !n.includes("_WITH_") ? "agreed separately (TLS 1.3)" : (SUITE_KX.find(([re]) => re.test(n)) || [0, "GOST or other"])[1];
+function suiteList(names) {
+  const by = new Map();
+  for (const n of names) by.set(suiteKx(n), [...(by.get(suiteKx(n)) || []), n]);
+  const old = (by.get("RSA") || []).length + (by.get("static DH") || []).length;
+  return el("details", null, el("summary", null, `Names of ${names.length} TLS cipher suites in the file, by how the key is agreed: ` + [...by].map(([k, v]) => k + " " + v.length).join(", ")),
+    el("p", { class: "note" }, "A name does not show that the suite is switched on." + (old ? ` The ${old} with RSA or static DH have no forward secrecy: whoever breaks the one long-term key reads every recorded connection. TLS 1.3 removed them (RFC 8446).` : "")),
+    ...[...by].map(([k, v]) => el("p", { class: "note" }, k + ": ", el("span", { class: "mono" }, v.join(", ")))));
+}
+
 /* Dependency map: which scanned file imports from which, and the import chains that reach crypto. */
 function showDepmap(d) {
   const mods = arr(d.modules), nm = i => (mods[i] && mods[i].file) || "?";
@@ -412,6 +429,12 @@ function showInventory(d) {
     table(["Algorithm", "Computers (SUPPORTED)", "Computers (weaker only)", "Files (SUPPORTED)", "Files (weaker only)"],
       cols.map(c => arr(d.algorithms).find(a => a.algorithm === c)).map(a => [a.algorithm, a.hosts_supported, a.hosts_not_established,
         a.files_supported, a.files_not_established])))) : null;
+  const UPD = ["OPERATING_SYSTEM", "RUNTIME", "LIBRARY", "THIS_FILE"], prs = arr(d.protocols).slice().sort((a, b) => UPD.indexOf(a.update) - UPD.indexOf(b.update) || b.files - a.files);
+  const pro = prs.length ? el("section", null, el("h3", null, "Protocols, and what has to be updated"),
+    el("p", { class: "note" }, "TLS, SSH and checks of signatures normally use quantum-vulnerable algorithms, unless both sides agree on post-quantum ones when they run. " +
+      "One update of Windows, a runtime or a library can serve many programs; programs with their own code each need a new version."),
+    el("div", { class: "scroll" }, table(["What has to be updated", "Protocol", "Through", "Computers", "Files"], prs.map(p => [PR_WHO[p.update] || p.update, protoName(p),
+      (p.basis === "NAME" ? "perhaps " : "") + (p.through || "own code") + (p.https_only ? " (https)" : ""), p.hosts, p.files])))) : null;
   const keys = arr(d.private_keys).slice().sort((a, b) => b.hosts - a.hosts);
   const ks = keys.length ? el("section", null, el("h3", null, "Private keys stored in files"),
     el("p", { class: "note" }, "Anyone who has the file has the key. A key on several computers is one secret shared by all of them. Some are test keys that ship with a library."),
@@ -431,7 +454,7 @@ function showInventory(d) {
     cut(d.incomplete, "files"), table(["Computer", "File", "Result"], d.incomplete.slice(0, MAX).map(x => [hn(x.host), x.path, x.result + (x.reason ? " (" + x.reason + ")" : "")])))) : null;
   const rj = rejected.length ? el("section", null, el("h3", null, "Files not used"), cut(rejected, "files"),
     table(["File", "Reason"], rejected.slice(0, MAX).map(x => [x.file, x.reason]))) : null;
-  finish(head, stats, matrix, pc, algs, ks, ps, inc, rj);
+  finish(head, stats, matrix, pc, algs, pro, ks, ps, inc, rj);
 }
 
 /* Change impact (--compare): findings added, removed or changed between two reports. */
@@ -595,6 +618,13 @@ function findings(c, evById, read) {
         el("thead", null, el("tr", null, ...["Algorithm", "Evidence", "Places", "First file offset"].map(h => el("th", null, h)))),
         el("tbody", null, ...arr(pqs.items).map(r => el("tr", null, el("td", null, r.parameter_set || r.algorithm), el("td", null, PQE[r.evidence] || r.evidence),
           el("td", null, Number(r.count).toLocaleString()), el("td", { class: "mono" }, hex(r.first_file_offset))))))));
+  const pr = c.protocols;
+  if (pr && arr(pr.items).length)
+    sec.append(el("p", { class: "note" }, "Protocols. The algorithms are agreed when the program runs and are not in the file, so these are not findings."),
+      el("div", { style: "overflow-x:auto" }, table(["Protocol", "How it shows", "What has to be updated"], arr(pr.items).map(p => [protoName(p), protoHow(p), PR_WHO[p.update] || p.update]))));
+  if (pr && arr(pr.tls_cipher_suites).length) sec.append(suiteList(pr.tls_cipher_suites));
+  if (pr && arr(pr.ssh_key_exchange).length)
+    sec.append(el("p", { class: "note" }, "Names of SSH key exchange methods in the file: ", el("span", { class: "mono" }, pr.ssh_key_exchange.join(", ")), ". Which ones are allowed is not shown."));
   const cc = c.crypto_calls;
   if (cc && cc.calls > 0) {
     const MAXC = 40, rows = arr(cc.listed).filter(r => r.algorithm || r.key_bits);
@@ -817,7 +847,30 @@ function showOverview() {
   }
   const tv = el("section", null, el("details", null, el("summary", null, "Show the data as a table"),
     table(["File", "Algorithm", "Outcome", "Evidence", "Parameters", "NIST deprecated / disallowed"], rows)));
-  finish(head, stats, matrix, pqReady(reps), certTable(reps), libTable(reps), bars, tl, tv);
+  finish(head, stats, matrix, pqReady(reps), protoTable(reps), certTable(reps), libTable(reps), bars, tl, tv);
+}
+
+/* SPEC D76: through what the files use TLS, SSH ..., and who has to change that; one update can serve many files */
+function protoTable(reps) {
+  const m = new Map(), ORDER = ["OPERATING_SYSTEM", "RUNTIME", "LIBRARY", "THIS_FILE"], SURE = { CALLS: 0, CONTAINS: 0, CODE: 0, NAME: 1 };
+  reps.forEach(({ r, i }) => arr(isObj(r.doc.canonical.protocols) && r.doc.canonical.protocols.items).forEach(p => {
+    const k = [ORDER.indexOf(p.update), p.protocol === "SIGNATURE_CHECK" ? "~" : p.protocol, p.through || "own code", SURE[p.basis]].join("|"), c = m.get(k) || { p, files: [], versions: new Set() };
+    if (p.version) c.versions.add(p.version);
+    if (!c.files.some(x => x.i === i)) c.files.push({ r, i });
+    m.set(k, c);
+  }));
+  if (!m.size) return null;
+  const rows = [...m.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([, { p, files, versions }]) => {
+    const f = el("span");
+    files.slice(0, 5).forEach((x, k) => f.append(k ? ", " : "", fileButton(x.r, x.i)));
+    if (files.length > 5) f.append(` and ${files.length - 5} more`);
+    return [PR_WHO[p.update] || p.update, protoName({ protocol: p.protocol }) + (versions.size ? " " + [...versions].sort().join(", ") : ""),
+      (p.basis === "NAME" ? "perhaps " : "") + (p.through || "own code") + (p.https_only ? " (https)" : ""), String(files.length), f];
+  });
+  return el("section", null, el("h3", null, "Protocols, and what has to be updated"),
+    el("p", { class: "note" }, "TLS, SSH and checks of signatures normally use quantum-vulnerable algorithms, unless both sides agree on post-quantum ones when they run. " +
+      "One update of Windows, a runtime or a library can serve many programs; programs with their own code each need a new version."),
+    el("div", { style: "overflow-x:auto" }, table(["What has to be updated", "Protocol", "Through", "Files", "Which"], rows)));
 }
 
 /* SPEC D44: which files also hold post-quantum algorithms */

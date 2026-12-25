@@ -266,6 +266,21 @@ def zipped(files):
 
 ZIP = zipped(FILES)
 add("pyinstaller", "PyInstaller application", STUB + pyinst() + bytes(20), [FILES[0], FILES[1], ("base_library.zip", ZIP), ("site.pem", PEM), ("PYZ.pyz", None), ("main", None)], unread=[4], none=[5], bytecode=1)
+
+def pyinst_elf(w):
+    """Linux: the archive is a section named pydata"""
+    b, names = pyinst(), b"\0pydata\0.shstrtab\0"
+    e, p, h = (64, 56, 64) if w == 8 else (52, 32, 40)
+    at = e + p + 16
+    sh = at + len(b) + len(names)
+    seg = struct.pack("<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, at, at, 4096) if w == 8 else struct.pack("<8I", 1, 0, 0x400000, 0x400000, at, at, 5, 4096)
+    sec = lambda n, t, o, l: struct.pack("<IIQQQQIIQQ", n, t, 0, 0, o, l, 0, 0, 1, 0) if w == 8 else struct.pack("<10I", n, t, 0, 0, o, l, 0, 0, 1, 0)
+    head = b"\x7fELF" + bytes([w // 4, 1, 1]) + bytes(9) + struct.pack("<HHI" + ("QQQ" if w == 8 else "III") + "IHHHHHH", 2, 62 if w == 8 else 3, 1, 0x400000 + e + p, e, sh, 0, e, p, 1, h, 3, 2)
+    return head + seg + bytes(16) + b + names + bytes(h) + sec(1, 1, at, len(b)) + sec(8, 3, at + len(b), len(names))
+
+
+for w in (8, 4):
+    add(f"pyinstaller_elf{w * 8}", "PyInstaller application", pyinst_elf(w), [FILES[0], FILES[1], ("base_library.zip", ZIP), ("site.pem", PEM), ("PYZ.pyz", None), ("main", None)], unread=[4], none=[5], bytecode=1)
 add("node_pkg", "Node.js application (pkg), its JavaScript is not read", pe(b"  var PAYLOAD_POSITION = '1536   ' | 0;") + bytes(rnd.randrange(256) for _ in range(1500)), [], unreadable=1)
 
 # ---------------------------------------------------------------- whatever lies in the file as it is

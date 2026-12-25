@@ -241,6 +241,20 @@
                 "count": { "$ref": "#/$defs/u64" }, "first_file_offset": { "$ref": "#/$defs/u64" } } } }
           }
         },
+        "protocols": {
+          "type": "object", "additionalProperties": false, "required": ["items", "tls_cipher_suites", "ssh_key_exchange"],
+          "description": "Protocols that bring public-key cryptography with them, and checks of signatures (SPEC D76). CALLS: the program imports the functions or names the classes; CONTAINS: they are in this file; NAME: a name stands in the file; CODE: texts that every implementation needs. update: who has to change it. The algorithms are agreed when the program runs, so none of this is a finding. Names of cipher suites and methods in the file do not show which ones are allowed.",
+          "properties": {
+            "items": { "type": "array", "maxItems": 40, "items": {
+              "type": "object", "additionalProperties": false, "required": ["protocol", "basis", "update"],
+              "properties": { "protocol": { "enum": ["TLS", "DTLS", "SSH", "QUIC", "SIGNATURE_CHECK", "DTLS-SRTP", "IKE", "WireGuard"] }, "version": { "type": "string" },
+                "basis": { "enum": ["CALLS", "CONTAINS", "NAME", "CODE"] }, "through": { "type": "string" }, "update": { "enum": ["OPERATING_SYSTEM", "RUNTIME", "LIBRARY", "THIS_FILE"] },
+                "https_only": { "const": true }, "names": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } }, "first_file_offset": { "$ref": "#/$defs/u64" } },
+              "oneOf": [ { "required": ["names"] }, { "required": ["first_file_offset"] } ] } },
+            "tls_cipher_suites": { "type": "array", "maxItems": 400, "uniqueItems": true, "items": { "type": "string", "pattern": "^TLS_[A-Za-z0-9_]+$" } },
+            "ssh_key_exchange": { "type": "array", "maxItems": 40, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9-]+$" } }
+          }
+        },
         "crypto_calls": {
           "type": "object", "additionalProperties": false,
           "required": ["calls", "public_key", "key_size_only", "other_algorithm", "undetermined", "truncated", "listed"],

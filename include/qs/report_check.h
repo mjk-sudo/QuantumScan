@@ -34,6 +34,7 @@ typedef struct qs_report_view {
     char result[16];        /* COMPLETE / PARTIAL / UNSUPPORTED / FAILED */
     uint32_t n_evidence, n_findings, n_supported, n_coverage_not_analyzed;
     uint32_t libs;          /* SPEC D57: node of "crypto_libraries", 0 = none */
+    uint32_t prot;          /* SPEC D76: node of "protocols", 0 = none */
 } qs_report_view;
 
 /* 0 if valid; otherwise -1 and *why names the first violation (static string). */

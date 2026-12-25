@@ -32,6 +32,7 @@ typedef struct qs_inv_rec {
     uint32_t f0, nf, k0, nk;
     uint32_t host_i;
     uint8_t result; /* 0 COMPLETE, 1 PARTIAL, 2 UNSUPPORTED, 3 FAILED */
+    uint64_t prot[5]; /* SPEC D76: by qs_pr_basis, a bit for each qs_pr_item */
 } qs_inv_rec;
 
 typedef struct qs_inv_host {

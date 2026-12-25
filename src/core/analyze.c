@@ -267,6 +267,7 @@ static qs_rc elf_symbols(qs_analysis *a, qs_buf f, const qs_elf *elf, const qs_s
         uint64_t off;
         for (uint32_t i = 0; rc == QS_RC_OK && !*budget_hit && i < t->n; i++) {
             int kind = qs_elf_symbol(f, elf, t, i, &s, &len, &off);
+            if (kind) qs_pr_name(&a->prot, kind == 2 ? QS_PR_CALLS : QS_PR_CONTAINS, s, len);
             if (!kind || !want[len << 8 | s[0]]) continue;
             for (uint32_t k = 0; k < db->n; k++) {
                 const qs_db_entry *e = &db->entries[k];
@@ -464,6 +465,14 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     uint8_t exported[QS_ALG_COUNT_] = {0}; /* SPEC D34: the export table offers this algorithm */
     int budget_hit = 0;
     qs_rc rc = elf ? elf_symbols(a, f, elf, db, api, impl_g, exported, &budget_hit) : QS_RC_OK;
+    for (uint32_t i = 0; i < t->num_entries; i++) { /* SPEC D76 */
+        const char *s = qs_pe_str(t, t->entries[i].name);
+        if (s) qs_pr_name(&a->prot, QS_PR_CALLS, (const uint8_t *)s, strlen(s));
+    }
+    for (uint32_t i = 0; i < t->num_exports; i++) {
+        const char *s = t->exports_v[i].kind == QS_EXPK_CODE ? qs_pe_str(t, t->exports_v[i].name) : NULL;
+        if (s) qs_pr_name(&a->prot, QS_PR_CONTAINS, (const uint8_t *)s, strlen(s));
+    }
 
     /* SPEC D23: instructions whose immediate operand is a DB value (decoded by qs_code_analyze) */
     for (uint32_t i = 0; code && rc == QS_RC_OK && !budget_hit && i < code->n_imms; i++) {
@@ -576,6 +585,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         uint32_t rva;
         for (uint32_t i = 0; rc == QS_RC_OK && !budget_hit && i < go.n; i++) {
             if (!qs_go_func(f, &a->pe, &go, i, name, &off, &rva)) continue;
+            qs_pr_go(&a->prot, name);
             if (strncmp(name, "crypto/", 7) != 0 && strncmp(name, "golang.org/x/crypto/", 20) != 0) continue;
             size_t len = strlen(name);
             for (uint32_t k = 0; k < db->n; k++) {
@@ -601,6 +611,11 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         qs_clr_typeref r;
         qs_pe_clr_row(f, clr, i, &r);
         if (r.name_len == QS_CLR_BAD_NAME || r.ns_len == QS_CLR_BAD_NAME) continue;
+        uint8_t full[64];
+        if (r.ns_len && (uint32_t)r.ns_len + 1u + r.name_len <= sizeof full) {
+            memcpy(full, f.ptr + r.ns, r.ns_len), full[r.ns_len] = '.', memcpy(full + r.ns_len + 1, f.ptr + r.name, r.name_len);
+            qs_pr_name(&a->prot, QS_PR_CALLS, full, (uint64_t)r.ns_len + 1 + r.name_len);
+        }
         for (uint32_t k = 0; k < db->n; k++) {
             const qs_db_entry *e = &db->entries[k];
             if (e->kind != QS_PK_CLR_TYPE || e->pattern_len != (uint32_t)r.ns_len + 1u + r.name_len ||
@@ -626,6 +641,12 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (rc == QS_RC_OK && group_add(&api[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
             break; /* ids are unique per pattern */
         }
+    }
+    const char *own_ns, *own_name; /* SPEC D76: a library that is one of the watched ones itself */
+    for (uint32_t i = 0; rc == QS_RC_OK && dotnet && qs_il_type_def(f, clr, i, &own_ns, &own_name); i++) {
+        char full[64];
+        int n = own_ns[0] ? snprintf(full, sizeof full, "%s.%s", own_ns, own_name) : 0;
+        if (n > 0 && n < (int)sizeof full) qs_pr_name(&a->prot, QS_PR_CONTAINS, (const uint8_t *)full, (uint64_t)n);
     }
     if (rc == QS_RC_OK && dotnet) {
         qs_il_result il;
@@ -676,6 +697,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         }
         rc = qs_pq_scan(f, lo, hi, &a->pq);
         a->have_pq = rc == QS_RC_OK;
+        if (rc == QS_RC_OK) rc = qs_pr_scan(f, lo, hi, &a->prot);
         qs_libver_scan(f, &a->libs);
     }
     if (rc == QS_RC_OK) {
@@ -999,7 +1021,16 @@ static qs_rc java_classes(qs_analysis *a, qs_buf f, qs_zip *z) {
         if (rc == QS_RC_BAD_ARG) { z->java--, z->unreadable++, rc = QS_RC_OK; continue; }
         if (rc != QS_RC_OK) break;
         c.ptr = b;
+        a->java.prot = &a->prot;
         rc = qs_java_class(&a->java, c, z->e[i].data_off, (uint32_t)z->e[i].csize);
+        a->java.prot = NULL;
+        qs_protocols pr;
+        memset(&pr, 0, sizeof pr);
+        if (rc == QS_RC_OK) rc = qs_pr_scan(c, 0, 0, &pr);
+        for (uint32_t k = 0; rc == QS_RC_OK && k < 32; k++) /* a text lies in the class, which lies here in the archive */
+            if ((pr.text >> k & 1) && !(a->prot.text >> k & 1)) a->prot.text |= 1u << k, a->prot.text_at[k] = z->e[i].data_off;
+        for (uint32_t k = 0; rc == QS_RC_OK && k < QS_PR_SUITES; k++) a->prot.suite[k] |= pr.suite[k];
+        for (uint32_t k = 0; rc == QS_RC_OK && k < QS_PR_KEX; k++) a->prot.kex[k] |= pr.kex[k];
         qs_pq_result pq;
         if (rc == QS_RC_OK) rc = qs_pq_scan(c, 0, 0, &pq);
         for (uint32_t k = 0; rc == QS_RC_OK && k < qs_pq_n_items(); k++) {
@@ -1575,6 +1606,7 @@ void qs_analysis_info(const qs_analysis *a, const qs_sigdb *db, qs_report_info *
     info->elf_machine = a->elf_machine;
     info->java = a->java.classes ? &a->java : NULL;
     info->libs = a->libs.n ? &a->libs : NULL;
+    info->prot = a->have_pq ? &a->prot : NULL;
     info->pe = a->have_pe ? &a->pe : NULL;
     if (db) {
         info->db.present = 1;
