@@ -11,7 +11,9 @@ extern "C" {
 #define QS_ELF_MAX_SYMBOLS 2000000u /* per table */
 #define QS_ELF_MAX_NAME 128u        /* longer names are skipped; no DB name is longer */
 typedef struct qs_elf_table { uint64_t off, str_off, str_len; uint32_t n; uint8_t present, partial; } qs_elf_table;
+struct qs_macho;
 typedef struct qs_elf {
+    const struct qs_macho *mac; /* SPEC D77: not ELF but Mach-O, given to the same analysis; dyn: what others see, sym: the rest */
     int is64;
     uint16_t machine;
     uint8_t sections;       /* a section table was found and read */

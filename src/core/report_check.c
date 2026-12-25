@@ -574,9 +574,9 @@ static int check_impl(const char *json, size_t len, qs_report_view *v, const cha
     uint32_t ff = qs_jv_get(d, c, "file_format"); /* SPEC D56 */
     if (!ff && qs_jv_get(d, c, "java_code")) FAIL("java_code outside an archive");
     if (ff) {
-        static const char *const fmt[] = {"KEY_FILE", "ELF", "ARCHIVE"};
+        static const char *const fmt[] = {"KEY_FILE", "ELF", "ARCHIVE", "MACHO"};
         uint32_t pe = qs_jv_get(d, c, "pe");
-        if (!one_of(d, ff, fmt, 3) || !pe || d->v[pe].type != QS_JV_NULL || (qs_jv_get(d, c, "bignum_code") && !qs_jv_str_is(d, ff, "ELF")) || unn) FAIL("file_format");
+        if (!one_of(d, ff, fmt, 4) || !pe || d->v[pe].type != QS_JV_NULL || (qs_jv_get(d, c, "bignum_code") && !qs_jv_str_is(d, ff, "ELF") && !qs_jv_str_is(d, ff, "MACHO")) || unn) FAIL("file_format");
         uint32_t jv = qs_jv_get(d, c, "java_code");
         if (jv ? !qs_jv_str_is(d, ff, "ARCHIVE") : qs_jv_str_is(d, ff, "ARCHIVE") && (v->n_evidence || v->n_findings)) FAIL("java_code and file_format");
         if (jv) {

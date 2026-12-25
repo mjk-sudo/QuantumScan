@@ -2,6 +2,7 @@
 #include "qs/zip.h"
 #include "qs/cab.h"
 #include "qs/carrier.h"
+#include "qs/macho.h"
 #include "qs/sevenzip.h"
 #include "qs/tar.h"
 #include "qs/streams.h"
@@ -223,11 +224,11 @@ static int stream_is(qs_buf f) {
 static int crx(qs_buf f) { return f.len >= 16 && memcmp(f.ptr, "Cr24", 4) == 0; } /* a browser extension: a header, then a ZIP file */
 
 int qs_zip_is(qs_buf f) {
-    return pk(f) || crx(f) || qs_cab_is(f) || qs_cfb_is(f) || qs_tar_is(f) || qs_7z_is(f) || qs_deb_is(f) || qs_rpm_is(f) || qs_cpio_is(f) || stream_is(f) || qs_script_payload(f) != 0;
+    return pk(f) || crx(f) || qs_cab_is(f) || qs_cfb_is(f) || qs_tar_is(f) || qs_7z_is(f) || qs_deb_is(f) || qs_rpm_is(f) || qs_cpio_is(f) || stream_is(f) || qs_script_payload(f) != 0 || qs_macho_universal(f.ptr, f.len);
 }
 const char *qs_zip_format_name(uint8_t format) {
     static const char *const N[QS_AF_COUNT] = {"ZIP archive", "Cabinet", "Windows installer", "tar archive", "gzip file", "7z archive", "xz file", "Zstandard file", "bzip2 file", "LZMA file",
-                                               "Debian package", "RPM package", "cpio archive", "Program with archives inside"};
+                                               "Debian package", "RPM package", "cpio archive", "Program with archives inside", "Universal macOS program"};
     return format < QS_AF_COUNT ? N[format] : "?";
 }
 const uint8_t *qs_zip_name(qs_buf f, const qs_zip *z, uint32_t i) { return (z->names ? z->names : f.ptr) + z->e[i].name_off; }
@@ -251,6 +252,8 @@ static qs_zip_kind plain_kind(const uint8_t *b, uint64_t got, const uint8_t *nam
     if (got >= 8 && memcmp(b, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) == 0) /* also the format of old Office documents */
         return ends(name, len, ".msi") || ends(name, len, ".msp") || ends(name, len, ".msm") ? QS_ZK_ARCHIVE : QS_ZK_OTHER;
     if (got >= 4 && memcmp(b, "\xCA\xFE\xBA\xBE", 4) == 0 && ends(name, len, ".class")) return QS_ZK_JAVA;
+    if (qs_macho_universal(b, got)) return QS_ZK_ARCHIVE;
+    if (qs_macho_starts(b, got)) return QS_ZK_FILE;
     if (got >= 4 && memcmp(b, "dex\n", 4) == 0) return QS_ZK_DEX;
     if ((got >= 2 && b[0] == 'M' && b[1] == 'Z') || (got >= 4 && memcmp(b, "\x7f" "ELF", 4) == 0) || (got >= 11 && memcmp(b, "-----BEGIN ", 11) == 0))
         return QS_ZK_FILE;
@@ -284,7 +287,7 @@ qs_zip_kind qs_zip_kind_of(const uint8_t *b, uint64_t got, uint64_t size, const 
 }
 
 static int in_place(const qs_zip *z, const qs_zip_entry *t) { /* the bytes of the member lie in the file one after the other */
-    return z->format == QS_AF_TAR || z->format == QS_AF_CPIO || z->format == QS_AF_DEB || ((z->format == QS_AF_ZIP || z->format == QS_AF_EXE) && t->method == 0);
+    return z->format == QS_AF_TAR || z->format == QS_AF_CPIO || z->format == QS_AF_DEB || z->format == QS_AF_UNIVERSAL || ((z->format == QS_AF_ZIP || z->format == QS_AF_EXE) && t->method == 0);
 }
 void qs_zip_count(qs_zip *z, qs_zip_entry *t, qs_zip_kind k) {
     if ((k == QS_ZK_FILE || k == QS_ZK_ARCHIVE) && ((t->usize > QS_ZIP_MAX_MEMBER && !(k == QS_ZK_ARCHIVE && in_place(z, t))) || z->files + z->archives == QS_ZIP_MAX_SCANNED)) k = QS_ZK_UNREADABLE;
@@ -357,6 +360,7 @@ qs_rc qs_zip_open(qs_buf f, qs_zip *z) { return qs_zip_open_as(f, 1, NULL, 0, z)
 qs_rc qs_zip_open_as(qs_buf f, int full, const uint8_t *name, uint32_t name_len, qs_zip *z) {
     if (f.len >= 4 && ((f.ptr[0] == 'M' && f.ptr[1] == 'Z') || memcmp(f.ptr, "\x7F" "ELF", 4) == 0)) return qs_carrier_open(f, full, z);
     if (f.len >= 2 && f.ptr[0] == '#' && f.ptr[1] == '!') return qs_script_open(f, z);
+    if (qs_macho_universal(f.ptr, f.len)) return qs_macho_universal_open(f, z);
     if (qs_cab_is(f)) return qs_cab_open(f, full, z);
     if (qs_cfb_is(f)) return qs_cfb_open(f, z);
     if (qs_tar_is(f)) return qs_tar_open(f, z);

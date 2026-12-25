@@ -1,5 +1,6 @@
 /* ELF symbol tables (SPEC D56); contract and source: include/qs/elf.h. */
 #include "qs/elf.h"
+#include "qs/macho.h"
 #include <string.h>
 
 enum { SHT_SYMTAB = 2, SHT_DYNSYM = 11, STT_NOTYPE = 0, STT_FUNC = 2, STT_GNU_IFUNC = 10 };
@@ -48,6 +49,11 @@ qs_elf_status qs_elf_parse(qs_buf f, qs_elf *e) {
 
 int qs_elf_symbol(qs_buf f, const qs_elf *e, const qs_elf_table *t, uint32_t i, const uint8_t **name, uint32_t *len, uint64_t *off) {
     if (i >= t->n) return 0;
+    if (e->mac) {
+        uint64_t addr;
+        int global, k = qs_macho_symbol(f, e->mac, i, name, len, off, &addr, &global);
+        return k && (k == 2 || global) == (t == &e->dyn) ? k : 0;
+    }
     *off = t->off + (uint64_t)i * (e->is64 ? 24u : 16u);
     const uint8_t *s = f.ptr + *off;
     uint8_t type = s[e->is64 ? 4 : 12] & 15;

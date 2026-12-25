@@ -15,6 +15,7 @@
 #include "qs/numscan.h"
 #include "qs/elf.h"
 #include "qs/elf_code.h"
+#include "qs/macho.h"
 #include "qs/carrier.h"
 #include "qs/zip.h"
 #include "qs/keystore.h"
@@ -277,7 +278,7 @@ static qs_rc elf_symbols(qs_analysis *a, qs_buf f, const qs_elf *elf, const qs_s
                 qs_location loc;
                 memset(&loc, 0, sizeof loc);
                 loc.file_offset = off, loc.validity = QS_LOC_HAS_FILE_OFFSET, loc.section_id = QS_SECTION_NONE;
-                rc = add_symbol(a, e, kind == 2 ? QS_EV_IMPORT : tab ? QS_EV_SYMBOL : QS_EV_EXPORT, &loc, elf->is64 ? 24u : 16u, NULL,
+                rc = add_symbol(a, e, kind == 2 ? QS_EV_IMPORT : tab ? QS_EV_SYMBOL : QS_EV_EXPORT, &loc, elf->mac ? (elf->is64 ? 16u : 12u) : elf->is64 ? 24u : 16u, NULL,
                                 kind == 2 ? &api[e->algorithm] : &impl_g[e->algorithm], budget_hit);
                 if (kind == 1) exported[e->algorithm] = 1;
                 break;
@@ -1104,11 +1105,15 @@ static qs_rc elf_machine_code(qs_analysis *a, qs_buf f, const qs_elf *elf, const
     qs_elf_code ec;
     int k = qs_elf_code_open(f, elf, &a->pe, &ec);
     *have = 0;
-    if (k <= 0) {
-        memset(&a->pe, 0, sizeof a->pe);
-        if (k < 0) return QS_RC_NO_MEMORY;
-        return qs_model_add_coverage(&a->m, QS_STAGE_INSTRUCTIONS, QS_COV_UNANALYZED, QS_CR_NOT_IMPLEMENTED, 0, 0,
-                                     elf->machine == 62 ? "no loadable x86-64 code in this ELF file" : "machine code of ELF files is read for x86-64 only");
+    if (k < 0) return QS_RC_NO_MEMORY;
+    if (k == 0 || a->pe.machine != QS_PE_MACHINE_AMD64) {
+        /* the layout stays for ARM64: the function table of a Go program is found through it */
+        int x64 = elf->mac ? elf->mac->cpu == QS_MACHO_CPU_X86_64 : elf->machine == 62, locked = elf->mac && elf->mac->encrypted;
+        if (k == 0) memset(&a->pe, 0, sizeof a->pe);
+        qs_elf_code_free(&ec);
+        return qs_model_add_coverage(&a->m, QS_STAGE_INSTRUCTIONS, QS_COV_UNANALYZED, locked ? QS_CR_OPAQUE : QS_CR_NOT_IMPLEMENTED, 0, 0,
+                                     locked ? "the program's code is encrypted (App Store)" : x64 ? "no loadable x86-64 code in this file" :
+                                     elf->mac ? "machine code of Mach-O files is read for x86-64 only" : "machine code of ELF files is read for x86-64 only");
     }
     qs_code_limits lim = qs_code_limits_default();
     watch_immediates(a, db, &lim);
@@ -1212,8 +1217,22 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_analyze_opts *opts
     qs_rc rc = QS_RC_OK;
     qs_elf elf;
     *done = 1;
-    if (qs_elf_parse(f, &elf) == QS_ELF_OK) {
-        a->format = "ELF", a->elf_machine = elf.machine;
+    qs_macho *mac = NULL;
+    qs_cert_entry sig;
+    int unix_file = qs_elf_parse(f, &elf) == QS_ELF_OK;
+    if (!unix_file && qs_macho_starts(f.ptr, f.len)) {
+        if ((mac = (qs_macho *)malloc(sizeof *mac)) == NULL) return QS_RC_NO_MEMORY;
+        if (qs_macho_parse(f, mac) == QS_MACHO_OK) {
+            memset(&elf, 0, sizeof elf);
+            elf.mac = mac, elf.is64 = mac->is64, elf.sections = 1, elf.dyn.n = elf.sym.n = mac->n_sym;
+            unix_file = 1;
+            memset(&sig, 0, sizeof sig); /* certificates in the signature belong to who signed the file */
+            sig.file_offset = mac->sig_off, sig.length = (uint32_t)mac->sig_len;
+            if (mac->sig_len) sec.v = &sig, sec.n = 1;
+        } else free(mac), mac = NULL;
+    }
+    if (unix_file) {
+        a->format = mac ? "MACHO" : "ELF", a->elf_machine = mac ? mac->cpu : elf.machine;
         qs_pe_tables t;
         qs_pe_clr clr;
         memset(&t, 0, sizeof t), memset(&clr, 0, sizeof clr);
@@ -1222,10 +1241,12 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_analyze_opts *opts
         pk->outcome = QS_PACK_NOT_INDICATED;
         memset(&a->pe, 0, sizeof a->pe);
         char text[160];
-        int partial = !elf.sections || elf.dyn.partial || elf.sym.partial;
+        int partial = !elf.sections || elf.dyn.partial || elf.sym.partial || (mac && (mac->partial || mac->encrypted));
         snprintf(text, sizeof text, "ELF: %u dynamic and %u other symbols%s", elf.dyn.n, elf.sym.n,
                  !elf.sections ? "; no section table" : elf.sym.present ? "" : "; stripped, so its own functions have no names");
-        rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED, partial ? QS_CR_MALFORMED : QS_CR_NONE, 0, 0, text);
+        if (mac) snprintf(text, sizeof text, "Mach-O (%s): %u functions named, %u names from other files%s", qs_macho_cpu_name(mac->cpu), mac->n_named, mac->n_wanted,
+                          mac->encrypted ? "; its code is encrypted (App Store)" : mac->has_symbols ? "" : "; no symbol table");
+        rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED, partial ? mac && mac->encrypted ? QS_CR_OPAQUE : QS_CR_MALFORMED : QS_CR_NONE, 0, 0, text);
         if (rc == QS_RC_OK) rc = cov_inside(m, inside);
         qs_code_result code;
         memset(&code, 0, sizeof code);
@@ -1234,7 +1255,8 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_analyze_opts *opts
         if (rc == QS_RC_OK) rc = scan_and_classify(a, f, db, impl, &sec, pk, have ? &code : NULL, &clr, &t, NULL, 0, &elf);
         qs_code_free(&code);
         free(pk);
-        for (uint32_t i = 0; i < m->n_ev; i++) { /* places in the report are file offsets: ELF has no RVAs or PE sections */
+        free(mac);
+        for (uint32_t i = 0; i < m->n_ev; i++) { /* places in the report are file offsets: ELF and Mach-O have no RVAs or PE sections */
             m->ev[i].loc.validity &= QS_LOC_HAS_FILE_OFFSET;
             m->ev[i].loc.rva = 0, m->ev[i].loc.section_id = QS_SECTION_NONE;
         }

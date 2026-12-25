@@ -1,10 +1,11 @@
 /* Code of x86-64 ELF files (SPEC D69); contract: include/qs/elf_code.h. */
 #include "qs/elf_code.h"
+#include "qs/macho.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-enum { EM_X86_64 = 62, PT_LOAD = 1, PT_GNU_EH_FRAME = 0x6474E550, PF_X = 1, PF_W = 2, STT_FUNC = 2, STT_GNU_IFUNC = 10 };
+enum { EM_X86_64 = 62, EM_AARCH64 = 183, PT_LOAD = 1, PT_GNU_EH_FRAME = 0x6474E550, PF_X = 1, PF_W = 2, STT_FUNC = 2, STT_GNU_IFUNC = 10 };
 #define MAX_FUNCTIONS 2000000u
 
 static uint64_t rd(const uint8_t *p, int n) {
@@ -54,7 +55,7 @@ static int layout(qs_buf f, qs_pe *pe) {
         code |= (fl & PF_X) && fs;
     }
     if (!code) return 0;
-    pe->outcome = QS_PE_VALID, pe->machine = QS_PE_MACHINE_AMD64, pe->magic = 0x20B;
+    pe->outcome = QS_PE_VALID, pe->machine = rd(f.ptr + 18, 2) == EM_AARCH64 ? QS_PE_MACHINE_ARM64 : QS_PE_MACHINE_AMD64, pe->magic = 0x20B;
     pe->file_len = pe->overlay_offset = f.len;
     if (entry >= pe->image_base && exec_at(pe, entry - pe->image_base)) pe->entry_rva = (uint32_t)(entry - pe->image_base);
     return 1;
@@ -84,9 +85,56 @@ static uint32_t unwind_table(qs_buf f, const qs_pe *pe, uint64_t *hdr_rva) {
     return 0;
 }
 
+static void finish(qs_elf_code *c, size_t n) {
+    qs_rf_entry *v = c->funcs.v;
+    if (n > 1) qsort(v, n, sizeof *v, by_begin);
+    size_t u = 0;
+    for (size_t i = 0; i < n; i++)
+        if (!u || v[u - 1].begin != v[i].begin) v[u++] = v[i];
+    c->funcs.n = (uint32_t)u;
+    c->funcs.info.status = QS_TBL_ANALYZED;
+}
+
+/* SPEC D77. LC_FUNCTION_STARTS: distances from one function to the next as ULEB128 numbers, the first one from the file's first byte; 0 ends it */
+static int macho_open(qs_buf f, const qs_macho *m, qs_pe *pe, qs_elf_code *c) {
+    if ((m->cpu != QS_MACHO_CPU_X86_64 && m->cpu != QS_MACHO_CPU_ARM64) || m->encrypted || !qs_macho_layout(f, m, pe)) return 0;
+    const uint8_t *p = f.ptr + m->starts_off, *e = p + m->starts_len;
+    size_t cap = (size_t)(m->starts_len < MAX_FUNCTIONS ? m->starts_len : MAX_FUNCTIONS) + m->n_named + 1, n = 0;
+    qs_rf_entry *v = (qs_rf_entry *)calloc(cap, sizeof *v);
+    c->roots = (uint32_t *)malloc(((size_t)m->n_named + 1) * sizeof *c->roots);
+    c->funcs.v = v;
+    if (!v || !c->roots) { qs_elf_code_free(c); return -1; }
+    for (uint64_t at = 0; p < e && n < MAX_FUNCTIONS;) {
+        uint64_t d = 0;
+        int sh = 0;
+        while (p < e && sh < 63) {
+            d |= (uint64_t)(*p & 0x7F) << sh, sh += 7;
+            if (!(*p++ & 0x80)) break;
+        }
+        if (!d || d > 0xFFFFFFFFu || (at += d) > 0xFFFFFFFFu) break;
+        const qs_pe_section *s = exec_at(pe, at);
+        if (!s) continue;
+        if (n && v[n - 1].end > at) v[n - 1].end = (uint32_t)at;
+        v[n].begin = (uint32_t)at, v[n].end = s->va + s->backed, v[n].status = QS_TBL_ANALYZED, n++;
+    }
+    c->unwind_table = n > 0;
+    for (uint32_t i = 0; i < m->n_sym; i++) {
+        const uint8_t *nm;
+        uint32_t len;
+        uint64_t off, a;
+        int global;
+        if (qs_macho_symbol(f, m, i, &nm, &len, &off, &a, &global) != 1 || a < m->base || !exec_at(pe, a - m->base)) continue;
+        v[n].begin = (uint32_t)(a - m->base), v[n].end = v[n].begin + 1, v[n].status = QS_TBL_ANALYZED, n++;
+        if (global) c->roots[c->n_roots++] = (uint32_t)(a - m->base);
+    }
+    finish(c, n);
+    return 1;
+}
+
 int qs_elf_code_open(qs_buf f, const qs_elf *e, qs_pe *pe, qs_elf_code *c) {
     memset(c, 0, sizeof *c);
-    if (!e->is64 || e->machine != EM_X86_64 || !layout(f, pe)) return 0;
+    if (e->mac) return macho_open(f, e->mac, pe, c);
+    if (!e->is64 || (e->machine != EM_X86_64 && e->machine != EM_AARCH64) || !layout(f, pe)) return 0;
     uint64_t hdr = 0;
     uint32_t nu = unwind_table(f, pe, &hdr);
     size_t cap = (size_t)nu + e->dyn.n + e->sym.n + 1;
@@ -121,12 +169,7 @@ int qs_elf_code_open(qs_buf f, const qs_elf *e, qs_pe *pe, qs_elf_code *c) {
             if (!k) c->roots[c->n_roots++] = (uint32_t)a;
         }
     }
-    if (n > 1) qsort(v, n, sizeof *v, by_begin);
-    size_t u = 0;
-    for (size_t i = 0; i < n; i++)
-        if (!u || v[u - 1].begin != v[i].begin) v[u++] = v[i];
-    c->funcs.n = (uint32_t)u;
-    c->funcs.info.status = QS_TBL_ANALYZED;
+    finish(c, n);
     return 1;
 }
 

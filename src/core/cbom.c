@@ -221,9 +221,11 @@ static void component(ctx *c, uint32_t f, uint32_t ev_arr, const char *file_name
     if (strcmp(ac, "IMPLEMENTATION") == 0) {
         uint32_t mc = qs_jv_get(d, qs_jv_get(d, qs_jv_get(d, 0, "canonical"), "pe"), "machine");
         uint32_t em = qs_jv_get(d, qs_jv_get(d, 0, "canonical"), "elf_machine"); /* SPEC D56: EM_386, EM_X86_64 */
-        uint64_t e = is_type(d, em, QS_JV_INT) ? d->v[em].u : 0;
+        uint32_t mm = qs_jv_get(d, qs_jv_get(d, 0, "canonical"), "macho_cpu"); /* SPEC D77 */
+        uint64_t e = is_type(d, em, QS_JV_INT) ? d->v[em].u : 0, c2 = is_type(d, mm, QS_JV_INT) ? d->v[mm].u : 0;
+        if (c2) e = c2 == 7 ? 3 : c2 == 0x01000007u ? 62 : c2 == 0x0100000Cu ? 183 : 1;
         int is32 = is_type(d, mc, QS_JV_INT) && d->v[mc].u == QS_PE_MACHINE_I386;
-        qs_json_kstr(c->j, "implementationPlatform", is_type(d, mc, QS_JV_INT) && d->v[mc].u == QS_PE_MACHINE_ARM64 ? "armv8-a" : is32 || e == 3 ? "x86_32" : e && e != 62 ? "other" : "x86_64");
+        qs_json_kstr(c->j, "implementationPlatform", (is_type(d, mc, QS_JV_INT) && d->v[mc].u == QS_PE_MACHINE_ARM64) || e == 183 ? "armv8-a" : is32 || e == 3 ? "x86_32" : e && e != 62 ? "other" : "x86_64");
     }
     if (m && m->ir8547) qs_json_ku64(c->j, "nistQuantumSecurityLevel", 0);
     { /* SPEC D30: curves the evidence names (pqc.h); the weakest one when there are several */

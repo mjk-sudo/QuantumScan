@@ -68,6 +68,7 @@ add_library(qs_core STATIC
   src/core/der.c
   src/core/elf_code.c        # machine code of ELF files (SPEC D69)
   src/core/elf.c
+  src/core/macho.c           # macOS programs (SPEC D77)
   src/core/java.c            # crypto calls of Java classes (SPEC D59)
   src/core/cab.c             # cabinets, MSZIP, LZX (SPEC D60)
   src/core/cfb.c             # compound files, installer tables (SPEC D60)
@@ -192,6 +193,7 @@ qs_add_unit_test(test_archives tests/unit/test_archives.c)
 qs_add_unit_test(test_carrier tests/unit/test_carrier.c)
 qs_add_unit_test(test_protocol tests/unit/test_protocol.c)
 qs_add_unit_test(test_elf_code tests/unit/test_elf_code.c)
+qs_add_unit_test(test_macho tests/unit/test_macho.c)
 qs_add_unit_test(test_cab tests/unit/test_cab.c)
 qs_add_unit_test(test_java tests/unit/test_java.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)

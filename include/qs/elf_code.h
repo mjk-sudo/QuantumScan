@@ -16,7 +16,7 @@ typedef struct qs_elf_code {
     uint32_t n_roots;
     int unwind_table;    /* .eh_frame_hdr was read: it lists (nearly) all functions of a C or C++ program */
 } qs_elf_code;
-/* 1 = *pe and *c are filled (qs_elf_code_free), 0 = no x86-64 code that can be laid out, -1 = no memory */
+/* 1 = *pe and *c are filled (qs_elf_code_free), 0 = no x86-64 or ARM64 code that can be laid out, -1 = no memory. pe->machine tells which. */
 int qs_elf_code_open(qs_buf f, const qs_elf *e, qs_pe *pe, qs_elf_code *c);
 void qs_elf_code_free(qs_elf_code *c);
 #ifdef __cplusplus

@@ -23,7 +23,7 @@ extern "C" {
 
 typedef enum { QS_ZK_OTHER = 0, QS_ZK_FOLDER, QS_ZK_FILE, QS_ZK_ARCHIVE, QS_ZK_JAVA, QS_ZK_DEX, QS_ZK_UNREADABLE } qs_zip_kind;
 
-typedef enum { QS_AF_ZIP = 0, QS_AF_CAB, QS_AF_CFB, QS_AF_TAR, QS_AF_GZ, QS_AF_7Z, QS_AF_XZ, QS_AF_ZSTD, QS_AF_BZIP2, QS_AF_LZMA, QS_AF_DEB, QS_AF_RPM, QS_AF_CPIO, QS_AF_EXE, QS_AF_COUNT } qs_arc_format; /* SPEC D60, D64, D73: the others are listed the same way */
+typedef enum { QS_AF_ZIP = 0, QS_AF_CAB, QS_AF_CFB, QS_AF_TAR, QS_AF_GZ, QS_AF_7Z, QS_AF_XZ, QS_AF_ZSTD, QS_AF_BZIP2, QS_AF_LZMA, QS_AF_DEB, QS_AF_RPM, QS_AF_CPIO, QS_AF_EXE, QS_AF_UNIVERSAL, QS_AF_COUNT } qs_arc_format; /* SPEC D60, D64, D73: the others are listed the same way */
 
 typedef struct qs_zip_entry {
     uint64_t data_off, csize, usize, name_off; /* cabinet: data_off = folder record, csize = place in the folder */

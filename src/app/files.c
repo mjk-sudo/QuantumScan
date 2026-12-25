@@ -1,6 +1,7 @@
 /* Which files a scan covers; contract: files.h. */
 #include "files.h"
 #include "qs/carrier.h"
+#include "qs/macho.h"
 
 #include <io.h>
 #include <stdint.h>
@@ -159,6 +160,7 @@ int has_members(const wchar_t *path, int archive) {
     CloseHandle(h);
     if (!ok || got < 21) return 0;
     if (qs_carrier_may((const uint8_t *)b, got, (uint64_t)size.QuadPart)) return 2;
+    if (qs_macho_universal((const uint8_t *)b, got)) return 1;
     if (b[0] == '#' && b[1] == '!') return archive || (got >= 512 && size.QuadPart >= 100 << 10 && !memchr(b, 0, 512)); /* a long shell script may have an archive behind it */
     if (!archive) return 0;
     if (got >= 262 && memcmp(b + 257, "ustar", 5) == 0) return 1;

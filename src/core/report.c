@@ -38,7 +38,7 @@ static const char *const k_not_performed[] = {
     "RUNTIME_OBSERVATION", "NON_ASCII_STRINGS", "SIGNATURE_VALIDITY"};
 
 static const char *const k_performed_key[] = {"RSA_KEY_AND_CERTIFICATE_SIZES"};
-static const char *const k_performed_elf[] = {"ELF_SYMBOL_NAMES", "X86_64_INSTRUCTION_DECODING", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "RSA_KEY_AND_CERTIFICATE_SIZES"};
+static const char *const k_performed_elf[] = {"X86_64_INSTRUCTION_DECODING", "STRINGS_ASCII_UTF16LE", "BYTE_PATTERNS", "RSA_KEY_AND_CERTIFICATE_SIZES"};
 
 /* YYYYMMDDhhmmss -> RFC 3339 */
 static void utc(qs_json *j, const char *key, uint64_t v) {
@@ -164,7 +164,7 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
 
     if (in->format) {
         qs_json_kstr(j, "file_format", in->format);
-        if (in->elf_machine) qs_json_ku64(j, "elf_machine", in->elf_machine);
+        if (in->elf_machine) qs_json_ku64(j, strcmp(in->format, "MACHO") == 0 ? "macho_cpu" : "elf_machine", in->elf_machine);
     }
     qs_json_kstr(j, "result", qs_file_result_name(in->result));
     qs_json_kstr(j, "result_reason", in->result_reason);
@@ -173,8 +173,10 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
     qs_json_obj_begin(j);
     qs_json_key(j, "performed");
     qs_json_arr_begin(j);
-    if (in->format && strcmp(in->format, "ELF") == 0)
+    if (in->format && (strcmp(in->format, "ELF") == 0 || strcmp(in->format, "MACHO") == 0)) {
+        qs_json_str(j, *in->format == 'E' ? "ELF_SYMBOL_NAMES" : "MACHO_SYMBOL_NAMES");
         for (size_t i = 0; i < sizeof k_performed_elf / sizeof k_performed_elf[0]; i++) qs_json_str(j, k_performed_elf[i]);
+    }
     else if (in->format) {
         qs_json_str(j, strcmp(in->format, "ARCHIVE") == 0 ? "ARCHIVE_MEMBER_LIST" : k_performed_key[0]);
         if (in->java) qs_json_str(j, "JAVA_CLASS_CRYPTO_CALLS");

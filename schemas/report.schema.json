@@ -183,8 +183,9 @@
             }
           ]
         },
-        "file_format": { "description": "SPEC D56; absent for Windows programs and unknown files", "enum": ["KEY_FILE", "ELF", "ARCHIVE"] },
+        "file_format": { "description": "SPEC D56; absent for Windows programs and unknown files", "enum": ["KEY_FILE", "ELF", "MACHO", "ARCHIVE"] },
         "elf_machine": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "macho_cpu": { "description": "SPEC D77: the cpu type of a macOS program", "type": "integer", "minimum": 1, "maximum": 4294967295 },
         "result": { "enum": ["COMPLETE", "PARTIAL", "UNSUPPORTED", "FAILED"] },
         "result_reason": { "type": ["string", "null"] },
         "scope": {
