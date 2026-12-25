@@ -905,11 +905,11 @@ static int bz_table(bz_code *c, const uint8_t *len, uint32_t n) {
     return 1;
 }
 
-static qs_up bz_block(bz *b, uint32_t level, uint32_t *tt, uint32_t crc, uint32_t *combined, const uint32_t *ct, qs_sink *o) {
+static qs_up bz_block(bz *b, uint32_t level, uint32_t *tt, uint32_t crc, uint32_t *combined, const uint32_t *ct, qs_sink *o) { /* ct == NULL: as in NSIS */
     uint8_t seq[256], len[258], sel[18002], mtf[256], order[6];
     bz_code c[6];
     uint32_t count[257] = {0}, ns = 0, max = level * 100000, n = 0;
-    if (bz_bits(b, 1)) return QS_UP_METHOD; /* randomised: not written since 1997 */
+    if (ct && bz_bits(b, 1)) return QS_UP_METHOD; /* randomised: not written since 1997 */
     uint32_t orig = bz_bits(b, 24), used = bz_bits(b, 16);
     for (uint32_t i = 0; i < 16; i++) {
         if (!(used >> (15 - i) & 1)) continue;
@@ -994,9 +994,10 @@ static qs_up bz_block(bz *b, uint32_t level, uint32_t *tt, uint32_t crc, uint32_
         for (; times; times--) {
             if (o->n == o->max) return QS_UP_FULL;
             o->p[o->n++] = (uint8_t)ch;
-            sum = sum << 8 ^ ct[(sum >> 24) ^ ch];
+            if (ct) sum = sum << 8 ^ ct[(sum >> 24) ^ ch];
         }
     }
+    if (ct == NULL) return QS_UP_DONE;
     if (DIFFER(~sum, crc)) return QS_UP_BAD;
     *combined = (*combined << 1 | *combined >> 31) ^ crc;
     return QS_UP_DONE;
@@ -1035,6 +1036,20 @@ static qs_up unbzip2(qs_buf f, qs_sink *o) {
 }
 
 /* ---- gzip (RFC 1952): one or more members ---- */
+qs_up qs_unbzip2_nsis(const uint8_t *in, uint64_t n, qs_sink *o) {
+    uint32_t *tt = (uint32_t *)malloc(900000 * sizeof *tt), none = 0;
+    if (tt == NULL) return QS_UP_NO_MEMORY;
+    bz b = {in, n, 0, 0, 0, 0};
+    qs_up r;
+    do {
+        uint32_t mark = bz_bits(&b, 8);
+        r = b.bad || (mark != 0x31 && mark != 0x17) ? QS_UP_BAD : QS_UP_DONE;
+        if (r != QS_UP_DONE || mark == 0x17) break;
+        r = bz_block(&b, 9, tt, 0, &none, NULL, o);
+    } while (r == QS_UP_DONE);
+    free(tt);
+    return r;
+}
 static qs_up gunzip(qs_buf f, qs_sink *o) {
     uint64_t at = 0;
     do {

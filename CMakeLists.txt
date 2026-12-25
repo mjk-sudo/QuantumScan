@@ -76,6 +76,7 @@ add_library(qs_core STATIC
   src/core/zip.c             # members of ZIP archives (SPEC D58)
   src/core/streams.c         # gzip, xz, zstd, bzip2, LZMA streams (SPEC D73)
   src/core/sevenzip.c        # 7z archives (SPEC D73)
+  src/core/carrier.c         # files that programs carry: installers, single-file applications (SPEC D75)
   src/core/libver.c
   src/core/rsakey.c
   src/core/keytext.c
@@ -187,6 +188,7 @@ qs_add_unit_test(test_other_files tests/unit/test_other_files.c)
 qs_add_unit_test(test_zip tests/unit/test_zip.c)
 qs_add_unit_test(test_tar tests/unit/test_tar.c)
 qs_add_unit_test(test_archives tests/unit/test_archives.c)
+qs_add_unit_test(test_carrier tests/unit/test_carrier.c)
 qs_add_unit_test(test_elf_code tests/unit/test_elf_code.c)
 qs_add_unit_test(test_cab tests/unit/test_cab.c)
 qs_add_unit_test(test_java tests/unit/test_java.c)
@@ -207,6 +209,9 @@ add_test(NAME emucheck COMMAND emucheck 7 60000)
 # SPEC D73: our decompressors against Python's
 add_executable(streamcheck tools/streamcheck/streamcheck.c)
 target_link_libraries(streamcheck PRIVATE qs_core)
+# SPEC D75: the files that installers carry, against 7-Zip and their stored hashes
+add_executable(carriercheck tools/carriercheck/carriercheck.c)
+target_link_libraries(carriercheck PRIVATE qs_core)
 qs_add_unit_test(test_x86 tests/unit/test_x86.c)
 target_compile_definitions(test_x86 PRIVATE "QS_X86_VECTORS=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors.txt\""
   "QS_X86_VECTORS32=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors32.txt\"")

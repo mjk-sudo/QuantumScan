@@ -1,5 +1,6 @@
 /* Which files a scan covers; contract: files.h. */
 #include "files.h"
+#include "qs/carrier.h"
 
 #include <io.h>
 #include <stdint.h>
@@ -115,6 +116,15 @@ static int known_start(const wchar_t *path) {
             at.QuadPart = rd32le(b + 60);
             yes |= SetFilePointerEx(h, at, NULL, FILE_BEGIN) && ReadFile(h, pe, 4, &got, NULL) && got == 4 && memcmp(pe, "PE\0\0", 4) == 0;
         }
+        if (got == sizeof b && b[0] == '#' && b[1] == '!') { /* a shell script that ends like a binary file: an archive is behind it */
+            unsigned char t[512];
+            LARGE_INTEGER size, at;
+            if (GetFileSizeEx(h, &size) && size.QuadPart >= 100 << 10) {
+                at.QuadPart = size.QuadPart - (LONGLONG)sizeof t;
+                if (SetFilePointerEx(h, at, NULL, FILE_BEGIN) && ReadFile(h, t, sizeof t, &got, NULL) && got == sizeof t)
+                    for (size_t i = 0; i < sizeof t; i++) yes |= t[i] < 8;
+            }
+        }
     }
     CloseHandle(h);
     return yes;
@@ -133,21 +143,25 @@ int is_archive(const wchar_t *ext) {
         return one_of(in, HOLDS, _countof(HOLDS)) || is_program(in);
     }
     static const wchar_t *const A[] = {L".zip", L".jar", L".war", L".ear", L".aar", L".apk", L".whl", L".nupkg", L".vsix", L".msix", L".appx", L".xpi", L".msi", L".msp", L".msm", L".cab", L".tar", L".tgz", L".crate",
-                                       L".7z", L".txz", L".tzst", L".tbz2", L".tbz", L".tlz", L".deb", L".udeb", L".ipk", L".rpm", L".conda", L".crx", L".cpio", L".msixbundle", L".appxbundle", L".snupkg", L".egg"};
+                                       L".7z", L".txz", L".tzst", L".tbz2", L".tbz", L".tlz", L".deb", L".udeb", L".ipk", L".rpm", L".conda", L".crx", L".cpio", L".msixbundle", L".appxbundle", L".snupkg", L".egg", L".pyz", L".pex"};
     return one_of(ext, A, _countof(A));
 }
 
-int zip_start(const wchar_t *path) {
+int has_members(const wchar_t *path, int archive) {
     static const struct { uint8_t n; const char *b; } M[] = {{3, "\x1F\x8B\x08"}, {4, "PK\3\4"}, {4, "MSCF"}, {4, "\xD0\xCF\x11\xE0"}, {4, "7z\xBC\xAF"}, {5, "\xFD" "7zXZ"}, {4, "\x28\xB5\x2F\xFD"}, {3, "BZh"},
                                                             {21, "!<arch>\ndebian-binary"}, {4, "\xED\xAB\xEE\xDB"}, {5, "07070"}, {4, "Cr24"}, {3, "\x5D\0\0"}};
-    char b[262];
+    char b[QS_CARRIER_HEAD];
     DWORD got = 0;
+    LARGE_INTEGER size = {0};
     HANDLE h = open_for(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0);
     if (h == INVALID_HANDLE_VALUE) return 0;
-    BOOL ok = GetFileType(h) == FILE_TYPE_DISK && ReadFile(h, b, sizeof b, &got, NULL);
+    BOOL ok = GetFileType(h) == FILE_TYPE_DISK && ReadFile(h, b, sizeof b, &got, NULL) && GetFileSizeEx(h, &size);
     CloseHandle(h);
     if (!ok || got < 21) return 0;
-    if (got == 262 && memcmp(b + 257, "ustar", 5) == 0) return 1;
+    if (qs_carrier_may((const uint8_t *)b, got, (uint64_t)size.QuadPart)) return 2;
+    if (b[0] == '#' && b[1] == '!') return archive || (got >= 512 && size.QuadPart >= 100 << 10 && !memchr(b, 0, 512)); /* a long shell script may have an archive behind it */
+    if (!archive) return 0;
+    if (got >= 262 && memcmp(b + 257, "ustar", 5) == 0) return 1;
     if ((b[0] & 0xF0) == 0x50 && memcmp(b + 1, "\x2A\x4D\x18", 3) == 0) return 1; /* a skippable frame of Zstandard in front */
     for (size_t i = 0; i < _countof(M); i++)
         if (memcmp(b, M[i].b, M[i].n) == 0) return 1;
@@ -192,7 +206,7 @@ static int wanted(file_list *l, const WIN32_FIND_DATAW *fd, const wchar_t *path)
     /* key files that are known by their whole name (SPEC D71) */
     int keys = _wcsicmp(fd->cFileName, L"authorized_keys") == 0 || _wcsicmp(fd->cFileName, L"known_hosts") == 0 || glob_match(L"wg*.conf", fd->cFileName) || glob_match(L"*jwks*.json", fd->cFileName);
     int named = keys || (e && (is_program(e) || is_archive(e)));
-    if (!named && e && never_program(e)) return 0;
+    if (!named && e && never_program(e) && !(_wcsicmp(e, L".sh") == 0 && (fd->nFileSizeHigh || fd->nFileSizeLow >= 1u << 20))) return 0; /* Miniconda and others: a program behind a script */
     if (!fd->nFileSizeLow && !fd->nFileSizeHigh) { l->empty += (uint32_t)named; return 0; } /* nothing in it to read */
     if (fd->dwFileAttributes & CLOUD) { l->online += (uint32_t)named; return 0; }
     return named || known_start(path);

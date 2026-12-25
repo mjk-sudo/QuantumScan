@@ -29,6 +29,11 @@ qs_up qs_unstream(qs_stream s, qs_buf f, qs_sink *o); /* a complete file: all st
 
 /* raw streams */
 qs_up qs_inflate_to(const uint8_t *in, uint64_t n, qs_sink *o, uint64_t *used);                     /* RFC 1951 */
+/* how much it would give, without keeping it */
+qs_up qs_inflate_size(const uint8_t *in, uint64_t n, uint64_t *size);
+/* the forms that NSIS uses (S91): stored blocks may lack the complement of their size; bzip2 without header, checksums and "randomised" bit */
+qs_up qs_inflate_nsis(const uint8_t *in, uint64_t n, qs_sink *o);
+qs_up qs_unbzip2_nsis(const uint8_t *in, uint64_t n, qs_sink *o);
 qs_up qs_lzma1(const uint8_t *in, uint64_t n, uint32_t lc, uint32_t lp, uint32_t pb, uint64_t size, qs_sink *o); /* size UINT64_MAX: up to the end marker */
 qs_up qs_lzma2(const uint8_t *in, uint64_t n, qs_sink *o, uint64_t *used);
 /* undoes a filter on b[0..n), which begins at offset 0 of its stream. id as in xz (3..10); arg: distance - 1, or the start offset. 0: unknown id */

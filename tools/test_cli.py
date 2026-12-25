@@ -14,6 +14,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 import tempfile
 
 BUILD, TESTDATA, SCHEMA, VALIDATOR = sys.argv[1:5]
@@ -411,7 +412,7 @@ def main():
         check("key and ELF reports follow the schema", r.returncode == 0, r.stdout[-300:])
 
         # --- archives: members are scanned, each with its own report (SPEC D58) ---
-        import io, zipfile
+        import io, tarfile, zipfile
         ad = os.path.join(work, "arch"); os.mkdir(ad)
         inner = io.BytesIO()
         with zipfile.ZipFile(inner, "w", 8) as z:
@@ -426,6 +427,9 @@ def main():
             level = b.getvalue()
         with open(os.path.join(ad, "deep.zip"), "wb") as f:
             f.write(level)
+        td = os.path.join(work, "beside"); os.mkdir(td)
+        with zipfile.ZipFile(os.path.join(td, "two.zip"), "w") as z:  # a nest that is too deep must not disturb what stands beside it
+            z.writestr("a.zip", level); z.writestr("b.zip", inner.getvalue()); z.writestr("c.pem", pem)
         raw = open(os.path.join(ad, "a.jar"), "rb").read()
         at = raw.rindex(b"k/a.pem") - 46 + 16  # the CRC in the directory
         with open(os.path.join(ad, "bad.zip"), "wb") as f:
@@ -467,7 +471,45 @@ def main():
         check("archive: nothing is written outside the report folder", not os.path.exists(os.path.join(work, "up_x.pem")) and sorted(os.listdir(ad)) ==
               ["a.jar", "bad.zip", "deep.zip", "fake.zip"], str(os.listdir(ad)))
         rc, out, got, _ = arch([os.path.join(ad, "deep.zip")], "out_a2")
-        check("archive: nested too deep is a warning, not silence", rc == 2 and len(got) == 8 and "1 archive(s) have members that are NOT covered" in out, f"rc={rc} {got} {out[-500:]}")
+        check("archive: nested too deep is said, not silence", rc == 2 and len(got) == 9 and sorted(got.values())[-1] == ("PARTIAL", 0) and "too many archives inside each other" in out and "1 archive(s) or installer(s) have members that are NOT covered" in out, f"rc={rc} {got} {out[-500:]}")
+        rc, out, got, _ = arch([os.path.join(td, "two.zip")], "out_a5")
+        got = {k.replace(td + "\\", ""): v for k, v in got.items()}
+        check("archive: what stands beside a nest that is too deep is read", got.get("two.zip!\\b.zip!\\k\\in.pem") == ("COMPLETE", 1) and got.get("two.zip!\\c.pem") == ("COMPLETE", 1) and sum(v[0] == "PARTIAL" for v in got.values()) == 1, f"{got}")
+        # programs and scripts that carry files (SPEC D75); the files are those of test_carrier
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "unit", "carrier_data.h"), encoding="ascii") as f:
+            h = f.read()
+        zs = [zlib.decompress(bytes(map(int, m.split(","))), -15) for m in re.findall(r"uint8_t Z\d+\[\] = \{([\d,]+)\}", h)]
+        carr = dict(zip(re.findall(r'^    \{"(\w+)","', h, re.M), zs))
+        id_ = os.path.join(work, "setup"); os.mkdir(id_)
+        for nm, fn in (("inno_670_lzma2", "app-setup.exe"), ("nsis_uninstaller_lzma_True", "nsis.exe"), ("carved_behind", "sfx.exe"), ("managed", "net.exe"), ("inno_locked", "locked.exe"), ("inno_full_lock", "closed.exe")):
+            with open(os.path.join(id_, fn), "wb") as f:
+                f.write(carr[nm])
+        with zipfile.ZipFile(os.path.join(id_, "release.zip"), "w", 8) as z:
+            z.writestr("setup.exe", carr["inno_670_lzma2"])
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w:gz") as t:
+            for nm, x in (("etc/site.pem", pem), ("data.bin", os.urandom(150000))):
+                ti = tarfile.TarInfo(nm); ti.size = len(x); t.addfile(ti, io.BytesIO(x))
+        for nm in ("get.run", "GetIt-1.0-Linux-x86_64", "notes.txt"):  # the last one: a text by its name
+            with open(os.path.join(id_, nm), "wb") as f:
+                f.write(b"#!/bin/sh\n" + b"echo a line of the installer\n" * 40 + b"exit 0\n" + b.getvalue())
+        rc, out, got, rd = arch(["--recurse", id_], "out_i1")
+        got = {k.replace(id_ + "\\", ""): v for k, v in got.items()}
+        inside = lambda a: {k[len(a) + 2:]: v for k, v in got.items() if k.startswith(a + "!\\")}
+        three = {"tool.exe": ("COMPLETE", 0), "sub\\lib.dll": ("COMPLETE", 0), "site.pem": ("COMPLETE", 1)}
+        check("Inno Setup: programs and keys inside have their own reports", inside("app-setup.exe") == three and got["app-setup.exe"] == ("COMPLETE", 0), f"rc={rc} {got}")
+        check("NSIS: the uninstaller is opened too", inside("nsis.exe") == {"tool.exe": ("COMPLETE", 0), "un.exe": ("COMPLETE", 0), "un.exe!\\sub\\lib.dll": ("COMPLETE", 0)}, f"{inside('nsis.exe')}")
+        check("shell script with an archive behind it, whatever its name", all(inside(k) == {"payload.gz": ("COMPLETE", 0), "payload.gz!\\payload": ("COMPLETE", 0), "payload.gz!\\payload!\\etc\\site.pem": ("COMPLETE", 1)} for k in ("get.run", "GetIt-1.0-Linux-x86_64")) and "notes.txt" not in got, f"{inside('get.run')} {inside('GetIt-1.0-Linux-x86_64')}")
+        check("self-extractor: archives and programs behind the last section", len(inside("sfx.exe")) == 14 and sum(v == ("COMPLETE", 1) for v in inside("sfx.exe").values()) == 3, f"{inside('sfx.exe')}")
+        check(".NET: embedded assemblies", len(inside("net.exe")) == 2, f"{inside('net.exe')}")
+        check("an installer in a ZIP file", inside("release.zip") == {"setup.exe": ("COMPLETE", 0), **{"setup.exe!\\" + k: v for k, v in three.items()}}, f"{inside('release.zip')}")
+        check("encrypted files of an installer are said", got["locked.exe"][0] == "PARTIAL" and set(inside("locked.exe")) == {"tool.exe", "site.pem"} and got["closed.exe"][0] == "PARTIAL" and not inside("closed.exe"), f"{got['locked.exe']} {inside('locked.exe')} {got['closed.exe']}")
+        check("the terminal says what an installer is", "Inno Setup 6.7.0 installer: 4 file(s) inside, 3 program or key file(s) and 0 archive(s) reported separately" in run(["--db", DB, os.path.join(id_, "app-setup.exe")], state)[1], out[:600])
+        r = subprocess.run([sys.executable, "-I", VALIDATOR, SCHEMA, os.path.join(rd, "json")], capture_output=True, text=True)
+        check("reports of installers follow the schema", r.returncode == 0, r.stdout[-300:])
+        rc, out, got, _ = arch(["--recurse", "--no-archives", id_], "out_i2")
+        got = {k.replace(id_ + "\\", ""): v for k, v in got.items()}
+        check("--no-archives: installers are scanned as programs, and what is inside is said to be left out", rc == 2 and set(got) == {"app-setup.exe", "nsis.exe", "sfx.exe", "net.exe", "locked.exe", "closed.exe", "get.run", "GetIt-1.0-Linux-x86_64"} and got["app-setup.exe"] == ("PARTIAL", 0) and "because of --no-archives" in out, f"rc={rc} {got} {out[-900:]}")
         rc, out, got, _ = arch([os.path.join(ad, "bad.zip")], "out_a3")
         check("archive: a damaged member is a failure", rc == 3 and got["bad.zip!\\k\\a.pem"] == ("FAILED", 0) and got["bad.zip!\\in.zip!\\k\\in.pem"] == ("COMPLETE", 1), f"rc={rc} {got}")
         rc, out, got, _ = arch(["--recurse", ad], "out_a4")

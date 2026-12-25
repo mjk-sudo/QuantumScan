@@ -30,6 +30,7 @@ typedef struct qs_zip_entry {
     uint32_t crc;
     uint16_t name_len, method;
     uint8_t kind;                     /* qs_zip_kind: FILE = a program, key or certificate file */
+    uint8_t carries;                  /* FILE: a program that may hold files of its own (qs/carrier.h) */
 } qs_zip_entry;
 
 typedef struct qs_zip {
@@ -40,6 +41,9 @@ typedef struct qs_zip {
     qs_zip_entry *e;                  /* malloc'ed */
     uint32_t files, archives, java, dex, unreadable; /* java: class files; dex: Android code */
     uint32_t encrypted;               /* of the unreadable ones */
+    char what[64];                    /* SPEC D75: what a program that carries files is */
+    uint32_t bytecode;                /* of the unreadable ones: archives of Python bytecode */
+    uint64_t opaque;                  /* bytes behind the last section of a program that look packed and belong to nothing known */
     int keep;                         /* set by the caller: several members follow, keep a solid block that was unpacked */
     void *more;                       /* what the reader of the format keeps, freed with drop */
     void (*drop)(void *more);
@@ -58,6 +62,8 @@ qs_rc qs_zip_open_quick(qs_buf f, qs_zip *z);
 void qs_zip_free(qs_zip *z);
 /* Unpacks member i into *out (malloc'ed, never NULL on success). QS_RC_BAD_ARG: not readable, damaged, or its CRC-32 differs. */
 qs_rc qs_zip_extract(qs_buf f, qs_zip *z, uint32_t i, uint8_t **out, uint64_t *len);
+/* The bytes of an archive inside f that lie there as they are: no copy, no limit on their size. 0: use qs_zip_extract. */
+int qs_zip_view(qs_buf f, const qs_zip *z, uint32_t i, qs_buf *v);
 /* the same with the name of the archive, from which the content of "x.key.gz" gets its name; full = 0: as qs_zip_open_quick */
 qs_rc qs_zip_open_as(qs_buf f, int full, const uint8_t *name, uint32_t name_len, qs_zip *z);
 const char *qs_zip_format_name(uint8_t format); /* "ZIP archive", ... */

@@ -1,4 +1,5 @@
 /* 7z reader (SPEC D73); contract and sources: include/qs/sevenzip.h. */
+#include "qs/carrier.h"
 #include "qs/sevenzip.h"
 #include "qs/streams.h"
 
@@ -448,13 +449,14 @@ qs_rc qs_7z_open(qs_buf f, int full, qs_zip *z) {
             if (t->kind != QS_ZK_FILE) continue;
             if (t->data_off != fo) break;
             if (u != QS_UP_DONE || !qs_range_ok(o.n, t->csize, t->usize)) t->kind = QS_ZK_UNREADABLE;
-            else t->kind = (uint8_t)qs_zip_kind_of(o.p + t->csize, t->usize, t->usize, z->names + t->name_off, t->name_len);
+            else t->kind = (uint8_t)qs_zip_kind_of(o.p + t->csize, t->usize, t->usize, z->names + t->name_off, t->name_len), t->carries = (uint8_t)qs_carrier_may(o.p + t->csize, t->usize, t->usize);
             if ((t->kind == QS_ZK_FILE || t->kind == QS_ZK_ARCHIVE) && z->files + z->archives == QS_ZIP_MAX_SCANNED) t->kind = QS_ZK_UNREADABLE;
             if (t->kind == QS_ZK_JAVA && t->usize > QS_ZIP_MAX_CLASS) t->kind = QS_ZK_UNREADABLE;
             z->files += t->kind == QS_ZK_FILE, z->archives += t->kind == QS_ZK_ARCHIVE;
             z->java += t->kind == QS_ZK_JAVA, z->dex += t->kind == QS_ZK_DEX, z->unreadable += t->kind == QS_ZK_UNREADABLE;
         }
-        free(o.p);
+        if (u == QS_UP_DONE && o.p) free(z->block.p), z->block.p = o.p, z->block.n = o.n, z->block.id = fo + 1; /* likely wanted next */
+        else free(o.p);
     }
 out:
     free(head.p), free(empty), free(empty_file), z7_free(a);

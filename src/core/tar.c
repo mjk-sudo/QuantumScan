@@ -1,4 +1,5 @@
 /* tar, single compressed streams, Debian and RPM packages, cpio (SPEC D64, D73); contract: include/qs/tar.h. Every offset and size comes from the file and is checked before use. */
+#include "qs/carrier.h"
 #include "qs/tar.h"
 #include "qs/streams.h"
 
@@ -117,7 +118,7 @@ qs_rc qs_tar_open(qs_buf f, qs_zip *z) {
         }
         nm = z->names + nn, nn += need;
         if (type == '5' || (type != '0' && type != 0 && type != '7')) t->kind = type == '5' ? QS_ZK_FOLDER : type == 'S' ? QS_ZK_UNREADABLE : QS_ZK_OTHER;
-        else t->kind = (uint8_t)(size == 0 ? QS_ZK_OTHER : qs_zip_kind_of(f.ptr + data, size, size, nm, need));
+        else t->kind = (uint8_t)(size == 0 ? QS_ZK_OTHER : qs_zip_kind_of(f.ptr + data, size, size, nm, need)), t->carries = (uint8_t)qs_carrier_may(f.ptr + data, size, size);
         qs_zip_count(z, t, (qs_zip_kind)t->kind);
         have_path = 0, path = 0, psize = UINT64_MAX;
         if (next >= f.len) { o = f.len; break; }

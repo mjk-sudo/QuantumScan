@@ -12,7 +12,7 @@ typedef struct file_list {
     uint32_t *arc;        /* a member: length of the archive's own path in v; 0: a file on disk */
     char **member;        /* a member: its place, "3" or "3/0" (SPEC D58) */
     uint64_t *size;       /* bytes, as far as they are known (hints: they share out the work) */
-    uint64_t *open;       /* a member: bytes that must be unpacked before it can be read */
+    uint64_t *open;       /* a member: bytes that must be unpacked before it can be read; a file on disk: 1 when it is an archive that is mapped, not read */
     uint32_t *rel;        /* where the path relative to the scanned folder starts; 0: a single file */
     uint32_t n, cap;
     uint32_t root;        /* rel for the paths being added */
@@ -43,7 +43,8 @@ int glob_match(const wchar_t *pattern, const wchar_t *s);
 
 int is_archive(const wchar_t *ext); /* ext points into the path */
 int is_program(const wchar_t *ext);
-int zip_start(const wchar_t *path);
+/* 1: begins like an archive (only asked when archive is set); 2: a program that may carry files (qs/carrier.h); 0: neither */
+int has_members(const wchar_t *path, int archive);
 /* Windows refuses paths of 260 characters and more unless they are absolute and start with \\?\ . Shorter ones are
  * returned as they are. NULL: out of memory. The caller frees it. */
 wchar_t *os_path(const wchar_t *p);

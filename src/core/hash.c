@@ -10,6 +10,7 @@ size_t qs_hash_len(qs_hash_alg alg) {
     switch (alg) {
     case QS_HASH_SHA256: return QS_SHA256_LEN;
     case QS_HASH_SHA384: return QS_SHA384_LEN;
+    case QS_HASH_SHA1: return 20;
     }
     return 0;
 }
@@ -18,6 +19,7 @@ static LPCWSTR alg_id(qs_hash_alg alg) {
     switch (alg) {
     case QS_HASH_SHA256: return BCRYPT_SHA256_ALGORITHM;
     case QS_HASH_SHA384: return BCRYPT_SHA384_ALGORITHM;
+    case QS_HASH_SHA1: return BCRYPT_SHA1_ALGORITHM;
     }
     return NULL;
 }

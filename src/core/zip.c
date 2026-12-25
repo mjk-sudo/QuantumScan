@@ -1,10 +1,12 @@
 /* ZIP reader and DEFLATE decoder (SPEC D58); contract: include/qs/zip.h. Written from the two specifications. */
 #include "qs/zip.h"
 #include "qs/cab.h"
+#include "qs/carrier.h"
 #include "qs/sevenzip.h"
 #include "qs/tar.h"
 #include "qs/streams.h"
 
+#include <intrin.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -77,7 +79,7 @@ static int decode(bits *b, const huff *h) {
 }
 
 /* base: distances reach back to there */
-static qs_up inflate(const uint8_t *in, uint64_t n, qs_sink *s, uint64_t base, uint64_t *used) {
+static qs_up inflate(const uint8_t *in, uint64_t n, qs_sink *s, uint64_t base, uint64_t *used, int nsis) {
     static const uint16_t LB[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
     static const uint8_t LX[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
     static const uint16_t DB[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
@@ -95,8 +97,12 @@ static qs_up inflate(const uint8_t *in, uint64_t n, qs_sink *s, uint64_t base, u
         if (b.bad || type == 3) goto bad;
         if (type == 0) {
             take(&b, b.n & 7); /* to the next byte */
-            uint32_t len = take(&b, 16), inv = take(&b, 16);
-            if (b.bad || (len ^ inv) != 0xFFFF) goto bad;
+            uint32_t len = take(&b, 16);
+            if (nsis) { /* version 2 does not write the complement, version 3 does not look at it */
+                bits t = b;
+                if (take(&t, 16) == (len ^ 0xFFFF) && !t.bad) b = t;
+                if (b.bad) goto bad;
+            } else if (take(&b, 16) != (len ^ 0xFFFF) || b.bad) goto bad;
             for (; len; len--) {
                 ROOM
                 uint32_t c = take(&b, 8);
@@ -157,28 +163,44 @@ bad:
     return QS_UP_BAD;
     #undef ROOM
 }
-qs_up qs_inflate_to(const uint8_t *in, uint64_t n, qs_sink *o, uint64_t *used) { return inflate(in, n, o, o->n, used); }
+qs_up qs_inflate_to(const uint8_t *in, uint64_t n, qs_sink *o, uint64_t *used) { return inflate(in, n, o, o->n, used, 0); }
+qs_up qs_inflate_size(const uint8_t *in, uint64_t n, uint64_t *size) {
+    qs_sink o = {0};
+    o.max = QS_ZIP_MAX_MEMBER;
+    qs_up r = inflate(in, n, &o, 0, NULL, 0);
+    free(o.p);
+    *size = o.n;
+    return r;
+}
+qs_up qs_inflate_nsis(const uint8_t *in, uint64_t n, qs_sink *o) { return inflate(in, n, o, o->n, NULL, 1); }
 
 int qs_inflate(const uint8_t *in, uint64_t n, uint8_t *out, uint64_t cap, uint64_t *got) { return qs_inflate_after(in, n, out, 0, cap, got); }
 int qs_inflate_after(const uint8_t *in, uint64_t n, uint8_t *out, uint64_t have, uint64_t cap, uint64_t *got) {
     qs_sink o = {out, have, cap, cap};
-    qs_up r = inflate(in, n, &o, 0, NULL);
+    qs_up r = inflate(in, n, &o, 0, NULL, 0);
     *got = o.n;
     return r == QS_UP_DONE ? 1 : r == QS_UP_FULL ? 2 : 0;
 }
 
-uint32_t qs_crc32(const uint8_t *p, uint64_t n) { /* APPNOTE 4.4.7; bit-reversed polynomial 0xEDB88320, four bits at a time */
-    uint32_t t[16], c = 0xFFFFFFFFu;
-    for (uint32_t i = 0; i < 16; i++) {
-        uint32_t v = i;
-        for (int k = 0; k < 4; k++) v = v >> 1 ^ (v & 1 ? 0xEDB88320u : 0);
-        t[i] = v;
+uint32_t qs_crc32(const uint8_t *p, uint64_t n) { /* APPNOTE 4.4.7; bit-reversed polynomial 0xEDB88320, eight bytes at a time */
+    static uint32_t t[8][256];
+    static volatile long ready;
+    uint32_t c = 0xFFFFFFFFu;
+    if (!ready) { /* two threads may write the same values */
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t v = i;
+            for (int k = 0; k < 8; k++) v = v >> 1 ^ (v & 1 ? 0xEDB88320u : 0);
+            t[0][i] = v;
+        }
+        for (int k = 1; k < 8; k++)
+            for (uint32_t i = 0; i < 256; i++) t[k][i] = t[k - 1][i] >> 8 ^ t[0][t[k - 1][i] & 255];
+        _InterlockedExchange(&ready, 1);
     }
-    for (uint64_t i = 0; i < n; i++) {
-        c ^= p[i];
-        c = c >> 4 ^ t[c & 15];
-        c = c >> 4 ^ t[c & 15];
+    for (; n >= 8; n -= 8, p += 8) {
+        uint32_t a = c ^ ((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24);
+        c = t[7][a & 255] ^ t[6][a >> 8 & 255] ^ t[5][a >> 16 & 255] ^ t[4][a >> 24] ^ t[3][p[4]] ^ t[2][p[5]] ^ t[1][p[6]] ^ t[0][p[7]];
     }
+    while (n--) c = c >> 8 ^ t[0][(c ^ *p++) & 255];
     return ~c;
 }
 
@@ -201,7 +223,7 @@ static int stream_is(qs_buf f) {
 static int crx(qs_buf f) { return f.len >= 16 && memcmp(f.ptr, "Cr24", 4) == 0; } /* a browser extension: a header, then a ZIP file */
 
 int qs_zip_is(qs_buf f) {
-    return pk(f) || crx(f) || qs_cab_is(f) || qs_cfb_is(f) || qs_tar_is(f) || qs_7z_is(f) || qs_deb_is(f) || qs_rpm_is(f) || qs_cpio_is(f) || stream_is(f);
+    return pk(f) || crx(f) || qs_cab_is(f) || qs_cfb_is(f) || qs_tar_is(f) || qs_7z_is(f) || qs_deb_is(f) || qs_rpm_is(f) || qs_cpio_is(f) || stream_is(f) || qs_script_payload(f) != 0;
 }
 const char *qs_zip_format_name(uint8_t format) {
     static const char *const N[QS_AF_COUNT] = {"ZIP archive", "Cabinet", "Windows installer", "tar archive", "gzip file", "7z archive", "xz file", "Zstandard file", "bzip2 file", "LZMA file",
@@ -261,12 +283,20 @@ qs_zip_kind qs_zip_kind_of(const uint8_t *b, uint64_t got, uint64_t size, const 
     return k == QS_ZK_UNREADABLE || (r != QS_UP_DONE && r != QS_UP_FULL && got == size) ? QS_ZK_UNREADABLE : QS_ZK_OTHER;
 }
 
+static int in_place(const qs_zip *z, const qs_zip_entry *t) { /* the bytes of the member lie in the file one after the other */
+    return z->format == QS_AF_TAR || z->format == QS_AF_CPIO || z->format == QS_AF_DEB || ((z->format == QS_AF_ZIP || z->format == QS_AF_EXE) && t->method == 0);
+}
 void qs_zip_count(qs_zip *z, qs_zip_entry *t, qs_zip_kind k) {
-    if ((k == QS_ZK_FILE || k == QS_ZK_ARCHIVE) && (t->usize > QS_ZIP_MAX_MEMBER || z->files + z->archives == QS_ZIP_MAX_SCANNED)) k = QS_ZK_UNREADABLE;
+    if ((k == QS_ZK_FILE || k == QS_ZK_ARCHIVE) && ((t->usize > QS_ZIP_MAX_MEMBER && !(k == QS_ZK_ARCHIVE && in_place(z, t))) || z->files + z->archives == QS_ZIP_MAX_SCANNED)) k = QS_ZK_UNREADABLE;
     if (k == QS_ZK_JAVA && t->usize > QS_ZIP_MAX_CLASS) k = QS_ZK_UNREADABLE;
     t->kind = (uint8_t)k;
     z->files += k == QS_ZK_FILE, z->archives += k == QS_ZK_ARCHIVE, z->java += k == QS_ZK_JAVA;
     z->dex += k == QS_ZK_DEX, z->unreadable += k == QS_ZK_UNREADABLE;
+}
+int qs_zip_view(qs_buf f, const qs_zip *z, uint32_t i, qs_buf *v) {
+    if (i >= z->n || z->e[i].kind != QS_ZK_ARCHIVE || !in_place(z, &z->e[i]) || !qs_range_ok(f.len, z->e[i].data_off, z->e[i].usize)) return 0;
+    *v = (qs_buf){f.ptr + z->e[i].data_off, z->e[i].usize};
+    return z->format != QS_AF_ZIP || qs_crc32(v->ptr, v->len) == z->e[i].crc;
 }
 
 /* APPNOTE 4.4.5: the methods that are read. The sink's max is the size the directory gives. */
@@ -284,13 +314,14 @@ static qs_up zip_unpack(uint32_t m, const uint8_t *p, uint64_t n, qs_sink *o) {
     default: return QS_UP_METHOD;
     }
 }
-static qs_zip_kind kind_of(qs_buf f, const qs_zip_entry *e) {
+static qs_zip_kind kind_of(qs_buf f, qs_zip_entry *e) {
     const uint8_t *p = f.ptr + e->data_off, *name = f.ptr + e->name_off;
-    if (e->method == 0) return qs_zip_kind_of(p, e->csize, e->csize, name, e->name_len);
-    uint8_t b[512];
+    if (e->method == 0) return e->carries = (uint8_t)qs_carrier_may(p, e->csize, e->csize), qs_zip_kind_of(p, e->csize, e->csize, name, e->name_len);
+    uint8_t b[QS_CARRIER_HEAD];
     qs_sink o = {b, 0, sizeof b, sizeof b};
     qs_up r = zip_unpack(e->method, p, e->csize, &o);
     if (r != QS_UP_DONE && r != QS_UP_FULL) return QS_ZK_UNREADABLE;
+    e->carries = (uint8_t)qs_carrier_may(b, o.n, e->usize);
     qs_stream s = qs_stream_of((qs_buf){b, o.n});
     if (s == QS_ST_NONE || s == QS_ST_LZMA || r == QS_UP_DONE) return qs_zip_kind_of(b, o.n, e->usize, name, e->name_len);
     /* a stream that was compressed again: 1 MB of it holds the first block of every format */
@@ -324,6 +355,8 @@ qs_rc qs_zip_open_quick(qs_buf f, qs_zip *z) { return qs_zip_open_as(f, 0, NULL,
 qs_rc qs_zip_open(qs_buf f, qs_zip *z) { return qs_zip_open_as(f, 1, NULL, 0, z); }
 
 qs_rc qs_zip_open_as(qs_buf f, int full, const uint8_t *name, uint32_t name_len, qs_zip *z) {
+    if (f.len >= 4 && ((f.ptr[0] == 'M' && f.ptr[1] == 'Z') || memcmp(f.ptr, "\x7F" "ELF", 4) == 0)) return qs_carrier_open(f, full, z);
+    if (f.len >= 2 && f.ptr[0] == '#' && f.ptr[1] == '!') return qs_script_open(f, z);
     if (qs_cab_is(f)) return qs_cab_open(f, full, z);
     if (qs_cfb_is(f)) return qs_cfb_open(f, z);
     if (qs_tar_is(f)) return qs_tar_open(f, z);
@@ -373,7 +406,7 @@ qs_rc qs_zip_open_as(qs_buf f, int full, const uint8_t *name, uint32_t name_len,
             t->kind = (uint8_t)(!ok ? QS_ZK_UNREADABLE : t->usize == 0 ? QS_ZK_OTHER : kind_of(f, t));
             if (t->kind == QS_ZK_FILE || t->kind == QS_ZK_ARCHIVE || t->kind == QS_ZK_JAVA) {
                 /* members that share data ("zip bombs") add up to more than the file holds */
-                if (t->usize > (t->kind == QS_ZK_JAVA ? QS_ZIP_MAX_CLASS : QS_ZIP_MAX_MEMBER) || t->usize > QS_ZIP_MAX_TOTAL - total || t->csize > f.len - packed ||
+                if (t->usize > (t->kind == QS_ZK_JAVA ? QS_ZIP_MAX_CLASS : t->kind == QS_ZK_ARCHIVE && t->method == 0 ? QS_ZIP_MAX_TOTAL : QS_ZIP_MAX_MEMBER) || t->usize > QS_ZIP_MAX_TOTAL - total || t->csize > f.len - packed ||
                     (t->kind != QS_ZK_JAVA && z->files + z->archives == QS_ZIP_MAX_SCANNED))
                     t->kind = QS_ZK_UNREADABLE;
                 else packed += t->csize, total += t->usize;
@@ -396,6 +429,7 @@ qs_rc qs_zip_extract(qs_buf f, qs_zip *z, uint32_t i, uint8_t **out, uint64_t *l
     *out = NULL, *len = 0;
     if (i >= z->n || (z->e[i].kind != QS_ZK_FILE && z->e[i].kind != QS_ZK_ARCHIVE && z->e[i].kind != QS_ZK_JAVA)) return QS_RC_BAD_ARG;
     const qs_zip_entry *t = &z->e[i];
+    if (z->format == QS_AF_EXE) return qs_carrier_extract(f, z, i, out, len);
     if (t->method == 0xFFFF) return qs_stream_extract(f, out, len);
     qs_sink o = {(uint8_t *)malloc((size_t)t->usize ? (size_t)t->usize : 1), 0, t->usize, t->usize};
     if (o.p == NULL) return QS_RC_NO_MEMORY;

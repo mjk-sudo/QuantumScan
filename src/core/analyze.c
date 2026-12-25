@@ -15,6 +15,7 @@
 #include "qs/numscan.h"
 #include "qs/elf.h"
 #include "qs/elf_code.h"
+#include "qs/carrier.h"
 #include "qs/zip.h"
 #include "qs/keystore.h"
 #include "qs/keytext.h"
@@ -942,6 +943,42 @@ typedef struct pack_note {
     char text[400];
 } pack_note;
 
+static const char *fate(const qs_analyze_opts *opts) { /* of the files inside an archive or program */
+    int c = opts ? opts->closed : 0;
+    return c == 0 ? "reported separately" : c == 1 ? "NOT scanned because of --no-archives" : "NOT scanned: too many archives inside each other";
+}
+/* SPEC D75: what a program carries, for its report; its files have reports of their own */
+static qs_rc carried(qs_buf f, const qs_analyze_opts *opts, pack_note *o) {
+    qs_zip own, *z = opts ? opts->inside : NULL;
+    if (!qs_carrier_may(f.ptr, f.len, f.len)) return QS_RC_OK;
+    if (z == NULL) {
+        z = &own;
+        qs_rc rc = qs_carrier_open(f, 1, z);
+        if (rc == QS_RC_NO_MEMORY) {
+            o->partial = 1;
+            snprintf(o->text, sizeof o->text, "the files it carries could not be listed: not enough memory");
+            return QS_RC_OK;
+        }
+        if (rc != QS_RC_OK) return rc;
+    }
+    int n = 0, closed = opts && opts->closed && z->files + z->archives, unread = z->unreadable + z->java + z->dex - z->bytecode;
+    size_t cap = sizeof o->text;
+    if (z->what[0] || z->n)
+        n = snprintf(o->text, cap, "%s: %u file(s) inside, %u program or key file(s) and %u archive(s) %s", z->what[0] ? z->what : "Program with files inside", z->n, z->files, z->archives,
+                     fate(opts));
+    if (unread) n += snprintf(o->text + n, cap - (size_t)n, "; %d could not be read (encrypted: %u; or other compression, damaged, in another file or over a limit)", unread, z->encrypted);
+    if (z->bytecode) n += snprintf(o->text + n, cap - (size_t)n, "; its Python bytecode is not read");
+    if (z->damaged) n += snprintf(o->text + n, cap - (size_t)n, "; the list of files is damaged or incomplete");
+    if (z->opaque) snprintf(o->text + n, cap - (size_t)n, "%s%llu KB behind the last section look compressed or encrypted, in no format known here: not read", n ? "; " : "", (unsigned long long)(z->opaque >> 10));
+    o->partial = closed || unread || z->bytecode || z->damaged || z->opaque;
+    if (z == &own) qs_zip_free(&own);
+    return QS_RC_OK;
+}
+static qs_rc cov_inside(qs_model *m, const pack_note *o) {
+    if (o == NULL || o->text[0] == 0) return QS_RC_OK;
+    return qs_model_add_coverage(m, QS_STAGE_OVERLAY, o->partial ? QS_COV_PARTIAL : QS_COV_ANALYZED, o->partial ? QS_CR_OPAQUE : QS_CR_NONE, 0, 0, o->text);
+}
+
 static qs_rc finish(qs_analysis *a) {
     qs_rc rc = qs_model_finalize(&a->m);
     a->result = QS_FILE_COMPLETE;
@@ -1137,7 +1174,7 @@ static qs_rc key_file(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const 
     return rc == QS_RC_OK ? finish(a) : rc;
 }
 
-static qs_rc analyze_other(qs_analysis *a, qs_buf f, const char *name, const qs_sigdb *db, const qs_scan_impl *impl, int *done) {
+static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_analyze_opts *opts, const pack_note *inside, const qs_sigdb *db, const qs_scan_impl *impl, int *done) {
     qs_model *m = &a->m;
     qs_pe_security sec;
     memset(&sec, 0, sizeof sec);
@@ -1158,6 +1195,7 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const char *name, const qs_
         snprintf(text, sizeof text, "ELF: %u dynamic and %u other symbols%s", elf.dyn.n, elf.sym.n,
                  !elf.sections ? "; no section table" : elf.sym.present ? "" : "; stripped, so its own functions have no names");
         rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED, partial ? QS_CR_MALFORMED : QS_CR_NONE, 0, 0, text);
+        if (rc == QS_RC_OK) rc = cov_inside(m, inside);
         qs_code_result code;
         memset(&code, 0, sizeof code);
         int have = 0;
@@ -1173,39 +1211,43 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const char *name, const qs_
         return rc == QS_RC_OK ? finish(a) : rc;
     }
     if (qs_zip_is(f)) { /* SPEC D58: the members are analysed one by one, each with its own report */
-        qs_zip z;
-        rc = qs_zip_open_as(f, 1, (const uint8_t *)name, name ? (uint32_t)strlen(name) : 0, &z);
+        qs_zip own, *const zp = opts && opts->inside ? opts->inside : &own;
+        const char *name = opts ? opts->name : NULL;
+        if (zp == &own) rc = qs_zip_open_as(f, 1, (const uint8_t *)name, name ? (uint32_t)strlen(name) : 0, &own);
         if (rc != QS_RC_OK) return rc;
+        #define z (*zp)
         /* a compound file can be anything, such as an old Office document: only installers and files with something inside count */
         if (z.format == QS_AF_CFB ? z.msi || z.files || z.archives : z.n || !z.damaged) {
             a->format = "ARCHIVE", z.keep = 1;
             rc = java_classes(a, f, &z);
-            if (rc != QS_RC_OK) { qs_zip_free(&z); return rc; }
-            z.unreadable += a->java.undecodable;
+            if (rc != QS_RC_OK) { if (zp == &own) qs_zip_free(&own); return rc; }
+            uint32_t unreadable = z.unreadable + a->java.undecodable;
             char text[400];
-            int n = snprintf(text, sizeof text, "%s: %u entries, %u program or key file(s) and %u archive(s) inside, reported separately",
-                             z.format == QS_AF_CFB && !z.msi ? "Compound file" : qs_zip_format_name(z.format), z.n, z.files, z.archives);
+            int closed = opts && opts->closed && z.files + z.archives;
+            int n = snprintf(text, sizeof text, "%s: %u entries, %u program or key file(s) and %u archive(s) inside, %s",
+                             z.what[0] ? z.what : z.format == QS_AF_CFB && !z.msi ? "Compound file" : qs_zip_format_name(z.format), z.n, z.files, z.archives, fate(opts));
             if (z.java) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java class file(s) read", z.java);
             if (z.dex) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Android code file(s) (.dex) are not read", z.dex);
             if (a->java.unknown) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java call(s) take their algorithm name from elsewhere", a->java.unknown);
-            if (z.unreadable) n += snprintf(text + n, sizeof text - (size_t)n, "; %u member(s) could not be read (encrypted: %u; or other compression, damaged, split over several files or over a limit)", z.unreadable, z.encrypted);
+            if (unreadable) n += snprintf(text + n, sizeof text - (size_t)n, "; %u member(s) could not be read (encrypted: %u; or other compression, damaged, split over several files or over a limit)", unreadable, z.encrypted);
             int outside = z.msi_files && !z.archives; /* the installer lists files and holds no cabinet */
             if (outside) n += snprintf(text + n, sizeof text - (size_t)n, "; the files it installs lie outside it, in a .cab file or folder: scan that too");
             if (z.damaged) snprintf(text + n, sizeof text - (size_t)n, "; the directory is damaged");
-            int partial = z.dex || z.unreadable || z.damaged || outside;
+            int partial = z.dex || unreadable || z.damaged || outside || closed;
             rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                        z.damaged ? QS_CR_MALFORMED : partial ? QS_CR_OPAQUE : QS_CR_NONE, 0, 0, text);
-            qs_zip_free(&z);
+            if (zp == &own) qs_zip_free(&own);
             return rc == QS_RC_OK ? finish(a) : rc;
         }
-        qs_zip_free(&z);
+        #undef z
+        if (zp == &own) qs_zip_free(&own);
     }
     return key_file(a, f, impl, &sec, done);
 }
 
 static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db,
                            const qs_scan_impl *impl, const qs_analyze_opts *opts, const pack_note *note,
-                           qs_analysis *a) {
+                           const pack_note *inside, qs_analysis *a) {
     if (a == NULL || db == NULL || impl == NULL) return QS_RC_BAD_ARG;
     int want_cg = opts && opts->call_graph;
     memset(a, 0, sizeof *a);
@@ -1226,7 +1268,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     if (rc != QS_RC_OK) return rc == QS_RC_NO_MEMORY ? rc : QS_RC_BAD_ARG;
     if (a->pe.reason == QS_PER_NOT_PE) {
         int done;
-        rc = analyze_other(a, f, opts ? opts->name : NULL, db, impl, &done);
+        rc = analyze_other(a, f, opts, inside, db, impl, &done);
         if (rc != QS_RC_OK || done) return rc;
     }
     a->have_pe = 1;
@@ -1240,6 +1282,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     }
     qs_model *m = &a->m;
     rc = qs_model_add_coverage(m, QS_STAGE_HEADERS, QS_COV_ANALYZED, QS_CR_NONE, 0, 0, NULL);
+    if (rc == QS_RC_OK) rc = cov_inside(m, inside);
 
     qs_pe_tables t;
     qs_pe_pdata pd;
@@ -1407,7 +1450,7 @@ static qs_rc unpack_layer(const qs_input *in, const qs_sigdb *db, const qs_scan_
     }
     qs_analysis *o = (qs_analysis *)calloc(1, sizeof *o);
     if (o == NULL) return QS_RC_NO_MEMORY;
-    rc = analyze_inner(in, NULL, db, impl, NULL, NULL, o);
+    rc = analyze_inner(in, NULL, db, impl, NULL, NULL, NULL, o);
     if (rc == QS_RC_OK) {
         uint32_t stages = 0;
         for (uint32_t i = 0; i < o->m.n_cov; i++)
@@ -1427,7 +1470,7 @@ static qs_rc unpack_layer(const qs_input *in, const qs_sigdb *db, const qs_scan_
 
 /* SPEC D39: a, the finished analysis of a file with packing indicators, is replaced by the analysis of
  * the image that emulating its start-up code produced, if it produced one. */
-static qs_rc emulate_layer(const qs_input *in, const qs_sigdb *db, const qs_scan_impl *impl, const qs_analyze_opts *opts, qs_analysis *a) {
+static qs_rc emulate_layer(const qs_input *in, const qs_sigdb *db, const qs_scan_impl *impl, const qs_analyze_opts *opts, const pack_note *inside, qs_analysis *a) {
     qs_emu e;
     qs_rc rc = qs_emu_unpack(qs_input_buf(in), &a->pe, 0, &e);
     if (rc != QS_RC_OK || e.image == NULL) return rc;
@@ -1443,7 +1486,7 @@ static qs_rc emulate_layer(const qs_input *in, const qs_sigdb *db, const qs_scan
     memset(&img, 0, sizeof img);
     img.data = e.image, img.len = e.image_len;
     rc = b ? qs_hash(QS_HASH_SHA256, img.data, img.len, img.sha256, sizeof img.sha256) : QS_RC_NO_MEMORY;
-    if (rc == QS_RC_OK) rc = analyze_inner(&img, NULL, db, impl, opts, &note, b);
+    if (rc == QS_RC_OK) rc = analyze_inner(&img, NULL, db, impl, opts, &note, inside, b);
     /* the program was never reached: do not trade findings in the file itself for an image that shows fewer */
     if (rc == QS_RC_OK && b->have_pe && b->pe.outcome == QS_PE_VALID && (e.layers || b->m.n_hyp >= a->m.n_hyp)) {
         qs_report_unpacked *u = &b->unpacked;
@@ -1466,19 +1509,20 @@ static qs_rc emulate_layer(const qs_input *in, const qs_sigdb *db, const qs_scan
 qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db, const qs_scan_impl *impl,
                     const qs_analyze_opts *opts, qs_analysis *a) {
     if (a == NULL || db == NULL || impl == NULL) return QS_RC_BAD_ARG;
-    pack_note note;
-    memset(&note, 0, sizeof note);
+    pack_note note, inside;
+    memset(&note, 0, sizeof note), memset(&inside, 0, sizeof inside);
     qs_upx u;
     memset(&u, 0, sizeof u);
     qs_rc rc = QS_RC_OK;
-    if (in) rc = unpack_layer(in, db, impl, &u, &note);
+    if (in) rc = carried(qs_input_buf(in), opts, &inside);
+    if (in && rc == QS_RC_OK) rc = unpack_layer(in, db, impl, &u, &note);
     if (rc != QS_RC_OK) return rc;
     if (u.status == QS_UPX_OK) {
         qs_input img;
         memset(&img, 0, sizeof img);
         img.data = u.image, img.len = u.image_len;
         rc = qs_hash(QS_HASH_SHA256, img.data, img.len, img.sha256, sizeof img.sha256);
-        if (rc == QS_RC_OK) rc = analyze_inner(&img, NULL, db, impl, opts, &note, a);
+        if (rc == QS_RC_OK) rc = analyze_inner(&img, NULL, db, impl, opts, &note, &inside, a);
         if (rc == QS_RC_OK) {
             a->unpacked.present = 1;
             a->unpacked.format_version = u.version;
@@ -1490,8 +1534,8 @@ qs_rc qs_analyze_ex(const qs_input *in, const char *load_failure_reason, const q
             memcpy(a->input_sha256, in->sha256, 32);
         }
     } else {
-        rc = analyze_inner(in, load_failure_reason, db, impl, opts, note.partial ? &note : NULL, a);
-        if (rc == QS_RC_OK && in && a->have_pe && !qs_pe_is_arm64(&a->pe) && (a->packing_indicated || note.partial)) rc = emulate_layer(in, db, impl, opts, a);
+        rc = analyze_inner(in, load_failure_reason, db, impl, opts, note.partial ? &note : NULL, &inside, a);
+        if (rc == QS_RC_OK && in && a->have_pe && !qs_pe_is_arm64(&a->pe) && (a->packing_indicated || note.partial)) rc = emulate_layer(in, db, impl, opts, &inside, a);
     }
     qs_upx_free(&u);
     if (rc != QS_RC_OK || !a->has_input) return rc;

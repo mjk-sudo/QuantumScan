@@ -533,8 +533,10 @@ static void print_human(const qs_report_view *v, const char *reason) {
     for (uint32_t f = fi ? d->v[fi].first : 0; f; f = d->v[f].next) print_finding(d, f, ev);
     uint32_t cov = qs_jv_get(d, c, "coverage");
     for (uint32_t s = cov ? d->v[cov].first : 0; s; s = d->v[s].next) {
+        char stg[24], st[16], rs[32], dt[320];
+        uint32_t t = qs_jv_get(d, s, "label");
+        if (t && d->v[t].type == QS_JV_STR && qs_jv_str_is(d, qs_jv_get(d, s, "stage"), "OVERLAY")) qs_jv_str_copy(d, t, dt, sizeof dt), fprintf(g_human, "    %s\n", dt); /* SPEC D75: the files in an installer */
         if (qs_jv_str_is(d, qs_jv_get(d, s, "status"), "ANALYZED")) continue;
-        char stg[24], st[16], rs[32];
         qs_jv_str_copy(d, qs_jv_get(d, s, "stage"), stg, sizeof stg);
         qs_jv_str_copy(d, qs_jv_get(d, s, "status"), st, sizeof st);
         qs_jv_str_copy(d, qs_jv_get(d, s, "reason"), rs, sizeof rs);
@@ -960,9 +962,9 @@ static batch *make_batches(const file_list *in, uint32_t *n) {
         uint64_t work = 0, most = 0;
         t->from = i;
         do {
-            uint64_t open = in->open[i], size = in->size[i];
+            uint64_t open = in->arc[i] ? in->open[i] : 0, size = in->size[i];
             work += (64u << 10) + (in->arc[i] ? size : size / 16);
-            if (open + 2 * size > most) most = in->arc[i] || !(i + 1 < in->n && in->arc[i + 1]) ? open + 2 * size : 0; /* the archive itself is mapped, not copied */
+            if (open + 2 * size > most && (in->arc[i] || !in->open[i])) most = open + 2 * size; /* an archive on disk is mapped, not read */
             i++;
         } while (i < in->n && in->arc[i] && work < (8u << 20) + in->open[i] / 4);
         t->to = i, t->need = (32u << 20) + most;
@@ -988,7 +990,7 @@ static uint32_t default_jobs(void) {
 #define MAX_MEMBERS 200000u /* per run */
 #define MAX_LISTING (256u << 20)
 static uint32_t g_members_left = MAX_MEMBERS;
-typedef struct listing { uint32_t input; uint8_t *b; size_t len, at; int complete; } listing; /* frames, one after the other */
+typedef struct listing { uint32_t input; uint8_t *b; size_t len, at; int complete, archive, none; } listing; /* frames, one after the other; none: the file is neither an archive nor a program that may carry files */
 
 static void list_archive(const db_ctx *dc, const wchar_t *disk, const char *place, listing *l) {
     char name[3 * MAX_PATH];
@@ -1019,8 +1021,13 @@ static void list_archive(const db_ctx *dc, const wchar_t *disk, const char *plac
 typedef struct list_pool { const db_ctx *dc; const file_list *in; listing *l; uint32_t n; volatile LONG next, done; } list_pool;
 static unsigned __stdcall list_main(void *arg) {
     list_pool *p = (list_pool *)arg;
-    for (LONG i; !g_stop && (uint32_t)(i = InterlockedIncrement(&p->next) - 1) < p->n; InterlockedIncrement(&p->done))
-        list_archive(p->dc, p->in->v[p->l[i].input], NULL, &p->l[i]);
+    for (LONG i; !g_stop && (uint32_t)(i = InterlockedIncrement(&p->next) - 1) < p->n; InterlockedIncrement(&p->done)) {
+        listing *l = &p->l[i];
+        const wchar_t *path = p->in->v[l->input];
+        int k = has_members(path, l->archive);
+        l->none = k == 0;
+        if (k) list_archive(p->dc, path, NULL, l);
+    }
     return 0;
 }
 
@@ -1039,11 +1046,12 @@ static int add_members(file_list *l, const db_ctx *dc, uint32_t at, int depth, l
     uint64_t whole;
     memcpy(&len, f + 4, 4), memcpy(&whole, f + 9, 8);
     src->at += (size_t)len + 12;
-    bad |= f[8] != 0;
+    bad |= f[8] & QS_PROTO_LIST_BAD;
+    if (!l->arc[at]) l->open[at] = !(f[8] & QS_PROTO_LIST_PROGRAM);
     const uint64_t cap = UINT64_C(1) << 40, open = l->arc[at] ? l->open[at] + (l->size[at] = whole < cap ? whole : cap) : 0;
     for (uint32_t p = QS_PROTO_LIST_HEAD; p < len && !l->oom;) {
         qs_proto_member m = qs_proto_next_member(src->b + (f - src->b), &p);
-        if (g_members_left == 0 || (m.kind == 2 && depth == QS_PROTO_MAX_DEPTH)) { bad = 1; continue; }
+        if (g_members_left == 0) { bad = 1; continue; }
         g_members_left--;
         wchar_t name[QS_PROTO_MAX_NAME + 2], full[PATH_CAP + QS_PROTO_MAX_NAME + 4], *shown = name;
         if (m.name_len > 2 && m.name[0] == '.' && m.name[1] == '/') m.name += 2, m.name_len -= 2;
@@ -1071,7 +1079,8 @@ static int add_members(file_list *l, const db_ctx *dc, uint32_t at, int depth, l
         l->size[k] = m.size < cap ? m.size : cap, l->open[k] = open + (m.block < cap ? m.block : cap);
         l->member[k] = _strdup(place);
         if (l->member[k] == NULL) l->oom = 1;
-        else if (m.kind == 2) bad |= add_members(l, dc, k, depth + 1, src);
+        else if (m.kind != 1 && depth == QS_PROTO_MAX_DEPTH) bad |= m.kind == 2; /* its own report says that it was not opened */
+        else if (m.kind != 1) bad |= add_members(l, dc, k, depth + 1, src);
     }
     free(own.b);
     return bad;
@@ -1084,14 +1093,13 @@ static void expand_archives(file_list *l, uint32_t jobs, const db_ctx *dc) {
     uint32_t cap = 0, started = 0;
     for (uint32_t i = 0; i < l->n && !g_stop; i++) {
         const wchar_t *e = wcsrchr(l->v[i], L'.');
-        if (l->rel[i] && !(e && is_archive(e))) continue; /* found in a folder */
-        if (!zip_start(l->v[i])) continue;
         if (p.n == cap) {
             listing *q = (listing *)realloc(p.l, (size_t)(cap = cap ? cap * 2 : 64) * sizeof *q);
             if (q == NULL) { l->oom = 1; break; }
             p.l = q;
         }
         memset(&p.l[p.n], 0, sizeof *p.l);
+        p.l[p.n].archive = !l->rel[i] || (e && is_archive(e)); /* in a folder only by its name */
         p.l[p.n++].input = i;
     }
     if (p.n == 0) return;
@@ -1104,6 +1112,7 @@ static void expand_archives(file_list *l, uint32_t jobs, const db_ctx *dc) {
         list_add(&r, l->v[i]);
         if (r.oom || k == p.n || p.l[k].input != i) continue;
         listing *x = &p.l[k++];
+        if (x->none) continue;
         r.unread_archives += add_members(&r, dc, r.n - 1, 1, x) != 0;
         free(x->b), x->b = NULL;
         progress("opening archives:", p.n, p.n);
@@ -1647,13 +1656,14 @@ int wmain(int argc, wchar_t **argv) {
 
     g_progress = in.n > BRIEF_FROM && !g_verbose && !o.jsonl && _isatty(2);
     SetConsoleCtrlHandler(on_ctrl, TRUE);
+    dc.w.closed = g_no_archives;
     if (!g_no_archives) {
         expand_archives(&in, o.jobs ? o.jobs : default_jobs(), &dc);
         if (in.oom) {
             fputs("quantumscan: out of memory while listing the inputs\n", stderr);
             return 3;
         }
-        if (in.unread_archives) fprintf(g_human, "warning: %u archive(s) have members that are NOT covered\n", in.unread_archives);
+        if (in.unread_archives) fprintf(g_human, "warning: %u archive(s) or installer(s) have members that are NOT covered\n", in.unread_archives);
     }
     if (o.dep_map && in.n > (dep_auto ? DEPMAP_AUTO : QS_DEPMAP_MAX_MODULES)) {
         if (dep_auto) fprintf(g_human, "note: no call graphs, exposure paths and dependency map for more than %u files; scan a smaller folder, or add --call-graph\n", DEPMAP_AUTO);

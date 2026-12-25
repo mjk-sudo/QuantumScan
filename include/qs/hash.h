@@ -14,7 +14,8 @@
 
 typedef enum qs_hash_alg {
     QS_HASH_SHA256 = 1,
-    QS_HASH_SHA384 = 2
+    QS_HASH_SHA384 = 2,
+    QS_HASH_SHA1 = 3    /* only to check files that an installer lists with it (SPEC D75) */
 } qs_hash_alg;
 
 #ifdef __cplusplus

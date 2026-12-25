@@ -90,6 +90,13 @@ def main():
                 open(os.path.join(out, "zip", "s_" + nm), "wb").write(bytes([126, 0x90 + kind]) + blob[b])
         for i in (3, 4, 5, 7, 8, 9, 10):
             open(os.path.join(out, "zip", f"filter{i}"), "wb").write(bytes([126, i * 16 + 9, 1, 0, 0, 0]) + blob["B0"][:300])
+        h = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "unit", "carrier_data.h"), encoding="ascii").read()  # SPEC D75
+        for nm, b in zip(re.findall(r'^    \{"(\w+)","', h, re.M), re.findall(r"uint8_t Z\d+\[\] = \{([\d,]+)\}", h)):
+            x = zlib.decompress(bytes(map(int, b.split(","))), -15)
+            if len(x) < 60000:
+                open(os.path.join(out, "zip", "c_" + nm), "wb").write(b"\0" + x)
+            if len(x) < 12000 and ("stored" in nm or nm in ("managed", "dotnet_6", "script_gz")):
+                open(os.path.join(out, "pe", "c_" + nm), "wb").write(x)
         open(os.path.join(out, "zip", "bcj2"), "wb").write(bytes([126, 0x48]) + blob["B0"][:800])
 
     for f in glob.glob(os.path.join(dbg, "test_out", "upx_*.bin")):  # selector byte, then the input (fuzz_upx.c)

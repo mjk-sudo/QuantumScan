@@ -193,6 +193,7 @@ session *session_open(const worker_opts *o, const wchar_t *input, const char *na
     if (list) ARG(L"--list-members", L"1");
     if (name && *name && MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, MAX_PATH) > 0) ARG(L"--name", wide);
     if (o->call_graph) ARG(L"--call-graph", L"1");
+    if (o->closed) ARG(L"--closed", L"1");
     if (o->fault) ARG(L"--fault", o->fault);
 #undef ARG
     if (!CreateProcessAsUserW(tok, o->path, cmd, NULL, NULL, TRUE,

@@ -12,6 +12,7 @@ typedef struct worker_opts {
     uint64_t now;
     const uint8_t *db;
     uint32_t db_len;
+    int closed;                         /* --no-archives: files inside archives and programs are not scanned */
 } worker_opts;
 
 /* what came back for one request */

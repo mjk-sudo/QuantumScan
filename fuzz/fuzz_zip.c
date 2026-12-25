@@ -1,4 +1,4 @@
-/* Fuzz harness for the archive readers and decompressors (SPEC D58, D60, D64, D73).
+/* Fuzz harness for the archive readers, those of installers and the decompressors (SPEC D58, D60, D64, D73, D75).
  * First byte 0..125: the rest is an archive; 126: the second byte chooses a stream format or a filter; 128..255: the rest is a DEFLATE stream, decoded into a buffer of a small exact size.
  * First byte 127: the rest is a Java class file (SPEC D59).
  * Invariants: only documented return values; an extracted member has the length and CRC-32 that the directory states; a smaller buffer
@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "qs/cab.h"
+#include "qs/carrier.h"
 #include "qs/java.h"
 #include "qs/streams.h"
 #include "qs/zip.h"
@@ -92,15 +93,22 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             volatile uint8_t sink = 0;
             for (uint32_t k = 0; k < z.e[i].name_len; k++) sink ^= z.names[z.e[i].name_off + k];
         } else if (z.names ? z.e[i].name_off + z.e[i].name_len > 64ull * (size / 128 + 1) : z.e[i].name_off + z.e[i].name_len > f.len) die("name");
+    if (z.format == QS_AF_EXE && !(f.len > 1 && f.ptr[0] == '#')) {
+        int all = qs_carrier_may(f.ptr, f.len, f.len);
+        if (z.n && !all) die("carrier: members in a program that has none");
+        if (all && f.len > QS_CARRIER_HEAD && !qs_carrier_may(f.ptr, QS_CARRIER_HEAD, f.len)) die("carrier: not seen from the first bytes");
+    }
     uint64_t left = 4u << 20;
     z.keep = data[0] & 1;
     for (uint32_t i = 0; i < z.n; i++) {
         uint8_t *b;
         uint64_t n;
+        qs_buf v;
+        if (qs_zip_view(f, &z, i, &v) && (v.ptr < f.ptr || v.len > f.len || (uint64_t)(v.ptr - f.ptr) > f.len - v.len)) die("view");
         if (z.e[i].usize > left) continue;
         rc = qs_zip_extract(f, &z, i, &b, &n);
         if ((b != NULL) != (rc == QS_RC_OK)) die("extract");
-        if (b && ((n != z.e[i].usize && z.e[i].method != 0xFFFF) || (z.format == QS_AF_ZIP && qs_crc32(b, n) != z.e[i].crc))) die("content");
+        if (b && ((n != z.e[i].usize && z.e[i].method != 0xFFFF && z.format != QS_AF_EXE) || (z.format == QS_AF_ZIP && qs_crc32(b, n) != z.e[i].crc))) die("content");
         if (b) left -= n < left ? n : left;
         free(b);
     }

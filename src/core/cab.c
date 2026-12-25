@@ -1,4 +1,5 @@
 /* Cabinets and LZX (SPEC D60); contract: include/qs/cab.h. Written from the specifications named there. */
+#include "qs/carrier.h"
 #include "qs/cab.h"
 
 #include <stdlib.h>
@@ -268,7 +269,7 @@ static int folder(qs_buf f, uint64_t rec, sink fn, void *ctx, uint64_t *used) {
     return ok;
 }
 
-#define HEAD 512 /* what qs_zip_kind_of needs for a tar archive */
+#define HEAD QS_CARRIER_HEAD
 typedef struct look { qs_zip *z; uint32_t *ord, n, i; uint8_t (*head)[HEAD]; uint16_t *got; uint64_t budget, end; } look;
 static int look_at(void *ctx, uint64_t at, const uint8_t *p, uint32_t n) { /* the first bytes of every file */
     look *l = (look *)ctx;
@@ -344,6 +345,7 @@ qs_rc qs_cab_open(qs_buf f, int full, qs_zip *z) {
                 qs_zip_entry *t = &z->e[all[i]];
                 uint64_t last = t->csize + t->usize;
                 t->kind = (uint8_t)(last > l.end ? QS_ZK_UNREADABLE : qs_zip_kind_of(head[i], got[i], t->usize, f.ptr + t->name_off, t->name_len));
+                t->carries = (uint8_t)qs_carrier_may(head[i], got[i], t->usize);
                 if (t->kind == QS_ZK_JAVA) t->kind = QS_ZK_UNREADABLE;
                 if (t->kind != QS_ZK_FILE && t->kind != QS_ZK_ARCHIVE) continue;
                 if (last > QS_CAB_MAX_WORK - work) t->kind = QS_ZK_UNREADABLE;
