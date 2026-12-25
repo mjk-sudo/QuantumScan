@@ -686,7 +686,7 @@ static qs_rc inno(qs_buf f, const bounds *o, list *l, int full, int *found) {
             qs_zip_entry *q = &z->e[base + k - i];
             uint64_t sub = c->v[k].sub, want = q->usize < 512 ? q->usize : 512;
             z->encrypted += c->v[k].flags >> 1 & 1;
-            if (!full && !closed) qs_zip_count(z, q, QS_ZK_FILE);
+            if (!full && !closed) q->kind = q->usize > QS_ZIP_MAX_MEMBER ? QS_ZK_UNREADABLE : QS_ZK_FILE; /* not counted: what they are is not known here */
             else if (q->usize == 0) q->kind = QS_ZK_OTHER;
             else if (closed || s.n < sub || s.n - sub < want) qs_zip_count(z, q, QS_ZK_UNREADABLE);
             else qs_zip_count(z, q, kind(l, q, s.p + sub, s.n - sub));

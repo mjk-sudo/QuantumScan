@@ -37,6 +37,8 @@ static void good(void) {
             QS_CHECK(z.format == QS_AF_EXE && !z.damaged && strcmp(z.what, CARRIERS[a].what) == 0 && (int)z.unreadable == CARRIERS[a].unreadable);
             QS_CHECK((int)z.encrypted == CARRIERS[a].encrypted && (int)z.bytecode == CARRIERS[a].bytecode && z.opaque == 0);
             QS_REQUIRE(z.n == (uint32_t)CARRIERS[a].members);
+            /* the quick way fetches members that were listed before: it must not count files it has not looked at towards QS_ZIP_MAX_SCANNED */
+            QS_CHECK(!inno || (mode & 1) || z.files + z.archives == 0);
             for (uint32_t k = 0; k < z.n; k++) {
                 uint32_t i = mode & 2 ? z.n - 1 - k : k;
                 const carried *m = &CARRIERS[a].m[i];
