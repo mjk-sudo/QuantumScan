@@ -829,3 +829,5 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Planted bugs: 18 of 29 caught after more tests. Most of the other 11 are checked twice or only limit work.
 - Debug 65 of 65, Release 58 of 58, ASan 64 of 64. The command-line test passes 202 of 202.
 - Fuzzing, 60 s: fuzz_pe 1,806, fuzz_zip 20,736, fuzz_worker_proto 134,870 inputs, 0 new crashes (other work ran at the same time).
+- 30 minutes of f3c40b2 (D81): fuzz_pe 76,333 inputs (42/s), fuzz_worker_proto 14,151,642 inputs (7857/s); 0 crashes. fuzz_zip was not part of this run.
+- The package build passes 65 of 65; the zip was unpacked to a separate folder and run, and its page looked at in a browser.
