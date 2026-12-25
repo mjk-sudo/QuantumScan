@@ -188,14 +188,14 @@ static void marks(void) {
     QS_CHECK(M(1, 0x68, 0xFF, 0, 0, 0) == QS_BN_M_FILL && M(0, 0x68, 0xFF, 0, 0, 0) == 0); /* push 0FFh */
     QS_CHECK(M(0, 0xB2, 0xFF) == QS_BN_M_FILL && M(0, 0xB2, 0xFE) == 0 && M(1, 0xB2, 0xFF) == 0);
     QS_CHECK(M(0, 0xBA, 0xFF, 1, 0, 0) == 0 && M(0, 0xB9, 0xFF, 0, 0, 0) == 0);
-    QS_CHECK(M(0, 0x66, 0xC7, 0x07, 0, 1) == QS_BN_M_ONE);                   /* mov word ptr [rdi],100h */
+    QS_CHECK(M(0, 0x66, 0xC7, 0x07, 0, 1) == QS_BN_M_HEAD);                   /* mov word ptr [rdi],100h */
     QS_CHECK(M(0, 0x66, 0xC7, 0x07, 0, 2) == 0 && M(0, 0x66, 0xC7, 0x07, 1, 1) == 0 && M(0, 0x66, 0xC7, 0x07, 0, 3) == 0 && M(0, 0xC6, 0x03, 2) == 0);
-    QS_CHECK(M(0, 0x66, 0x41, 0xC7, 0x04, 0x24, 0, 1) == QS_BN_M_ONE);       /* [r12] */
+    QS_CHECK(M(0, 0x66, 0x41, 0xC7, 0x04, 0x24, 0, 1) == QS_BN_M_HEAD);       /* [r12] */
     QS_CHECK(M(0, 0x66, 0xC7, 0x04, 0x24, 0, 1) == 0);                       /* [rsp] */
     QS_CHECK(M(1, 0x66, 0xC7, 0x04, 0x24, 0, 1) == 0);
     QS_CHECK(M(0, 0x66, 0x43, 0xC7, 0x04, 0x24, 0, 1) == 0);                 /* [r12+r12] */
     QS_CHECK(M(0, 0x66, 0xC7, 0x07, 1, 0) == 0 && M(0, 0x66, 0xC7, 0x47, 1, 0, 1) == 0);
-    QS_CHECK(M(0, 0xC6, 0x03, 1) == QS_BN_M_ONE && M(0, 0xC6, 0x43, 1, 1) == QS_BN_M_ONE); /* [rbx], [rbx+1] */
+    QS_CHECK(M(0, 0xC6, 0x03, 1) == QS_BN_M_ONE && M(0, 0xC6, 0x43, 1, 1) == QS_BN_M_HEAD); /* [rbx], [rbx+1] */
     QS_CHECK(M(0, 0xC6, 0x43, 0x30, 1) == 0 && M(0, 0xC6, 0x03, 2) == 0 && M(0, 0xC6, 0x05, 0, 0, 0, 0, 1) == 0);
     QS_CHECK(M(0, 0xC6, 0x44, 0x24, 1, 1) == 0 && M(0, 0xC6, 0x83, 1, 0, 0, 0, 1) == 0 && M(0, 0xC6, 0x0B, 1) == 0);
     QS_CHECK(M(0, 0xC6) == 0 && M(0, 0x66) == 0 && M(0, 0x41) == 0 && M(0, 0xC6, 0x03) == 0 && M(0, 0x66, 0xC7, 0x07, 0) == 0);
@@ -252,6 +252,60 @@ static uint32_t word_loop(uint32_t len, uint8_t shift) {
     uint32_t r = b.word_loops;
     qs_bn_free(&b);
     return r;
+}
+/* SPEC D85: is the 01 the second byte of the block? before / after: the store on that side of the FILL: 0 none, 1 at [r], 2 at [r + 1], 3 a word 00 01 */
+static uint32_t head(int before, int after, int is32, const char *pushes) {
+    static const uint8_t st[4][5] = {{0}, {0xC6, 0x03, 1}, {0xC6, 0x43, 1, 1}, {0x66, 0xC7, 0x07, 0, 1}}, len[4] = {0, 3, 4, 5};
+    static const uint8_t f64[] = {0xBA, 0xFF, 0, 0, 0}, f32[] = {0x68, 0xFF, 0, 0, 0}, call[] = {0xE8, 0, 0, 0, 0};
+    qs_bn b;
+    memset(&b, 0, sizeof b);
+    qs_x86_job j;
+    memset(&j, 0, sizeof j);
+    uint32_t at = 0x2000;
+    j.ilen = len[before];
+    if (before) QS_CHECK(qs_bn_add(&b, &j, st[before], at, -1, is32, 0) == QS_RC_OK);
+    at += len[before], j.ilen = 5;
+    QS_CHECK(qs_bn_add(&b, &j, is32 ? f32 : f64, at, -1, is32, 0) == QS_RC_OK);
+    at += 5;
+    for (const char *p = pushes; *p; p++) { /* r: push eax; b: push 1; d: push 100h; m: push [esi]; n: nop */
+        static const uint8_t in[5][5] = {{0x50}, {0x6A, 1}, {0x68, 0, 1, 0, 0}, {0xFF, 0x36}, {0x90}}, n[5] = {1, 2, 5, 2, 1};
+        int k = *p == 'r' ? 0 : *p == 'b' ? 1 : *p == 'd' ? 2 : *p == 'm' ? 3 : 4;
+        j.ilen = n[k];
+        QS_CHECK(qs_bn_add(&b, &j, in[k], at, -1, is32, 0) == QS_RC_OK);
+        at += n[k];
+    }
+    j.ilen = 5, j.kind = QS_X86_K_CALL;
+    QS_CHECK(qs_bn_add(&b, &j, call, at, -1, is32, 0) == QS_RC_OK);
+    at += 5, j.kind = QS_X86_K_NONE, j.ilen = len[after];
+    if (after) QS_CHECK(qs_bn_add(&b, &j, st[after], at, -1, is32, 0) == QS_RC_OK);
+    QS_CHECK(qs_bn_finish(&b, is32, 0) == QS_RC_OK && b.n_marks <= 1);
+    uint32_t r = b.n_marks ? 1u + b.marks[0].head : 0; /* 0 no padding, 1 padding, 2 with its head */
+    qs_bn_free(&b);
+    return r;
+}
+static void block_head(void) {
+    static const uint32_t want[4] = {0, 1, 2, 2};
+    for (int i = 0; i < 4; i++) QS_CHECK(head(i, 0, 0, "") == want[i] && head(0, i, 0, "") == want[i]);
+    QS_CHECK(head(1, 2, 0, "") == 2 && head(2, 1, 0, "") == 2 && head(1, 1, 0, "") == 1);
+    QS_CHECK(head(2, 0, 1, "") == 0);                                          /* memset(to, FF, size): one argument after the FF */
+    for (const char *p = "rbdm"; *p; p++) QS_CHECK(head(2, 0, 1, (char[]){*p, 0}) == 2 && head(2, 0, 1, (char[]){*p, 'r', 0}) == 0);
+    QS_CHECK(head(2, 0, 1, "nrn") == 2 && head(2, 0, 1, "n") == 0);
+    QS_CHECK(head(2, 0, 0, "rr") == 2);                                        /* 64-bit code passes it in a register */
+}
+/* the arguments are counted anew for each fill: 01, then twice FF, one push, call */
+static void two_fills(void) {
+    static const struct { uint8_t n, call, b[5]; } I[] = {{4, 0, {0xC6, 0x43, 1, 1}}, {5, 0, {0x68, 0xFF}}, {1, 0, {0x50}}, {5, 1, {0xE8}}, {5, 0, {0x68, 0xFF}}, {1, 0, {0x50}}, {5, 1, {0xE8}}};
+    qs_bn b;
+    memset(&b, 0, sizeof b);
+    uint32_t at = 0x2000;
+    for (size_t i = 0; i < sizeof I / sizeof I[0]; at += I[i++].n) {
+        qs_x86_job j;
+        memset(&j, 0, sizeof j);
+        j.ilen = I[i].n, j.kind = I[i].call ? QS_X86_K_CALL : QS_X86_K_NONE;
+        QS_CHECK(qs_bn_add(&b, &j, I[i].b, at, -1, 1, 0) == QS_RC_OK);
+    }
+    QS_CHECK(qs_bn_finish(&b, 1, 0) == QS_RC_OK && b.n_marks == 2);
+    qs_bn_free(&b);
 }
 static void padding(void) {
     uint32_t r;
@@ -408,4 +462,4 @@ static void report_check(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(classes64), QS_T(classes32), QS_T(loops), QS_T(straight_line), QS_T(loop_edges), QS_T(limbs), QS_T(limb_steps), QS_T(marks), QS_T(padding), QS_T(report_check))
+QS_TEST_MAIN(QS_T(classes64), QS_T(classes32), QS_T(loops), QS_T(straight_line), QS_T(loop_edges), QS_T(limbs), QS_T(limb_steps), QS_T(marks), QS_T(padding), QS_T(block_head), QS_T(two_fills), QS_T(report_check))

@@ -717,7 +717,10 @@ function findings(c, evById, read) {
       if (x) x.n++; else by.set(k, { r, n: 1 });
     }
     const rows = [...by.values()];
-    more.append(el("p", { class: "note" }, `.NET code: ${Number(mc.bodies).toLocaleString()} method bodies read, ${Number(mc.undecodable).toLocaleString()} not fully decoded; ` +
+    more.append(el("p", { class: "note" }, mc.bodies && !mc.undecodable && !mc.il_bytes ?
+      `.NET code: none. This is a reference assembly, its ${Number(mc.bodies).toLocaleString()} methods are empty: scan the copy of the library that programs run with.` :
+      `.NET code: ${Number(mc.bodies - mc.undecodable).toLocaleString()} of ${Number(mc.bodies).toLocaleString()} methods read in full; ` +
+      (mc.undecodable >= 16 && mc.undecodable * 4 >= mc.bodies * 3 ? "the others are not valid code, as when a protector has encrypted them: ask the maker of the program; " : "") +
       `${Number(mc.calls).toLocaleString()} call(s) to public-key types. That a method runs is not shown.`));
     if (rows.length) more.append(el("div", { style: "overflow-x:auto" }, el("table", null,
       el("thead", null, el("tr", null, ...["Call", "Algorithm", "Key size", "Calls", "First method"].map(h => el("th", null, h)))),

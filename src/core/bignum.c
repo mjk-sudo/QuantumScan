@@ -100,8 +100,8 @@ uint32_t qs_bn_mark_of(const uint8_t *p, uint32_t n, int is32) {
         at++;
     }
     if (mod == 1 && (at >= n || p[at++] != (word ? 0 : 1))) return 0; /* [r] or [r + 1]; a word at [r] */
-    if (word) return at + 2 == n && p[at] == 0 && p[at + 1] == 1 ? QS_BN_M_ONE : 0;
-    return at + 1 == n && p[at] == 1 ? QS_BN_M_ONE : 0;
+    if (word) return at + 2 == n && p[at] == 0 && p[at + 1] == 1 ? QS_BN_M_HEAD : 0;
+    return at + 1 == n && p[at] == 1 ? (mod == 1 ? QS_BN_M_HEAD : QS_BN_M_ONE) : 0;
 }
 
 qs_rc qs_bn_put(qs_bn *b, uint32_t rva, uint32_t c, uint32_t k, uint32_t ilen, int reachable) {
@@ -129,12 +129,17 @@ qs_rc qs_bn_back(qs_bn *b, uint32_t rva, uint32_t ilen, int64_t target) {
     return QS_RC_OK;
 }
 
+static int is_push32(const uint8_t *p, uint32_t n) { /* Intel SDM: 50+r, 68 id, 6A ib, FF /6 */
+    return n && ((p[0] >= 0x50 && p[0] <= 0x57) || p[0] == 0x68 || p[0] == 0x6A || (n > 1 && p[0] == 0xFF && (p[1] >> 3 & 7) == 6));
+}
+
 qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int64_t target, int is32, int reachable) {
     uint32_t c = qs_bn_class(ins, j->ilen, is32);
     uint8_t k = 0;
     if (b->fill) { /* SPEC D83 */
         int on = rva == b->fill_next && rva - b->marks[b->fill - 1].rva <= QS_BN_PAD_NEAR;
-        if (on && (j->kind == QS_X86_K_CALL || j->kind == QS_X86_K_CALL_IND)) b->marks[b->fill - 1].called = 1;
+        if (on && (j->kind == QS_X86_K_CALL || j->kind == QS_X86_K_CALL_IND) && (!is32 || b->fill_pushes == 1)) b->marks[b->fill - 1].called = 1;
+        if (is32 && is_push32(ins, j->ilen)) b->fill_pushes++;
         if (on && j->kind == QS_X86_K_NONE) b->fill_next = rva + j->ilen;
         else b->fill = 0;
     }
@@ -146,8 +151,8 @@ qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva,
             if (!q) return QS_RC_NO_MEMORY;
             b->marks = q, b->cap_marks = nc;
         }
-        b->marks[b->n_marks++] = (qs_bn_mark){rva, (uint8_t)mk, j->ilen, (uint8_t)(reachable != 0), 0};
-        if (mk == QS_BN_M_FILL) b->fill = b->n_marks, b->fill_next = rva + j->ilen;
+        b->marks[b->n_marks++] = (qs_bn_mark){rva, (uint8_t)mk, j->ilen, (uint8_t)(reachable != 0), 0, 0};
+        if (mk == QS_BN_M_FILL) b->fill = b->n_marks, b->fill_next = rva + j->ilen, b->fill_pushes = 0;
     }
     if (c == QS_BN_NONE) c = qs_bn_limb(ins, j->ilen, is32, &k);
     if (c != QS_BN_NONE) {
@@ -223,13 +228,21 @@ static int mark_cmp(const void *a, const void *b) {
 /* keep each FILL that goes to a call and has a ONE at most QS_BN_PAD_NEAR bytes away */
 static void pair_marks(qs_bn *b) {
     if (b->n_marks > 1) qsort(b->marks, b->n_marks, sizeof *b->marks, mark_cmp);
-    uint32_t w = 0, one = UINT32_MAX; /* rva of the last ONE */
+    uint32_t w = 0, one = UINT32_MAX, head = UINT32_MAX; /* rva of the last ONE or HEAD, of the last HEAD */
     for (uint32_t i = 0; i < b->n_marks; i++) {
         qs_bn_mark x = b->marks[i];
-        if (x.kind == QS_BN_M_ONE) { one = x.rva; continue; }
+        if (x.kind != QS_BN_M_FILL) {
+            one = x.rva;
+            if (x.kind == QS_BN_M_HEAD) head = x.rva;
+            continue;
+        }
         if (!x.called) continue;
         int near = one != UINT32_MAX && x.rva - one <= QS_BN_PAD_NEAR;
-        for (uint32_t k = i + 1; !near && k < b->n_marks && b->marks[k].rva - x.rva <= QS_BN_PAD_NEAR; k++) near = b->marks[k].kind == QS_BN_M_ONE;
+        x.head = head != UINT32_MAX && x.rva - head <= QS_BN_PAD_NEAR;
+        for (uint32_t k = i + 1; k < b->n_marks && b->marks[k].rva - x.rva <= QS_BN_PAD_NEAR; k++) {
+            near |= b->marks[k].kind != QS_BN_M_FILL;
+            x.head |= b->marks[k].kind == QS_BN_M_HEAD;
+        }
         if (near) b->marks[w++] = x;
     }
     b->n_marks = w;

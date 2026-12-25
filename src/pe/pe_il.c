@@ -370,6 +370,7 @@ qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *t
     uint8_t *target = NULL, *owner = NULL; /* owner[method]: 1 + index of the def it belongs to */
     uint32_t cap = 0, tcap = 0;
     int big = 0;
+    uint32_t empty = 0; /* bodies whose code size is 0 */
     qs_rc rc = mem ? QS_RC_OK : QS_RC_NO_MEMORY;
     for (uint32_t i = 1; rc == QS_RC_OK && i <= c->members; i++) mem[i] = classify(f, c, type_alg, i), mem[i].big = (uint8_t)big_math(f, c, i), o->math |= mem[i].big == BIG_MOD;
     if (rc == QS_RC_OK && n_defs && !(owner = (uint8_t *)calloc((size_t)c->methods + 1, 1))) rc = QS_RC_NO_MEMORY;
@@ -389,6 +390,7 @@ qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *t
             if ((f.ptr[off] & 3) != 3 || qs_pe_rva_span(pe, rva, 12, &off) != QS_RC_OK || f.ptr[off + 1] >> 4 < 3) { o->undecodable++; continue; }
             head = 4u * (f.ptr[off + 1] >> 4), n = rd32(f.ptr + off + 4);
         }
+        empty += n == 0;
         if (n == 0 || (uint64_t)head + n > 0xFFFFFFFFu || qs_pe_rva_span(pe, rva, head + n, &off) != QS_RC_OK) { o->undecodable++; continue; }
         if (n > left) { o->budget_hit = 1; break; }
         left -= n;
@@ -439,6 +441,10 @@ qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *t
         }
         if (mul && (wide || (shr && put))) o->math = 1; /* the second: limbs of 16 bits or fewer, their carry shifted down */
     }
+    typeref t;
+    for (uint32_t i = 1; empty && empty == o->bodies && !o->stripped && i <= c->rows; i++)
+        o->stripped = type_ref(f, c, i, &t) && strcmp(t.name, "ReferenceAssemblyAttribute") == 0 && strcmp(t.ns, "System.Runtime.CompilerServices") == 0;
+    if (o->stripped) o->undecodable = 0;
     if (big == (BIG_MUL | BIG_DIV)) o->math = 1; /* a product and its reduction may stand in different methods */
     free(mem);
     free(owner);

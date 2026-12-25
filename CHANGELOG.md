@@ -27,6 +27,8 @@ PKCS#12 stores as notes; the crypto functions of Go programs, also stripped ones
 cipher suites (as weak evidence); ML-KEM, ML-DSA and SLH-DSA where they are present, with their keys and
 certificates, and whether a certificate with such a key was still signed with RSA or ECDSA.
 
+**Shows how accurate it is:** `docs/ACCURACY.md` has the measurements, the false findings that were found and the known weak places.
+
 **Avoids false alarms:** a name alone is not clear evidence without a function that can use such keys, and the contents of stored
 certificates and of digital signatures are not taken for cryptography of the program.
 The identifier of an algorithm alone is not reported as code of it, in .NET programs too.

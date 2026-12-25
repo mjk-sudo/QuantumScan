@@ -35,14 +35,15 @@ typedef struct qs_bn_region {
 /* SPEC D63: code that writes the padding of an RSA PKCS #1 v1.5 signature or key wrap block, 00 01 FF ... FF 00
  * (RFC 8017 Sec. 9.2): an FF fill value next to a store of 01 or 00 01 through a pointer. */
 /* A store of 00 02 (the encryption block, Sec. 7.2.1) was tried and dropped: message headers look the same. */
-enum { QS_BN_M_FILL = 1, QS_BN_M_ONE };
+enum { QS_BN_M_FILL = 1, QS_BN_M_ONE, QS_BN_M_HEAD /* SPEC D85: 01 as the second byte, or 00 01 at once */ };
 #define QS_BN_PAD_NEAR 48u /* bytes between the two instructions */
 /* SPEC D83: a FILL counts only if the next change of control flow behind it is a call: the value is then an argument. */
-typedef struct qs_bn_mark { uint32_t rva; uint8_t kind, ilen, reachable, called; } qs_bn_mark;
+typedef struct qs_bn_mark { uint32_t rva; uint8_t kind, ilen, reachable, called, head; } qs_bn_mark; /* head: of a FILL, after pairing: a HEAD is near */
 
 typedef struct qs_bn {
     qs_bn_mark *marks; /* FILL and ONE while decoding; after qs_bn_finish: the FILL of each pair, sorted by rva */
     uint32_t n_marks, cap_marks;
+    uint32_t fill_pushes;     /* SPEC D85, 32-bit: arguments pushed after the fill value; memset(to, value, size) has one */
     uint32_t fill, fill_next; /* while decoding: index + 1 of a FILL whose call has not come yet; the rva that follows */
     qs_bn_op *ops;
     qs_bn_loop *loops;

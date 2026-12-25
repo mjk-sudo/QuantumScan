@@ -1,0 +1,56 @@
+# How accurate is QuantumScan?
+
+Measured by the people who wrote it, on one computer, in December 2026. **No outside group has checked these numbers.**
+We looked for a public benchmark for cryptography in compiled programs and found none: [Cryben](https://arxiv.org/abs/2608.04857) (2026) and
+the [CodeAnt benchmark](https://codeant.ai/cbom-benchmark) test source code. So the method is given here, with what goes wrong.
+
+## What the words mean
+- **Clear evidence** (SUPPORTED): a call, an import, a type, a function name, a key or a certificate that was read. Act on it.
+- **Possible** (UNRESOLVED): a sign, such as a constant, an identifier or a name. Ask the maker of the program.
+- **Nothing found** is never "there is no cryptography".
+
+## Is what it reports true?
+Four samples of installed programs, 13,623 reports, each sample from files not used before. Other readers judged the findings: Microsoft's
+dumpbin, Microsoft's .NET metadata reader, OpenSSL and separate Python scripts.
+
+| Checked | Result |
+|---|---|
+| Imports, exports and .NET types behind findings | 2,661 of 2,661 confirmed |
+| Calls to Windows key functions: algorithm and size | 430 checks: 419 agree with dumpbin's text, 11 read by hand, all right |
+| Calls to OpenSSL: algorithm and curve | 211 calls, no wrong claim (25 read by hand) |
+| Size of keys and certificates (third sample) | 494 of 494 different ones as OpenSSL reads them |
+| Test programs without cryptography | 0 findings in 41 |
+
+**False findings we found** and removed, all of them "possible" except the first kind: names without a function (13 were "clear"), contents of certificates and signatures
+taken for code, lists of identifiers taken for code, a regular expression library, a JavaScript engine and an Office library taken for RSA padding. After each fix the next sample
+still had some: expect a few in "possible" on your programs. In the fourth sample we found two, in 2,098 reports.
+
+## Does it find what is there?
+Programs built from open-source libraries **without a symbol table**, compared with the linker's map. "First time" is the honest number: the rules had
+never seen these libraries. "Now" is after we studied the misses, so it is no independent number: 7 of the 57 are found by class names that Crypto++ leaves in
+the program, and 3 by signature padding.
+
+| Programs | First time | Now |
+|---|---|---|
+| Curves, Curve25519, RSA, DH, DSA from 7 libraries | 47 of 60 | 57 of 60 |
+| RSA from 5 more libraries | **6 of 16** | 8 of 16 |
+
+With names, imports or keys present, which is the usual case, it does far better; on 16,530 installed files it found 56 of 56 algorithms known beforehand.
+
+## Where it is weak
+- RSA, DSA and DH code without names and with its own parameters: often missed.
+- About 3 in 10 calls to Windows key functions get their algorithm from somewhere it cannot follow. The report says "not determined".
+- Themida, VMProtect and some other protectors are not opened. .NET code encrypted by a protector is reported as such and not read.
+- The programs came from one Windows computer. macOS and ARM64 were tested on far fewer files.
+
+## Check it yourself
+Each script compares the scanner with something we did not write. Nothing scanned is ever run.
+
+| Script | Compares with |
+|---|---|
+| `tools/check_calls_real.py`, `tools/check_openssl_reports.py` | dumpbin (Visual Studio) |
+| `tools/check_clr.py`, `tools/il_oracle.ps1` | Microsoft's .NET readers |
+| `corpus/scripts/verify.py`, `corpus/nameless/measure.py`, `measure2.py` | linker maps |
+| `corpus/dotnet/gen.py` | C# programs with their own arithmetic, compiled on the spot |
+
+Found a wrong or missing finding? The report gives the file offset of every piece of evidence: send that and the name and version of the program.

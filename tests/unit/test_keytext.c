@@ -344,6 +344,37 @@ static void gnupg_private(void) { /* gnupg agent/keyformat.txt */
     WANT(g_in, 1, "EC_UNSPECIFIED-256P-256 OPENPGP_ENCRYPTED@0+165 [GnuPG private key file]");
     g_in.n = 0, str(&g_in, "(20:shadowed-private-key(3:rsa(1:n257:"), num(&g_in, 0xC1, 2), rep(&g_in, 1, 255), str(&g_in, ")(1:e3:\x01"), num(&g_in, 1, 2), str(&g_in, ")(8:shadowed5:t1-v1(1:x))))");
     WANT(g_in, 1, "RSA-2048 OPENPGP_PUBLIC@0+332 [GnuPG private key file]"); /* on a smart card */
+    /* SPEC D85: quoted text with escapes (RFC 9804 Sec. 4.2) and folds anywhere (GnuPG common/name-value.c) */
+#define A31 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    static const char *const same[] = {"\"@" A31 "a\"", "\"\\100" A31 "\\141\"", "\"\\x40" A31 "\\x61\"", "\"@" A31 "\\x6\n 1\"", "\"@" A31 "\\\n x61\"",
+                                       "\"@" A31 "\\\r\n 141\"", "\"@\n " A31 "a\"", "#40\n " "61616161616161616161616161616161616161616161616161616161616161 61#"};
+    uint8_t first[32] = {0};
+    for (int i = 0; i < 8; i++) {
+        g_in.n = 0, str(&g_in, "Key: (protected-private-key (ecc (curve Ed25519)(q "), str(&g_in, same[i]), str(&g_in, ")(protected x \"\\\"(\")))\nMore: (x\n");
+        uint32_t end = g_in.n - 10;
+        qs_keytext t;
+        QS_REQUIRE(qs_keytext_scan((qs_buf){g_in.b, g_in.n}, 0, 1, &t) == QS_RC_OK);
+        QS_CHECK(t.n == 1 && t.k[0].alg == QS_ALG_ED25519 && t.k[0].form == QS_KEY_OPENPGP_ENCRYPTED && t.k[0].off == 5 && t.k[0].len == end - 5);
+        if (t.n == 1 && i == 0) memcpy(first, t.k[0].sha256, 32);
+        QS_CHECK(t.n == 1 && memcmp(first, t.k[0].sha256, 32) == 0);
+        qs_keytext_free(&t);
+    }
+    static const char esc[] = "\"@\\a\\b\\t\\v\\n\\f\\r\\\"\\'\\?\\\\\\377\\xfE" "aaaaaaaaaaaaaaaaaaa\"", hex[] = "#40070809 0b0a0c0d22273f5cfffe61616161616161616161616161616161616161#";
+    uint8_t h[2][32] = {{0}, {1}};
+    for (int i = 0; i < 2; i++) {
+        g_in.n = 0, str(&g_in, "Key: (private-key (ecc (curve Ed25519)(q "), str(&g_in, i ? hex : esc), str(&g_in, ")))");
+        qs_keytext t;
+        QS_REQUIRE(qs_keytext_scan((qs_buf){g_in.b, g_in.n}, 0, 1, &t) == QS_RC_OK);
+        QS_CHECK(t.n == 1);
+        if (t.n == 1) memcpy(h[i], t.k[0].sha256, 32);
+        qs_keytext_free(&t);
+    }
+    QS_CHECK(memcmp(h[0], h[1], 32) == 0);
+    WANT_S("(private-key (ecc (curve Ed25519)(q \"@\\\n" A31 "\\\r\na\")))", 1, "ED25519-255 OPENPGP_PRIVATE@0+79 [GnuPG private key file]"); /* escaped line ends */
+    WANT_S("Key: (private-key (ecc (curve Ed25519)(q \"@" A31 "\\q\")))", 1, ""); /* no such escape */
+    WANT_S("Key: (private-key (ecc (curve Ed25519)(q \"@" A31 "\\x6", 1, "");
+    WANT_S("Key: (private-key (ecc (curve Ed25519)(q \"@" A31 "\\", 1, "");
+    WANT_S("Key: (private-key (ecc (curve Ed25519)\n(q \"@" A31 "a\")))", 1, ""); /* a line without a space in front starts another entry */
     WANT_S("Key: (private-key (elg (p #11#)(y #11#)))", 1, " unread=1 [GnuPG private key file]");
     WANT_S("(private-key (ecc (curve \"Ed448\")(q #40#)))", 1, " unread=1 [GnuPG private key file]");
     WANT_S("(private-key (ecc (curve Ed25519)(q #40", 1, "");

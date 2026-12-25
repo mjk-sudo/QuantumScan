@@ -480,6 +480,35 @@ static qs_rc wireguard(qs_keytext *t, qs_buf f) {
 /* ---- GnuPG private key files (gnupg agent/keyformat.txt): an S-expression, alone or after "Key:" ---- */
 static int hexv(uint8_t c) { return c >= '0' && c <= '9' ? c - '0' : (c | 0x20) >= 'a' && (c | 0x20) <= 'f' ? (c | 0x20) - 'a' + 10 : -1; }
 
+/* RFC 9804 Sec. 4.2: "..." with the escapes of C, \ooo, \xhh and escaped line ends. GnuPG writes any octets this way when they look like
+ * text, so a \" can stand in a random value (SPEC D85). */
+static int64_t quoted_atom(qs_buf f, uint64_t *i, uint8_t *out, uint32_t cap) {
+    static const char from[] = "abtvnfr\"'?\\", to[] = "\a\b\t\v\n\f\r\"'?\\";
+    uint32_t n = 0;
+    uint64_t q = *i + 1;
+    while (q < f.len) {
+        uint8_t c = f.ptr[q++];
+        if (c == '"') return *i = q, n;
+        if (c == '\\') {
+            if (q >= f.len) return -1;
+            c = f.ptr[q++];
+            const char *e = c ? strchr(from, c) : NULL;
+            if (c == '\r' || c == '\n') {
+                if (q < f.len && f.ptr[q] == (c == '\r' ? '\n' : '\r')) q++;
+                continue;
+            }
+            if (e) c = (uint8_t)to[e - from];
+            else if (c >= '0' && c <= '3' && f.len - q >= 2 && (f.ptr[q] & 0xF8) == '0' && (f.ptr[q + 1] & 0xF8) == '0')
+                c = (uint8_t)((c - '0') << 6 | (f.ptr[q] - '0') << 3 | (f.ptr[q + 1] - '0')), q += 2;
+            else if (c == 'x' && f.len - q >= 2 && hexv(f.ptr[q]) >= 0 && hexv(f.ptr[q + 1]) >= 0) c = (uint8_t)(hexv(f.ptr[q]) << 4 | hexv(f.ptr[q + 1])), q += 2;
+            else return -1;
+        }
+        if (n < cap) out[n] = c;
+        n += n <= cap;
+    }
+    return -1;
+}
+
 /* the atom at *i: 3:abc, #6162#, "ab c" or ab-c. Its length (cap + 1: longer than cap), or -1 */
 static int64_t atom(qs_buf f, uint64_t *i, uint8_t *out, uint32_t cap) {
     uint32_t n = 0;
@@ -506,25 +535,48 @@ static int64_t atom(qs_buf f, uint64_t *i, uint8_t *out, uint32_t cap) {
         ++*i;
         return n;
     }
-    int quoted = c == '"';
-    for (*i += quoted; *i < f.len; ++*i) {
+    if (c == '"') return quoted_atom(f, i, out, cap);
+    for (; *i < f.len; ++*i) {
         c = f.ptr[*i];
-        if (quoted ? c == '"' : c <= ' ' || c == '(' || c == ')' || c == '#' || c == '"') break;
+        if (c <= ' ' || c == '(' || c == ')' || c == '#' || c == '"') break;
         if (n < cap) out[n] = c;
         n += n <= cap;
     }
-    if (quoted && *i == f.len) return -1;
-    *i += quoted;
-    return n || quoted ? (int64_t)n : -1;
+    return n ? (int64_t)n : -1;
 }
 
-static qs_rc gnupg_key(qs_keytext *t, qs_buf f, uint64_t at) {
+static int space(uint8_t c) { return c == ' ' || (c >= 9 && c <= 13); }
+
+/* the value of a "Name: value" entry without its line folding, as continuation_length() in GnuPG's common/name-value.c does it: one space at the
+ * start of a line and all space at its end go away, a blank line is a line end. A fold can stand anywhere, inside an escape too. Writes at most
+ * cap bytes and returns their number; *raw is the place in f after them. */
+static uint64_t unfold(qs_buf f, uint64_t at, uint8_t *out, uint64_t cap, uint64_t *raw) {
+    uint64_t n = 0;
+    int blank = 0;
+    for (uint64_t line = at; line < f.len;) {
+        uint64_t e = line, next, s = line;
+        while (e < f.len && f.ptr[e] != '\n') e++;
+        next = e + (e < f.len);
+        if (blank) while (s < e && space(f.ptr[s])) s++;
+        else if (s < e && space(f.ptr[s])) s++;
+        while (e > s && space(f.ptr[e - 1])) e--;
+        blank = e == s;
+        if (blank && n < cap) out[n++] = '\n', *raw = next;
+        for (; s < e && n < cap; s++) out[n++] = f.ptr[s], *raw = s + 1;
+        if (n == cap || next >= f.len || (f.ptr[next] != ' ' && f.ptr[next] != '\t' && f.ptr[next] != '\r' && f.ptr[next] != '\n')) break;
+        line = next;
+    }
+    return n;
+}
+
+/* file: the whole file, for the places in the report. entry: f is an unfolded value that starts at base in it */
+static qs_rc gnupg_key(qs_keytext *t, qs_buf f, qs_buf file, uint64_t base, int entry) {
     enum { CAP = QS_RSA_MAX_BITS / 8 + 1 };
     uint8_t a[CAP], val[CAP]; /* val: n of RSA, p of DSA and Elgamal, q of ECC */
     char kind[24] = "", alg[8] = "", par[8] = "", crv[24] = "";
     uint32_t idx[4] = {0}, n_val = 0;
     int depth = 0, lists = 0;
-    uint64_t i = at;
+    uint64_t i = 0;
     do {
         i = white(f, i);
         if (i >= f.len) return QS_RC_OK;
@@ -560,11 +612,13 @@ static qs_rc gnupg_key(qs_keytext *t, qs_buf f, uint64_t at) {
             if (strcmp(c, qs_key_curve_name(j)) == 0 && n_val == 1 + 2 * qs_key_curve_bytes(j) && v[0] == 4)
                 k.alg = QS_ALG_EC_UNSPECIFIED, k.curve = (uint8_t)j, k.bits = j == 1 ? 256 : j == 2 ? 384 : j == 3 ? 521 : (qs_key_curve_bytes(j) * 8);
     }
-    qs_rc rc = add_span(t, 0, f.len);
+    qs_rc rc = add_span(t, 0, file.len);
     if (rc != QS_RC_OK) return rc;
     if (!k.bits) { t->unread++; return rc; }
+    uint64_t end = base + i;
+    if (entry) unfold(file, base, (uint8_t *)f.ptr, i, &end); /* the same bytes again, for the place where the key ends */
     k.form = open ? QS_KEY_OPENPGP_PRIVATE : card ? QS_KEY_OPENPGP_PUBLIC : QS_KEY_OPENPGP_ENCRYPTED;
-    k.pem = 1, k.off = at, k.len = i - at;
+    k.pem = 1, k.off = base, k.len = end - base;
     rc = qs_hash(QS_HASH_SHA256, v, n_val, k.sha256, 32);
     return rc == QS_RC_OK ? add_key(t, &k) : rc;
 }
@@ -624,10 +678,19 @@ static qs_rc whole_file(qs_keytext *t, qs_buf f) {
             return rc == QS_RC_OK ? add_span(t, 0, f.len) : rc;
         }
     }
-    if (f.ptr[0] == '(') rc = gnupg_key(t, f, 0);
+    if (f.ptr[0] == '(') rc = gnupg_key(t, f, f, 0, 0);
     for (uint64_t at = 0, e; rc == QS_RC_OK && !t->what && at < f.len && at < 65536; at = e + 1) { /* extended format: "Name: value" lines */
         for (e = at; e < f.len && f.ptr[e] != '\n'; e++) {}
-        if (lit(f, at, "Key: (")) { rc = gnupg_key(t, f, at + 5); break; }
+        if (lit(f, at, "Key: (")) {
+            uint64_t cap = f.len - at - 5, raw = 0;
+            if (cap > 1u << 20) cap = 1u << 20;
+            uint8_t *v = (uint8_t *)malloc((size_t)cap);
+            if (!v) return QS_RC_NO_MEMORY;
+            qs_buf val = {v, unfold(f, at + 5, v, cap, &raw)};
+            rc = gnupg_key(t, val, f, at + 5, 1);
+            free(v);
+            break;
+        }
     }
     if (rc != QS_RC_OK || t->what) return rc;
     uint64_t i = f.ptr[0] == 0xEF && f.ptr[1] == 0xBB && f.ptr[2] == 0xBF ? 3 : 0;

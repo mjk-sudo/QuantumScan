@@ -1071,6 +1071,38 @@ static void ids_need_math(void) {
     }
 }
 
+/* SPEC D85: 01 FF FF.. alone is a finding only with the 01 as the second byte, next to big-number code, or with other evidence */
+static void padding_alone(void) {
+    static const uint8_t one[] = {0xC6, 0x03, 1}, head[] = {0xC6, 0x43, 1, 1}, fill[] = {0xBA, 0xFF, 0, 0, 0, 0xE8, 0x10, 0, 0, 0}, loop[] = {0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xC1, 0xE8, 0x20, 0x75, 0xF6, 0xC3};
+    static const struct { uint8_t head, math, oid, found; } T[] = {{0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}, {1, 1, 0, 1}, {0, 1, 1, 1}, {1, 1, 1, 1}};
+    QS_REQUIRE(setup());
+    for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus("pk_plain.bin", &n);
+        QS_REQUIRE(p != NULL && n == 0x600);
+        uint8_t *c = p + 0x400;
+        if (T[k].head) memcpy(c, head, sizeof head), c += sizeof head;
+        else memcpy(c, one, sizeof one), c += sizeof one;
+        memcpy(c, fill, sizeof fill), c += sizeof fill;
+        if (T[k].math) memcpy(c, loop, sizeof loop), c += sizeof loop;
+        *c = 0xC3;
+        if (T[k].oid) memcpy(p + 0x500, P_OID, sizeof P_OID);
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+        uint32_t pads = 0;
+        for (uint32_t i = 0; i < a.m.n_ev; i++) pads += a.m.ev[i].rule_id == 1012;
+        const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION);
+        if (pads != T[k].math || (h != NULL) != T[k].found) printf("  case %u: padding %u, finding %d\n", (unsigned)k, pads, h != NULL);
+        QS_CHECK_EQ_U64(pads, T[k].math); /* the evidence stays */
+        QS_CHECK_EQ_U64(h != NULL, T[k].found);
+        if (h) QS_CHECK_EQ_U64(h->outcome, QS_OUT_UNRESOLVED);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+}
+
 /* SPEC D36: key_rsa.bin holds two RSA-2048 certificates, an RSA-2048 CNG public blob, an RSA-2048 private key, an
  * RSA-1024 .NET strong-name key (code signing: evidence only) and an RSA-4096 public key as PEM text */
 static void keys(void) {
@@ -1267,7 +1299,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(padding_alone), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

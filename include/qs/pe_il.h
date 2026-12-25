@@ -35,6 +35,7 @@ typedef struct qs_il_result {
     uint32_t bodies;      /* methods with a CIL body in the file */
     uint32_t native;      /* methods whose body is machine code (II.23.1.10 CodeTypeMask) */
     uint32_t undecodable; /* bodies with a bad header, opcode, operand or branch: decoded up to there */
+    uint8_t stripped;     /* SPEC D85: a reference assembly: marked as one, and no body has a byte of code. Then undecodable is 0. */
     uint64_t il_bytes;
     uint8_t layout_ok;    /* 0: the tables needed for this do not fit the file: nothing read */
     uint8_t budget_hit, truncated; /* work limit; QS_IL_MAX_CALLS */

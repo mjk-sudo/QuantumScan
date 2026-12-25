@@ -551,8 +551,14 @@ static void print_managed(const qs_report_view *v) {
     uint32_t n = 0, more = 0;
     uint64_t all = d->v[qs_jv_get(d, v->il, "calls")].u;
     if (!row) return;
-    fprintf(g_human, "  .NET code: %llu method bodies read, %llu call(s) to public-key types\n", (unsigned long long)d->v[qs_jv_get(d, v->il, "bodies")].u,
-            (unsigned long long)all);
+    uint64_t bodies = d->v[qs_jv_get(d, v->il, "bodies")].u, bad = d->v[qs_jv_get(d, v->il, "undecodable")].u;
+    if (bodies && !bad && !d->v[qs_jv_get(d, v->il, "il_bytes")].u) { /* SPEC D85 */
+        fprintf(g_human, "  .NET code: none. This is a reference assembly, its %llu methods are empty: scan the copy of the library that programs run with\n", (unsigned long long)bodies);
+        free(row);
+        return;
+    }
+    fprintf(g_human, "  .NET code: %llu of %llu methods read in full, %llu call(s) to public-key types\n", (unsigned long long)(bodies - (bad < bodies ? bad : bodies)), (unsigned long long)bodies, (unsigned long long)all);
+    if (bad >= 16 && bad * 4 >= bodies * 3) fprintf(g_human, "    the others are not valid code, as when a protector has encrypted them: ask the maker of the program\n");
     for (uint32_t s = d->v[qs_jv_get(d, v->il, "listed")].first; s; s = d->v[s].next) {
         uint32_t k = qs_jv_get(d, s, "key_bits"), w = qs_jv_get(d, s, "method"), i = 0;
         char what[QS_IL_NAME];

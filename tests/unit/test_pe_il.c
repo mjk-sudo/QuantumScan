@@ -33,7 +33,7 @@ static uint32_t str(const char *s) {
 
 /* TypeRef rows from 1 */
 enum { T_RSA = 1, T_CSP, T_CNGALG, T_ASYM, T_CONFIG, T_CURVE, T_NAMED, T_OTHER, T_FAKE, T_FAKE_CNG, T_NOT_CURVES, T_RSA_CURVES, T_LOOSE,
-       T_STRENGTH, T_RSA_STRENGTH, T_RSA_PAIR, T_GEN_U, T_SIGN_U, T_CIPH_U, T_AGREE_U, T_FAKE_U, T_FAKE_STRENGTH, T_STR_NS, T_STR_NAME, T_SIGN_NS, T_BIG, T_N = T_BIG };
+       T_STRENGTH, T_RSA_STRENGTH, T_RSA_PAIR, T_GEN_U, T_SIGN_U, T_CIPH_U, T_AGREE_U, T_FAKE_U, T_FAKE_STRENGTH, T_STR_NS, T_STR_NAME, T_SIGN_NS, T_BIG, T_REF, T_N = T_REF };
 static const uint8_t k_alg[T_N] = {[0] = QS_ALG_RSA, [T_RSA_STRENGTH - 1] = QS_ALG_RSA, [T_RSA_PAIR - 1] = QS_ALG_RSA};
 /* signatures: offsets in the #Blob heap built below */
 enum { S_NONE = 1, S_I = 5, S_IC = 10, S_S = 17, S_SO = 22, S_FIELD = 29, S_STATIC_I = 32, S_STATIC_S = 38, S_LONG = 44, S_CI = 52, S_CCII = 59, S_C = 69 };
@@ -70,8 +70,9 @@ static void image(const char *const *il, uint32_t n, shape s) {
         {"KeyGenerationParameters", "Org.BouncyCastle.Crypto"}, {"RsaKeyGenerationParameters", "Org.BouncyCastle.Crypto.Parameters"},
         {"RsaKeyPairGenerator", "Org.BouncyCastle.Crypto.Generators"}, {"GeneratorUtilities", "Org.BouncyCastle.Security"}, {"SignerUtilities", "Org.BouncyCastle.Security"},
         {"CipherUtilities", "Org.BouncyCastle.Security"}, {"AgreementUtilities", "Org.BouncyCastle.Security"}, {"GeneratorUtilities", "My.Space"}, {"KeyGenerationParameters", "My.Space"},
-        {"KeyGenerationParameters", "Org.BouncyCastle.Other"}, {"OtherParameters", "Org.BouncyCastle.Crypto"}, {"SignerUtilities", "Org.BouncyCastle.Other"}, {"BigInteger", "System.Numerics"}};
-    static const uint16_t scope[T_N] = {2, 2, 2, 2, 2, 2, T_CURVE << 2 | 3, 2, T_OTHER << 2 | 3, 2, T_CURVE << 2 | 3, T_RSA << 2 | 3, T_CURVE << 2 | 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};
+        {"KeyGenerationParameters", "Org.BouncyCastle.Other"}, {"OtherParameters", "Org.BouncyCastle.Crypto"}, {"SignerUtilities", "Org.BouncyCastle.Other"}, {"BigInteger", "System.Numerics"},
+        {"ReferenceAssemblyAttribut_", "System.Runtime.CompilerServices"}}; /* patched to the real name by empty_bodies() */
+    static const uint16_t scope[T_N] = {2, 2, 2, 2, 2, 2, T_CURVE << 2 | 3, 2, T_OTHER << 2 | 3, 2, T_CURVE << 2 | 3, T_RSA << 2 | 3, T_CURVE << 2 | 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};
     uint32_t sn[T_N], ss[T_N], mn[N_MEM], rva[64], at = BODY;
     memset(g_f, 0, sizeof g_f);
     memset(g_rows, 0, sizeof g_rows);
@@ -166,6 +167,20 @@ static void patch(const char *from, const char *to) { /* a name in the #Strings 
     for (size_t i = 0; i + n < sizeof g_f; i++)
         if (memcmp(g_f + i, from, n) == 0 && (i == 0 || g_f[i - 1] == 0)) { memcpy(g_f + i, to, strlen(to) + 1); return; }
     QS_CHECK(!"name not found");
+}
+/* SPEC D85: a reference assembly has no code by design; empty bodies alone, or the mark alone, say nothing */
+static void empty_bodies(void) {
+    static const struct { const char *a, *b; int mark, ns; uint8_t stripped; uint32_t bad; } T[] = {
+        {"", "", 1, 1, 1, 0}, {"", NULL, 1, 1, 1, 0}, {"", "", 0, 1, 0, 2}, {"", "2A", 1, 1, 0, 1}, {"2A", "2A", 1, 1, 0, 0}, {"", "24", 1, 1, 0, 2}, {"", "", 1, 0, 0, 2}, {NULL, NULL, 1, 1, 0, 0}};
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
+        const char *il[2] = {T[i].a, T[i].b};
+        image(il, 2, (shape){0});
+        if (T[i].mark) patch("ReferenceAssemblyAttribut_", "ReferenceAssemblyAttribute");
+        if (!T[i].ns) patch("System.Runtime.CompilerServices", "My.Runtime.CompilerServices");
+        scan();
+        if (g_r.stripped != T[i].stripped || g_r.undecodable != T[i].bad) printf("  case %u: stripped %u, undecodable %u\n", (unsigned)i, g_r.stripped, g_r.undecodable);
+        QS_CHECK(g_r.stripped == T[i].stripped && g_r.undecodable == T[i].bad);
+    }
 }
 static void arithmetic(void) {
     static const struct { const char *il, *il2; uint8_t math; } T[] = {
@@ -519,4 +534,4 @@ static void noise(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(arithmetic), QS_T(sizes), QS_T(names), QS_T(bouncy), QS_T(bodies), QS_T(layouts), QS_T(limits), QS_T(section), QS_T(report_check), QS_T(noise))
+QS_TEST_MAIN(QS_T(arithmetic), QS_T(empty_bodies), QS_T(sizes), QS_T(names), QS_T(bouncy), QS_T(bodies), QS_T(layouts), QS_T(limits), QS_T(section), QS_T(report_check), QS_T(noise))

@@ -36,7 +36,7 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage } # our own staging f
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "$b\quantumscan.exe", "$b\qs-worker.exe", "$root\packaging\QuantumScan-Report.cmd", "$root\packaging\policy-example.json", "$root\CHANGELOG.md", "$root\SECURITY.md", "$root\THIRD_PARTY_NOTICES.txt" $stage
 New-Item -ItemType Directory -Force "$stage\docs" | Out-Null
-Copy-Item "$root\docs\USER_GUIDE.md", "$root\docs\CI.md", "$root\docs\INVENTORY.md" "$stage\docs"
+Copy-Item "$root\docs\USER_GUIDE.md", "$root\docs\CI.md", "$root\docs\INVENTORY.md", "$root\docs\ACCURACY.md" "$stage\docs"
 if (Test-Path "$root\LICENSE.txt") { Copy-Item "$root\LICENSE.txt" $stage } elseif (-not $DevPreview) { throw 'LICENSE.txt is missing: the owner chooses a licence before a release' }
 Copy-Item $Db "$stage\m1.qsdb"
 

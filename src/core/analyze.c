@@ -265,6 +265,12 @@ static int only_ids(const qs_model *m, const group *g) {
     return 1;
 }
 
+static int only_padding(const qs_model *m, const group *g) {
+    for (uint32_t i = 0; i < g->n; i++)
+        if (m->ev[g->ev[i]].rule_id != QS_RULE_RSA_PADDING) return 0;
+    return 1;
+}
+
 static const qs_db_entry *symbol_entry(const qs_sigdb *db, const qs_pe_tables *t, qs_str name) {
     const char *s = qs_pe_str(t, name);
     if (!s || !name.len) return NULL;
@@ -574,9 +580,11 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (group_add(&impl_g[e->algorithm], idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
     }
 
+    int block_head = 0; /* SPEC D85 */
     /* SPEC D63: the padding of an RSA signature block being written, only next to big-number code */
     for (uint32_t i = 0; code && (code->bn.n || code->bn.word_loops) && rc == QS_RC_OK && !budget_hit && i < code->bn.n_marks && i < RSA_PADDING_MAX; i++) {
         const qs_bn_mark *h = &code->bn.marks[i];
+        block_head |= h->head;
         qs_evidence ev;
         memset(&ev, 0, sizeof ev);
         if (qs_pe_rva_to_loc(&a->pe, h->rva, &ev.loc) != QS_RC_OK) continue;
@@ -750,7 +758,9 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (rc == QS_RC_OK) rc = managed_calls(a, f, clr, &il, api);
         if (rc == QS_RC_OK) {
             char text[160];
-            if (il.layout_ok) snprintf(text, sizeof text, "%u method bodies (%llu bytes of IL), %u not fully decoded, %u methods are machine code", il.bodies, (unsigned long long)il.il_bytes, il.undecodable, il.native);
+            const char *why = (uint64_t)il.undecodable * 4 >= (uint64_t)il.bodies * 3 && il.undecodable >= 16 ? "; probably encrypted by a protector" : "";
+            if (il.stripped) snprintf(text, sizeof text, "a reference assembly: its %u methods have no code; programs run with another copy of this library", il.bodies);
+            else if (il.layout_ok) snprintf(text, sizeof text, "%u method bodies (%llu bytes of IL), %u not fully decoded, %u methods are machine code%s", il.bodies, (unsigned long long)il.il_bytes, il.undecodable, il.native, why);
             else snprintf(text, sizeof text, "the metadata tables of the method bodies do not fit the file");
             rc = qs_model_add_coverage(m, QS_STAGE_CLR_CODE, il.undecodable || il.budget_hit || !il.layout_ok ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                        il.budget_hit ? QS_CR_BUDGET_EXHAUSTED : il.undecodable || !il.layout_ok ? QS_CR_MALFORMED : QS_CR_NONE, 0, 0, text);
@@ -938,12 +948,13 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             rc = reach_of(a, code, g->ev, g->n, &h.reach);
             if (rc != QS_RC_OK) break;
             if (fam && no_math && (used || h.reach == QS_REACH_NO_REFERENCE_FOUND) && only_ids(m, g)) continue; /* the evidence stays */
+            if (fam && code && !code->bn.n && !block_head && only_padding(m, g)) continue; /* SPEC D85: 01 FF FF.. is also how flags are set up; the evidence stays */
             if (!fam) used = 1;
             /* SPEC D82: a name is clear evidence only with a function to use it, and in native code with a reference to it */
             if (names && (!usable || (code && clr->info.status == QS_TBL_ABSENT && h.reach == QS_REACH_NO_REFERENCE_FOUND))) h.outcome = QS_OUT_UNRESOLVED;
             h.runtime = QS_RT_NOT_TESTED;
             h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
-            h.rule_version = 4; /* 2: SPEC D34; 3: D82; 4: D83 */
+            h.rule_version = 4; /* 2: SPEC D34; 3: D82; 4: D83; 5: D85 */
             rc = qs_model_add_hypothesis(m, &h, g->ev, g->n, NULL);
             if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
         }
