@@ -93,43 +93,85 @@ static void store(qs_df *d, qs_df_val at, uint8_t size, const qs_df_val *val, in
 
 static void forget_memory(qs_df *d) { d->nm = 0, d->lost = 1; }
 
-/* the pointer-sized slot at `at` holds what it held at the start of the run */
-static int untouched(const qs_df *d, qs_df_val at) {
-    uint32_t w = d->is32 ? 4 : 8;
+/* the w bytes at `at` hold what they held at the start of the run */
+static int untouched(const qs_df *d, qs_df_val at, uint32_t w) {
     if (d->lost || at.base == 0 || at.base > 16 || (d->wrote && d->wbase != at.base)) return 0;
     for (uint32_t i = 0; i < d->nm; i++)
         if (d->m[i].at.base == at.base && (mask(d, at.v - d->m[i].at.v) < d->m[i].size || mask(d, d->m[i].at.v - at.v) < w)) return 0;
     return 1;
 }
 
+static void origin(qs_df *d, qs_df_val x, uint8_t kind, qs_df_val at) {
+    const uint32_t n = sizeof d->org / sizeof d->org[0], i = d->norg++ % n;
+    d->org[i].id = x.base, d->org[i].kind = kind, d->org[i].at = at;
+}
+static uint32_t origins(const qs_df *d) {
+    const uint32_t n = sizeof d->org / sizeof d->org[0];
+    return d->norg < n ? d->norg : n;
+}
+
+static int trace_value(const qs_df *d, const qs_df_loc *l, qs_df_val x, uint64_t *v, qs_df_loc *next);
+static int trace_slot(const qs_df *d, const qs_df_loc *l, qs_df_val at, int weak_ok, uint64_t *v, qs_df_loc *next) {
+    const uint8_t w = l->size ? l->size : d->is32 ? 4 : 8;
+    qs_df_val x;
+    if (qs_df_load(d, at, w, weak_ok, &x)) return trace_value(d, l, x, v, next);
+    if (!untouched(d, at, w)) return 0;
+    *next = (qs_df_loc){1, (uint8_t)(at.base - 1), l->low, at.v, l->add, l->size};
+    return 2;
+}
 int qs_df_trace(const qs_df *d, const qs_df_loc *l, int weak_ok, uint64_t *v, qs_df_loc *next) {
     qs_df_val x = d->r[l->reg & 15];
-    if (l->slot) {
-        qs_df_val at = plus(d, x, l->off);
-        if (!qs_df_load(d, at, d->is32 ? 4 : 8, weak_ok, &x)) {
-            if (!untouched(d, at)) return 0;
-            *next = (qs_df_loc){1, (uint8_t)(at.base - 1), l->low, at.v, l->add};
-            return 2;
-        }
-    }
+    return l->slot ? trace_slot(d, l, plus(d, x, l->off), weak_ok, v, next) : trace_value(d, l, x, v, next);
+}
+int qs_df_trace_pointee(const qs_df *d, uint32_t arg, int tail, uint64_t *v, qs_df_loc *next) {
+    const qs_df_loc a = qs_df_arg_loc(d->is32, arg, tail), l = {1, 0, 1, 0, 0, 4};
+    qs_df_val p = d->r[a.reg];
+    if (a.slot && !qs_df_load(d, plus(d, p, a.off), d->is32 ? 4 : 8, 1, &p)) return 0;
+    return p.base ? trace_slot(d, &l, p, 0, v, next) : 0;
+}
+
+static int trace_value(const qs_df *d, const qs_df_loc *l, qs_df_val x, uint64_t *v, qs_df_loc *next) {
     x = plus(d, x, l->add);
     if (!x.base) { *v = l->low ? (uint32_t)x.v : x.v; return 1; }
-    if (x.base <= 16) { *next = (qs_df_loc){0, (uint8_t)(x.base - 1), l->low, 0, x.v}; return 2; }
-    for (uint32_t i = 0; i < d->norg; i++)
+    if (x.base <= 16) { *next = (qs_df_loc){0, (uint8_t)(x.base - 1), l->low, 0, x.v, 0}; return 2; }
+    for (uint32_t i = 0; i < origins(d); i++)
         if (d->org[i].id == x.base) {
             const qs_df_val at = d->org[i].at;
-            if (d->org[i].low && x.v) return 0; /* a sum after the cut */
-            if (d->org[i].low) *next = (qs_df_loc){0, (uint8_t)(at.base - 1), 1, 0, at.v};
-            else *next = (qs_df_loc){1, (uint8_t)(at.base - 1), l->low, at.v, x.v};
-            return 2;
+            switch (d->org[i].kind) {
+            case QS_DF_O_SLOT: *next = (qs_df_loc){1, (uint8_t)(at.base - 1), l->low, at.v, x.v, 0}; return 2;
+            case QS_DF_O_RETURN: *next = (qs_df_loc){0, AX, l->low, 0, x.v, 0}, *v = at.v; return 3;
+            default: break;
+            }
+            if (x.v) return 0; /* a sum after the cut; a part of a handle */
+            if (d->org[i].kind == QS_DF_O_LOW) { *next = (qs_df_loc){0, (uint8_t)(at.base - 1), 1, 0, at.v, 0}; return 2; }
+            if (l->low) return 0;
+            *v = at.v;
+            return d->org[i].kind == QS_DF_O_HANDLE ? 4 : 5;
         }
     return 0;
 }
 
 qs_df_loc qs_df_arg_loc(int is32, uint32_t arg, int tail) {
     static const uint8_t reg[4] = {CX, DX, 8, 9};
-    if (!is32 && arg < 4) return (qs_df_loc){0, reg[arg], 0, 0, 0};
-    return (qs_df_loc){1, SP, 0, (uint64_t)(is32 ? 4 : 8) * (arg + (tail ? 1u : 0u)), 0};
+    if (!is32 && arg < 4) return (qs_df_loc){0, reg[arg], 0, 0, 0, 0};
+    return (qs_df_loc){1, SP, 0, (uint64_t)(is32 ? 4 : 8) * (arg + (tail ? 1u : 0u)), 0, 0};
+}
+
+void qs_df_returned(qs_df *d, uint32_t fn) {
+    d->r[AX] = fresh(d);
+    origin(d, d->r[AX], QS_DF_O_RETURN, konst(fn));
+}
+qs_df_val qs_df_first_arg(const qs_df *d, int tail) {
+    const qs_df_loc a = qs_df_arg_loc(d->is32, 0, tail);
+    qs_df_val v = d->r[a.reg];
+    if (a.slot && !qs_df_load(d, plus(d, v, a.off), d->is32 ? 4 : 8, 1, &v)) return konst(0);
+    return v;
+}
+void qs_df_opened(qs_df *d, qs_df_val var, uint32_t site) {
+    if (!var.base) return;
+    qs_df_val h = fresh(d);
+    origin(d, h, QS_DF_O_HANDLE, konst(site));
+    store(d, var, d->is32 ? 4 : 8, &h, 0);
 }
 
 /* ---- one instruction ---- */
@@ -173,8 +215,8 @@ static void modrm(qs_df *d, op *o, uint64_t next_va) {
 }
 
 static int is_low(const qs_df *d, qs_df_val v) {
-    for (uint32_t i = 0; i < d->norg; i++)
-        if (d->org[i].id == v.base) return d->org[i].low && v.v == 0;
+    for (uint32_t i = 0; i < origins(d); i++)
+        if (d->org[i].id == v.base) return d->org[i].kind == QS_DF_O_LOW && v.v == 0;
     return 0;
 }
 static void setr(qs_df *d, uint32_t r, uint32_t size, qs_df_val v) {
@@ -188,9 +230,9 @@ static qs_df_val getr(qs_df *d, uint32_t r, uint32_t size) {
     if (size == 8 || (size == 4 && d->is32)) return v;
     if (size == 4 && !v.base) return konst((uint32_t)v.v);
     if (size == 4 && is_low(d, v)) return v;
-    if (size == 4 && v.base <= 16 && d->norg < sizeof d->org / sizeof d->org[0]) {
+    if (size == 4 && v.base <= 16) {
         qs_df_val x = fresh(d);
-        d->org[d->norg].id = x.base, d->org[d->norg].low = 1, d->org[d->norg++].at = v;
+        origin(d, x, QS_DF_O_LOW, v);
         return x;
     }
     return fresh(d);
@@ -212,8 +254,10 @@ static qs_df_val read_rm(qs_df *d, const op *o, uint32_t size) {
         if (p && x >= d->pe->image_base && x - d->pe->image_base < d->pe->size_of_image) return konst(x);
     }
     v = fresh(d);
-    if (size == (d->is32 ? 4u : 8u) && !o->seg && d->norg < sizeof d->org / sizeof d->org[0] && untouched(d, o->ea))
-        d->org[d->norg].id = v.base, d->org[d->norg].low = 0, d->org[d->norg++].at = o->ea;
+    if (size == (d->is32 ? 4u : 8u) && !o->seg) {
+        if (!o->ea.base) origin(d, v, QS_DF_O_GLOBAL, o->ea);
+        else if (untouched(d, o->ea, size)) origin(d, v, QS_DF_O_SLOT, o->ea);
+    }
     return v;
 }
 static uint64_t imm(const op *o, uint32_t at_, uint32_t n) { /* sign-extended */
@@ -516,6 +560,9 @@ static const struct { const char *s; uint16_t alg; } k_blob[] = { /* bcrypt.h:46
     {"ECCFULLPRIVATEBLOB", QS_ALG_EC_UNSPECIFIED}, {"SSLECCPUBLICBLOB", QS_ALG_EC_UNSPECIFIED},
     {"CAPIDHPUBLICBLOB", QS_ALG_FFDH}, {"CAPIDHPRIVATEBLOB", QS_ALG_FFDH}, {"CAPIDSAPUBLICBLOB", QS_ALG_DSA}, /* :597-598, 627-630 */
     {"CAPIDSAPRIVATEBLOB", QS_ALG_DSA}, {"V2CAPIDSAPUBLICBLOB", QS_ALG_DSA}, {"V2CAPIDSAPRIVATEBLOB", QS_ALG_DSA}};
+/* formats that do not say which algorithm: bcrypt.h:267, 445-446; ncrypt.h:1300, 1311, 1314-1316 */
+static const char *const k_any_blob[] = {"PUBLICBLOB", "PRIVATEBLOB", "OpaqueKeyBlob", "PcpTpmProtectedKeyBlob", "PcpTpmPersistentKeyBlob", "PKCS7_ENVELOPE",
+    "PKCS8_PRIVATEKEY", "OpaqueTransport"};
 static const struct { uint32_t v; uint16_t alg; uint16_t bits; } k_handle[] = { /* bcrypt.h:926-964 */
     {0xE1, QS_ALG_RSA, 0}, {0xF1, QS_ALG_ECDSA, 0}, {0x281, QS_ALG_FFDH, 0}, {0x291, QS_ALG_ECDH, 0}, {0x2A1, QS_ALG_ECDH, 256},
     {0x2B1, QS_ALG_ECDH, 384}, {0x2C1, QS_ALG_ECDH, 521}, {0x2D1, QS_ALG_DSA, 0}, {0x2E1, QS_ALG_ECDSA, 256}, {0x2F1, QS_ALG_ECDSA, 384},
@@ -575,6 +622,9 @@ uint32_t qs_df_wanted(uint32_t api, uint8_t primary[2]) {
     if (a->blob != P_NONE) m |= 1u << a->blob;
     return m;
 }
+int qs_df_opens(uint32_t api) { return api < N_API && strcmp(k_api[api].name, "BCryptOpenAlgorithmProvider") == 0; }
+int qs_df_takes_handle(uint32_t api) { return api < N_API && k_api[api].how == ID_HANDLE; }
+int qs_df_size_behind(uint32_t api) { return api < N_API && k_api[api].how == ID_PROPERTY ? k_api[api].size : -1; }
 void qs_df_drop_size(qs_df_call *c) {
     if (c->api < N_API && k_api[c->api].size != P_NONE) c->a[k_api[c->api].size].known = 0;
 }
@@ -649,6 +699,14 @@ qs_df_fact qs_df_meaning(qs_buf f, const qs_pe *pe, const qs_df_call *c) {
             if (strcmp(s, k_alg[i].s) == 0) r = (qs_df_fact){QS_DF_PUBLIC_KEY, k_alg[i].alg, wr, k_alg[i].bits};
         return r;
     case ID_HANDLE:
+        if (c->by_name) {
+            if (!id->known || !wide(f, pe, id->v, s, sizeof s, &wr)) return r;
+            r.cls = QS_DF_OTHER;
+            for (uint32_t i = 0; i < sizeof k_alg / sizeof k_alg[0]; i++)
+                if (strcmp(s, k_alg[i].s) == 0) r = (qs_df_fact){QS_DF_PUBLIC_KEY, k_alg[i].alg, wr, k_alg[i].bits};
+            if (r.cls == QS_DF_PUBLIC_KEY && a->blob == P_NONE && !r.bits && c->a[a->size].known) r.bits = size_ok(c->a[a->size].v);
+            return r;
+        }
         for (uint32_t i = 0; id->known && i < sizeof k_handle / sizeof k_handle[0]; i++)
             if (id->v == k_handle[i].v) r = (qs_df_fact){QS_DF_PUBLIC_KEY, k_handle[i].alg, 0, k_handle[i].bits};
         if (a->blob != P_NONE) {
@@ -662,7 +720,9 @@ qs_df_fact qs_df_meaning(qs_buf f, const qs_pe *pe, const qs_df_call *c) {
     /* fallthrough */
     case ID_BLOB:
         for (uint32_t i = 0; i < sizeof k_blob / sizeof k_blob[0]; i++)
-            if (strcmp(s, k_blob[i].s) == 0) r = (qs_df_fact){QS_DF_PUBLIC_KEY, k_blob[i].alg, wr, 0};
+            if (strcmp(s, k_blob[i].s) == 0) r = (qs_df_fact){QS_DF_PUBLIC_KEY, k_blob[i].alg, wr, 0, 0};
+        for (uint32_t i = 0; i < sizeof k_any_blob / sizeof k_any_blob[0]; i++)
+            if (strcmp(s, k_any_blob[i]) == 0) r.any_format = 1;
         return r;
     case ID_CAPI: {
         /* the upper 16 bits of dwFlags are the key size (KEY_LENGTH_MASK, RSA1024BIT_KEY) */
@@ -688,15 +748,19 @@ qs_df_fact qs_df_meaning(qs_buf f, const qs_pe *pe, const qs_df_call *c) {
 }
 
 qs_rc qs_df_write(qs_json *j, qs_buf f, const qs_pe *pe, const qs_df_call *v, uint32_t n, int truncated) {
-    uint32_t cnt[QS_DF_UNDETERMINED + 1] = {0}, listed = 0, calls = 0;
+    uint32_t cnt[QS_DF_UNDETERMINED + 1] = {0}, listed = 0, calls = 0, any = 0;
     for (uint32_t i = 0, e; i < n; i = e) { /* one call: entry i and its alternatives */
-        int cls = -1, partial = 0;
+        int cls = -1, partial = 0, format = 0;
         for (e = i; e < n && (e == i || v[e].alt); e++) {
-            int k = qs_df_meaning(f, pe, &v[e]).cls;
+            const qs_df_fact m = qs_df_meaning(f, pe, &v[e]);
+            const int k = m.cls;
+            format |= m.any_format;
             partial |= v[e].partial;
             cls = cls < 0 || cls == k ? k : cls == QS_DF_PUBLIC_KEY || k == QS_DF_PUBLIC_KEY ? QS_DF_PUBLIC_KEY : QS_DF_UNDETERMINED;
         }
-        cnt[partial && cls != QS_DF_PUBLIC_KEY ? QS_DF_UNDETERMINED : cls]++;
+        if (partial && cls != QS_DF_PUBLIC_KEY) cls = QS_DF_UNDETERMINED;
+        any += cls == QS_DF_UNDETERMINED && format;
+        cnt[cls]++;
         calls++;
     }
     qs_json_obj_begin(j);
@@ -705,6 +769,7 @@ qs_rc qs_df_write(qs_json *j, qs_buf f, const qs_pe *pe, const qs_df_call *v, ui
     qs_json_ku64(j, "key_size_only", cnt[QS_DF_KEY_SIZE_ONLY]);
     qs_json_ku64(j, "other_algorithm", cnt[QS_DF_OTHER]);
     qs_json_ku64(j, "undetermined", cnt[QS_DF_UNDETERMINED]);
+    qs_json_ku64(j, "any_format", any); /* of the undetermined */
     qs_json_kbool(j, "truncated", truncated);
     qs_json_key(j, "listed"); /* in address order; calls that pass another algorithm (AES, SHA-256 ...) are only counted */
     qs_json_arr_begin(j);

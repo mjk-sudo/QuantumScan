@@ -44,7 +44,8 @@ typedef struct qs_df {
     /* which stack slots still hold what they held at the start: none if lost, else those of the only base written */
     uint8_t lost, wrote;
     uint32_t wbase;
-    struct { uint32_t id; uint8_t low; qs_df_val at; } org[8]; /* unknown #id: the untouched slot at, or (low) the low 32 bits of at */
+    /* where unknown #id comes from (QS_DF_O_*); the oldest entry is replaced when all are used */
+    struct { uint32_t id; uint8_t kind; qs_df_val at; } org[16];
     uint32_t norg;
     qs_buf f;            /* for pointers loaded from read-only sections; pe NULL: none */
     const qs_pe *pe;
@@ -58,10 +59,20 @@ int qs_df_load(const qs_df *d, qs_df_val at, uint8_t size, int weak_ok, qs_df_va
 
 /* A place whose value at some point is wanted: register reg, or the pointer-sized slot at reg + off; plus add;
  * low: only the low 32 bits of the sum, zero-extended. */
-typedef struct qs_df_loc { uint8_t slot, reg, low; uint64_t off, add; } qs_df_loc;
-/* The place l at the end of a run: 1 = the constant *v; 2 = what *next held at the start of the run; 0 = unknown. */
+typedef struct qs_df_loc { uint8_t slot, reg, low; uint64_t off, add; uint8_t size; } qs_df_loc; /* size: of the slot, 0 = a pointer's */
+enum { QS_DF_O_SLOT = 0, QS_DF_O_LOW, QS_DF_O_RETURN, QS_DF_O_HANDLE, QS_DF_O_GLOBAL };
+/* The place l at the end of a run: 1 = the constant *v; 2 = what *next held at the start of the run; 0 = unknown;
+ * SPEC D81: 3 = what *next held when the function at RVA *v returned; 4 = the handle that the call at RVA *v
+ * opened; 5 = what the global variable at address *v holds. */
 int qs_df_trace(const qs_df *d, const qs_df_loc *l, int weak_ok, uint64_t *v, qs_df_loc *next);
 qs_df_loc qs_df_arg_loc(int is32, uint32_t arg, int tail);
+/* After the step over a direct call: its result is what the function at RVA fn returns. */
+void qs_df_returned(qs_df *d, uint32_t fn);
+/* First argument before a call; after the step over it: the pointer-sized variable there holds the handle opened at RVA site. */
+qs_df_val qs_df_first_arg(const qs_df *d, int tail);
+void qs_df_opened(qs_df *d, qs_df_val var, uint32_t site);
+/* The 32-bit value that argument arg points to, as qs_df_trace. */
+int qs_df_trace_pointee(const qs_df *d, uint32_t arg, int tail, uint64_t *v, qs_df_loc *next);
 
 /* ---- call sites ---- */
 typedef struct qs_df_arg { uint8_t known, pointee_known; uint64_t v; uint32_t pointee; } qs_df_arg;
@@ -72,6 +83,7 @@ typedef struct qs_df_call {
     uint8_t alt;         /* > 0: another value for the same call as the entry before */
     uint8_t followed;    /* the value came from another run (SPEC D45) */
     uint8_t partial;     /* some way to the call was not followed to a constant */
+    uint8_t by_name;     /* a[0] is a handle; its v is the address of the algorithm name it was opened with (SPEC D81) */
     qs_df_arg a[QS_DF_ARGS];
 } qs_df_call;
 typedef struct qs_df_import { uint32_t slot_rva; uint8_t api; } qs_df_import;
@@ -83,6 +95,9 @@ void qs_df_args(const qs_df *d, int tail, qs_df_call *c);
 
 /* Arguments that qs_df_meaning reads: bits; *primary: those that name the algorithm, in the order to try. */
 uint32_t qs_df_wanted(uint32_t api, uint8_t primary[2]);
+int qs_df_opens(uint32_t api);       /* writes a handle for the algorithm named by argument 1 to the variable of argument 0 */
+int qs_df_takes_handle(uint32_t api); /* argument 0 is such a handle */
+int qs_df_size_behind(uint32_t api);  /* the argument that points to a key size, or -1 */
 /* A CNG algorithm name (bcrypt.h): 0 when it names no public-key algorithm. */
 int qs_df_named(const char *s, uint16_t *alg, uint16_t *bits);
 /* The arguments of an alternative value: a size may belong to another path. */
@@ -95,6 +110,7 @@ typedef struct qs_df_fact {
     uint16_t algorithm;  /* qs_algorithm, PUBLIC_KEY only */
     uint8_t writable;    /* the name was read from writable data: the program could change it */
     uint32_t bits;       /* key size passed, 0 = not known */
+    uint8_t any_format;  /* UNDETERMINED: the key format is known and can hold any algorithm; the key's data decides at run time */
 } qs_df_fact;
 const char *qs_df_api_name(uint32_t api); /* NULL past the end */
 qs_df_fact qs_df_meaning(qs_buf f, const qs_pe *pe, const qs_df_call *c);

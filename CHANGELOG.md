@@ -32,7 +32,12 @@ certificates, and whether a certificate with such a key was still signed with RS
 **Reports** in the terminal, HTML, JSON, CycloneDX 1.6 and SARIF 2.1.0: call graph, paths from the entry point,
 dependency map, comparison of two versions, build check with policy and baseline, inventory of several computers.
 
+**Easier to read:** the terminal and the HTML page first say what was found, how sure that is and what to do.
+
 **Fixed late in this version**
+- The algorithm or key size passed to Windows key functions is now also found when it comes from another function or from
+  the key handle. Browsers and other very large programs are read in full.
+- The HTML page called Linux, macOS and key files "could not be analysed" when they simply had no finding.
 - Appending many copies of a pattern to a file could hide its other findings (the report failed, exit 3).
 - Export tables with a false entry count, and packed files that run into zero bytes, no longer take seconds.
 - Paths of 260 characters and more are scanned. `--recurse` also takes `.pyd`, `.node`, `.ocx` and other program files.

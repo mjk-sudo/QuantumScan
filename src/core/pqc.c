@@ -322,9 +322,16 @@ void qs_pqc_print(FILE *f, const char *report_json, size_t len) {
     qs_jv d;
     if (!f || !report_json || qs_jv_parse(&d, report_json, len, 0) != 0) return;
     uint32_t pa = qs_jv_get(&d, 0, "pqc_assessment"), fs = pa ? qs_jv_get(&d, pa, "findings") : 0;
-    if (fs && d.v[fs].count) fputs("  post-quantum assessment (NIST IR 8547; static evidence, the file is never run):\n", f);
+    if (fs && d.v[fs].count) fputs("  what to replace, and by when (NIST IR 8547):\n", f);
     for (uint32_t x = fs ? d.v[fs].first : 0; x; x = d.v[x].next) {
         span al = sp(&d, qs_jv_get(&d, x, "algorithm"));
+        uint32_t pp = qs_jv_get(&d, x, "parameters");
+        int said = 0; /* the same algorithm again, with nothing new */
+        for (uint32_t y = d.v[fs].first; y != x && !said && !(pp && d.v[pp].count); y = d.v[y].next) {
+            span o = sp(&d, qs_jv_get(&d, y, "algorithm"));
+            said = o.n == al.n && memcmp(o.p, al.p, al.n) == 0;
+        }
+        if (said) continue;
         fprintf(f, "    %-22.*s ", (int)al.n, al.p);
         uint32_t ro = qs_jv_get(&d, x, "roles"), re = qs_jv_get(&d, x, "roles_evidenced");
         int k = 0;
@@ -335,26 +342,25 @@ void qs_pqc_print(FILE *f, const char *report_json, size_t len) {
                 span t = sp(&d, z);
                 named = t.n == s.n && memcmp(t.p, s.p, s.n) == 0;
             }
-            fprintf(f, "%s%.*s%s", k ? " or " : "", (int)s.n, s.p, named ? " (named in evidence)" : "");
+            fprintf(f, "%s%.*s%s", k ? " or " : "", (int)s.n, s.p, named ? " (the evidence names it)" : "");
         }
-        uint32_t pp = qs_jv_get(&d, x, "parameters");
         k = 0;
         for (uint32_t y = pp ? d.v[pp].first : 0; y; y = d.v[y].next, k++) {
             span s = sp(&d, qs_jv_get(&d, y, "name"));
             uint32_t b = qs_jv_get(&d, y, "classical_security_bits"), ap = qs_jv_get(&d, y, "approximate");
             uint32_t rl = qs_jv_get(&d, y, "strength_relation");
-            fprintf(f, "%s%.*s %s%llu-bit", k ? ", " : " | ", (int)s.n, s.p, ap && d.v[ap].type == QS_JV_TRUE ? "~" : !rl ? "" : qs_jv_str_is(&d, rl, "at least") ? ">=" : "<=",
+            fprintf(f, "%s%.*s %s%llu-bit", k ? ", " : "; ", (int)s.n, s.p, ap && d.v[ap].type == QS_JV_TRUE ? "~" : !rl ? "" : qs_jv_str_is(&d, rl, "at least") ? ">=" : "<=",
                     (unsigned long long)(b ? d.v[b].u : 0));
         }
         uint32_t n = qs_jv_get(&d, x, "nist_ir_8547"), li = n ? qs_jv_get(&d, n, "listed") : 0;
-        if (qs_jv_get(&d, x, "already_disallowed")) fputs(" | NIST: already disallowed (below 112-bit)", f);
-        else if (li && d.v[li].type == QS_JV_TRUE) fputs(" | NIST: deprecated after 2030, disallowed after 2035", f);
-        else fputs(" | NIST IR 8547: not named; OMB M-26-15: quantum-vulnerable", f);
+        if (qs_jv_get(&d, x, "already_disallowed")) fputs("\n                           NIST: already disallowed (below 112-bit)", f);
+        else if (li && d.v[li].type == QS_JV_TRUE) fputs("\n                           NIST: deprecated after 2030, disallowed after 2035", f);
+        else fputs("\n                           NIST IR 8547 does not name it; OMB M-26-15: quantum-vulnerable", f);
         uint32_t h = qs_jv_get(&d, x, "harvest_now_decrypt_later");
         span hs = sp(&d, h);
-        if (hs.n >= 7 && memcmp(hs.p, "applies", 7) == 0) fputs(hs.n > 8 && hs.p[8] == 'i' ? " | HNDL if key exchange" : " | HNDL risk", f);
+        if (hs.n >= 7 && memcmp(hs.p, "applies", 7) == 0) fputs(hs.n > 8 && hs.p[8] == 'i' ? "\n                           if it agrees keys: data recorded today can be decrypted later" : "\n                           data recorded today can be decrypted later", f);
         uint32_t rw = qs_jv_get(&d, x, "replace_with");
-        fputs(" | use", f);
+        fputs("\n                           use", f);
         k = 0;
         for (uint32_t y = rw ? d.v[rw].first : 0; y; y = d.v[y].next, k++) {
             span s = sp(&d, y);

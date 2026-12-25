@@ -7,6 +7,7 @@
  *   IMAGE_TLS_DIRECTORY64: AddressOfCallBacks is the ULONGLONG at +24 (a VA), pointing to a
  *     zero-terminated array of callback VAs.
  * All input is hostile: every RVA is range-checked, every read goes through the PE mapper. */
+#include "qs/model.h" /* before pe_tables.h: both define QS_STR_NONE */
 #include "qs/code.h"
 
 #include <stdlib.h>
@@ -23,7 +24,7 @@
 #define MAX_TLS_CALLBACKS 64u
 
 qs_code_limits qs_code_limits_default(void) {
-    qs_code_limits l = {40000000ull, 8000000u, 4000000u};
+    qs_code_limits l = {160000000ull, 32000000u, 16000000u};
     return l;
 }
 
@@ -68,6 +69,8 @@ typedef struct ctx {
     uint32_t n_edge, cap_edge;
     int edges_lost;
     uint32_t df_steps;          /* instructions left for following values */
+    struct open_call { uint32_t rva; uint64_t global; } *open; /* calls that open an algorithm handle, by RVA (SPEC D81); global: address of the variable, 0 = on the stack */
+    uint32_t n_open;
     uint32_t *imm_ptr;          /* addresses seen as immediates (possible function pointers) */
     uint32_t n_imm_ptr, cap_imm_ptr;
 } ctx;
@@ -772,6 +775,16 @@ static int before(const ctx *c, const exec_sec *s, uint32_t off) {
     return found == 16 ? 0 : found;
 }
 
+static const struct open_call *open_at(const ctx *c, uint32_t rva) {
+    uint32_t lo = 0, hi = c->n_open;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (c->open[mid].rva < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < c->n_open && c->open[lo].rva == rva ? &c->open[lo] : NULL;
+}
+
 /* The state just before off, from the start of its straight run (*start). across: off itself may be entered
  * from elsewhere, look at the way that falls through. Returns the instructions followed, or -1. */
 static int run_to(ctx *c, const exec_sec *s, uint32_t off, int across, qs_df *d, uint32_t *start) {
@@ -789,7 +802,11 @@ static int run_to(ctx *c, const exec_sec *s, uint32_t off, int across, qs_df *d,
     qs_df_init(d, c->is32, c->f, c->pe);
     while (n) {
         if (!decode_at(c, s, at, &j)) return -1;
+        const int opens = (j.kind == QS_X86_K_CALL || j.kind == QS_X86_K_CALL_IND) && open_at(c, s->va + at);
+        const qs_df_val var = opens ? qs_df_first_arg(d, 0) : (qs_df_val){0, 0};
         qs_df_step(d, &j, c->f.ptr + s->file_lo + at, c->pe->image_base + s->va + at + j.ilen);
+        if (opens) qs_df_opened(d, var, s->va + at);
+        else if (j.kind == QS_X86_K_CALL && j.rel_size) qs_df_returned(d, s->va + at + j.ilen + (uint32_t)j.rel);
         at += len[--n];
     }
     return ran;
@@ -798,34 +815,79 @@ static int run_to(ctx *c, const exec_sec *s, uint32_t off, int across, qs_df *d,
 /* SPEC D45: the constants that place `loc` can hold at `at`, over every way there */
 #define DF_NODES 64u
 #define DF_VALUES 6u
-typedef struct df_set { uint64_t v[DF_VALUES]; uint32_t n; int partial; } df_set;
-typedef struct df_node { uint32_t at; qs_df_loc l; } df_node;
+typedef struct df_set { uint64_t v[DF_VALUES]; uint8_t tag[DF_VALUES]; uint32_t n; int partial; } df_set; /* tag: 0 a constant, else 4 or 5 of qs_df_trace */
+typedef struct df_node { uint32_t at, fn; qs_df_loc l; } df_node; /* fn: inside this called function (SPEC D81), 0 = none */
 
-static void value_add(df_set *r, uint64_t v) {
+static void value_add(df_set *r, uint64_t v, uint8_t tag) {
     for (uint32_t i = 0; i < r->n; i++)
-        if (r->v[i] == v) return;
+        if (r->v[i] == v && r->tag[i] == tag) return;
     if (r->n == DF_VALUES) r->partial = 1;
-    else r->v[r->n++] = v;
+    else r->v[r->n] = v, r->tag[r->n++] = tag;
 }
 
-static void node_add(df_node *q, uint32_t *n, df_set *r, uint32_t at, const qs_df_loc *l) {
+static void node_add(df_node *q, uint32_t *n, df_set *r, uint32_t at, uint32_t fn, const qs_df_loc *l) {
     for (uint32_t i = 0; i < *n; i++) /* a loop: what comes round it is covered by the other ways in */
-        if (q[i].at == at && q[i].l.slot == l->slot && q[i].l.reg == l->reg && q[i].l.low == l->low && q[i].l.off == l->off && q[i].l.add == l->add) return;
+        if (q[i].at == at && q[i].fn == fn && q[i].l.slot == l->slot && q[i].l.reg == l->reg && q[i].l.low == l->low && q[i].l.off == l->off &&
+            q[i].l.add == l->add && q[i].l.size == l->size) return;
     if (*n == DF_NODES) r->partial = 1;
-    else q[(*n)++] = (df_node){at, *l};
+    else q[(*n)++] = (df_node){at, fn, *l};
 }
 
-static void follow(ctx *c, uint32_t at, const qs_df_loc *loc, df_set *r) {
+/* The function at RVA fn: a node at each of its RETs. A jump to another function goes on there: what that one returns is returned. */
+#define DF_FN_BLOCKS 256u
+#define DF_FN_INSNS 4096u
+static void returns_of(ctx *c, uint32_t fn, const qs_df_loc *l, df_node *q, uint32_t *n, df_set *r) {
+    uint32_t block[DF_FN_BLOCKS], nb = 1, insns = 0, found = 0;
+    block[0] = fn;
+    for (uint32_t b = 0; b < nb; b++) {
+        exec_sec *s = sec_of(c, block[b]);
+        for (uint32_t at = block[b];;) {
+            qs_x86_job j;
+            if (!s || at - s->va >= s->backed || !bit_get(s->seen, at - s->va) || insns++ == DF_FN_INSNS || c->df_steps == 0 || !decode_at(c, s, at - s->va, &j)) {
+                r->partial = 1;
+                break;
+            }
+            c->df_steps--;
+            if (j.kind == QS_X86_K_RET) { node_add(q, n, r, at, fn, l), found = 1; break; }
+            if (j.kind == QS_X86_K_STOP) break;
+            if (j.kind == QS_X86_K_JMP_IND) { r->partial = 1; break; }
+            uint32_t to = at + j.ilen;
+            if (j.kind == QS_X86_K_JMP || j.kind == QS_X86_K_JCC) {
+                uint32_t t = to + (uint32_t)j.rel, k = 0;
+                while (k < nb && block[k] != t) k++;
+                if (k == nb && nb == DF_FN_BLOCKS) r->partial = 1;
+                else if (k == nb) block[nb++] = t;
+                if (j.kind == QS_X86_K_JMP) break;
+            }
+            uint32_t k = 0;
+            while (k < nb && block[k] != to) k++;
+            if (k < nb) break; /* goes on in a block of its own */
+            at = to;
+        }
+    }
+    if (!found) r->partial = 1;
+}
+
+/* what qs_df_trace said about a run that starts at `start` */
+static void take(ctx *c, int got, uint64_t v, uint32_t start, uint32_t fn, const qs_df_loc *next, df_node *q, uint32_t *n, df_set *r) {
+    if (got == 1) value_add(r, v, 0);
+    else if (got == 2) node_add(q, n, r, start, fn, next);
+    else if (got == 3) returns_of(c, (uint32_t)v, next, q, n, r);
+    else if (got) value_add(r, v, (uint8_t)got);
+    else r->partial = 1;
+}
+
+static void follow(ctx *c, int first, uint64_t first_v, uint32_t at, const qs_df_loc *loc, df_set *r) {
     df_node q[DF_NODES];
     uint32_t n = 0;
     memset(r, 0, sizeof *r);
     if (c->edges_lost) { r->partial = 1; return; }
-    node_add(q, &n, r, at, loc);
+    take(c, first, first_v, at, 0, loc, q, &n, r);
     for (uint32_t i = 0; i < n; i++) {
         const df_node k = q[i];
         exec_sec *s = sec_of(c, k.at);
         uint32_t ways = 0, lo = 0, hi = c->n_edge;
-        if (!s) { r->partial = 1; continue; }
+        if (!s || (k.fn && k.at == k.fn)) { r->partial = 1; continue; } /* a parameter of the called function: which caller's is not kept */
         if (bit_get(s->entry, k.at - s->va)) r->partial = 1;
         while (lo < hi) {
             uint32_t mid = lo + (hi - lo) / 2;
@@ -846,6 +908,7 @@ static void follow(ctx *c, uint32_t at, const qs_df_loc *loc, df_set *r) {
                 p = sec_of(c, from);
                 if (!p || !decode_at(c, p, from - p->va, &j)) { r->partial = 1; continue; }
                 off = from - p->va, call = j.kind == QS_X86_K_CALL;
+                if (call && k.fn) { r->partial = 1; continue; }
                 if (call && l.reg == 4) { /* the callee's stack pointer is at the return address */
                     uint32_t w = c->is32 ? 4 : 8;
                     if (!l.slot || l.off < w || l.off > 0x1000) { r->partial = 1; continue; }
@@ -858,9 +921,7 @@ static void follow(ctx *c, uint32_t at, const qs_df_loc *loc, df_set *r) {
             c->df_steps -= ran < 0 || (uint32_t)ran + 1 > c->df_steps ? c->df_steps : (uint32_t)ran + 1;
             uint64_t v = 0;
             int got = ran < 0 ? 0 : qs_df_trace(&d, &l, call, &v, &next);
-            if (got == 1) value_add(r, v);
-            else if (got == 2) node_add(q, &n, r, p->va + start, &next);
-            else r->partial = 1;
+            take(c, got, v, p->va + start, k.fn, &next, q, &n, r);
         }
         if (!ways) r->partial = 1;
     }
@@ -871,7 +932,38 @@ static void df_put(ctx *c, const qs_df_call *k) {
     else c->out->df[c->out->n_df++] = *k;
 }
 
-static void one_call(ctx *c, const qs_code_call *k, uint8_t api) {
+/* SPEC D81: handles become the addresses of the algorithm names they were opened with (the calls of c->open are done, in o->df) */
+static void handle_names(ctx *c, const df_set *h, uint32_t n_opened, df_set *names) {
+    memset(names, 0, sizeof *names);
+    names->partial = h->partial;
+    for (uint32_t i = 0; i < h->n; i++) {
+        uint32_t hit = 0;
+        if (h->tag[i] == 5) names->partial = 1; /* a global variable: other code may write it too */
+        if (!h->tag[i]) { names->partial = 1; continue; }
+        for (uint32_t k = 0; k < c->n_open; k++) {
+            if (h->tag[i] == 4 ? c->open[k].rva != h->v[i] : c->open[k].global != h->v[i]) continue;
+            for (uint32_t e = 0; e < n_opened; e++) {
+                const qs_df_call *x = &c->out->df[e];
+                if (x->rva != c->open[k].rva) continue;
+                if (x->a[1].known) value_add(names, x->a[1].v, 0), hit = 1;
+                if (!x->a[1].known || x->partial) names->partial = 1;
+            }
+        }
+        if (!hit) names->partial = 1;
+    }
+}
+
+/* With no name or handle at all the call fails: it is not one of the algorithms. */
+static void drop_null(df_set *r) {
+    for (uint32_t i = 0; i < r->n && r->n > 1; i++)
+        if (!r->v[i] && !r->tag[i]) {
+            r->n--;
+            for (uint32_t k = i; k < r->n; k++) r->v[k] = r->v[k + 1], r->tag[k] = r->tag[k + 1];
+            return;
+        }
+}
+
+static void one_call(ctx *c, const qs_code_call *k, uint8_t api, uint32_t n_opened) {
     exec_sec *s = sec_of(c, k->from);
     qs_x86_job j;
     qs_df d;
@@ -891,25 +983,78 @@ static void one_call(ctx *c, const qs_code_call *k, uint8_t api) {
     memset(set, 0, sizeof set);
     for (uint32_t i = 0; i < QS_DF_ARGS; i++) {
         if (!(want >> i & 1) || call.a[i].known) continue;
-        qs_df_loc l = qs_df_arg_loc(c->is32, i, tail), next;
-        uint64_t v;
-        if (qs_df_trace(&d, &l, 1, &v, &next) != 2) continue;
-        follow(c, s->va + start, &next, &set[i]);
-        if (set[i].n == 1 && !set[i].partial) call.a[i].known = 1, call.a[i].v = set[i].v[0], call.followed = 1, set[i].n = 0;
+        qs_df_loc l = qs_df_arg_loc(c->is32, i, tail), next = {0};
+        uint64_t v = 0;
+        int got = qs_df_trace(&d, &l, 1, &v, &next);
+        if (got < 2) continue;
+        follow(c, got, v, s->va + start, &next, &set[i]);
+        if (i == prim[0] || i == prim[1]) drop_null(&set[i]);
+        if (i == 0 && qs_df_takes_handle(api) && set[i].n == 1 && !set[i].tag[0]) { /* a handle constant that names nothing new */
+            qs_df_call with = call;
+            with.a[0].known = 1, with.a[0].v = set[i].v[0];
+            if (qs_df_meaning(c->f, c->pe, &with).algorithm == qs_df_meaning(c->f, c->pe, &call).algorithm) { set[i].n = 0; continue; }
+        }
+        if (set[i].n == 1 && !set[i].partial && !set[i].tag[0]) call.a[i].known = 1, call.a[i].v = set[i].v[0], call.followed = 1, set[i].n = 0;
+    }
+    const int behind = qs_df_size_behind(api);
+    if (behind >= 0 && !call.a[behind].known && !call.a[behind].pointee_known) {
+        qs_df_loc next = {0};
+        uint64_t v = 0;
+        df_set size;
+        int got = qs_df_trace_pointee(&d, (uint32_t)behind, tail, &v, &next);
+        if (got == 2) {
+            follow(c, got, v, s->va + start, &next, &size);
+            if (size.n == 1 && !size.partial && !size.tag[0]) call.a[behind].pointee_known = 1, call.a[behind].pointee = (uint32_t)size.v[0], call.followed = 1;
+        }
+    }
+    if (qs_df_takes_handle(api) && !call.a[0].known && set[0].n) {
+        df_set names;
+        handle_names(c, &set[0], n_opened, &names);
+        const qs_df_fact f = qs_df_meaning(c->f, c->pe, &call); /* what the format of the key says alone */
+        if (names.n && (f.cls != QS_DF_PUBLIC_KEY || (f.algorithm == QS_ALG_EC_UNSPECIFIED && !names.partial))) {
+            if (names.n > 1) qs_df_drop_size(&call);
+            call.followed = 1, call.partial = (uint8_t)names.partial, call.by_name = 1, call.a[0].known = 1;
+            for (uint32_t i = 0; i < names.n; i++) {
+                call.alt = (uint8_t)i, call.a[0].v = names.v[i];
+                df_put(c, &call);
+            }
+            return;
+        }
     }
     for (uint32_t p = 0; p < 2; p++) {
         if (prim[p] >= QS_DF_ARGS || call.a[prim[p]].known || !set[prim[p]].n) continue;
         const df_set *r = &set[prim[p]];
+        uint32_t plain = 0;
+        for (uint32_t i = 0; i < r->n; i++) plain += !r->tag[i];
+        if (!plain) continue;
         qs_df_drop_size(&call);
-        call.followed = 1, call.partial = (uint8_t)r->partial;
+        call.followed = 1, call.partial = (uint8_t)(r->partial || plain < r->n);
         call.a[prim[p]].known = 1;
-        for (uint32_t i = 0; i < r->n; i++) {
-            call.alt = (uint8_t)i, call.a[prim[p]].v = r->v[i];
+        for (uint32_t i = 0, k2 = 0; i < r->n; i++) {
+            if (r->tag[i]) continue;
+            call.alt = (uint8_t)k2++, call.a[prim[p]].v = r->v[i];
             df_put(c, &call);
         }
         return;
     }
     df_put(c, &call);
+}
+
+static int open_cmp(const void *a, const void *b) {
+    uint32_t x = ((const struct open_call *)a)->rva, y = ((const struct open_call *)b)->rva;
+    return x < y ? -1 : x > y;
+}
+#define DF_OPEN_MAX 1024u
+static void note_open(ctx *c, const qs_code_call *k) {
+    exec_sec *s = sec_of(c, k->from);
+    qs_df d;
+    uint32_t start;
+    if (k->kind == QS_CCALL_JMP || k->kind == QS_CCALL_JMP_MEM || !s || c->n_open == DF_OPEN_MAX) return;
+    if (!c->open) c->open = (struct open_call *)malloc(DF_OPEN_MAX * sizeof *c->open);
+    if (!c->open) { c->nomem = 1; return; }
+    if (run_to(c, s, k->from - s->va, 0, &d, &start) < 0) return;
+    const qs_df_val p = qs_df_first_arg(&d, 0);
+    c->open[c->n_open++] = (struct open_call){k->from, p.base ? 0 : p.v};
 }
 
 static void watched_calls(ctx *c) {
@@ -924,7 +1069,8 @@ static void watched_calls(ctx *c) {
     qs_df_import *th = (qs_df_import *)malloc(((size_t)o->n_calls + 1) * sizeof *th); /* thunks: JMP [slot] */
     o->df = (qs_df_call *)malloc(QS_DF_MAX_CALLS * sizeof *o->df);
     if (!th || !o->df) { free(th); c->nomem = 1; return; }
-    for (int pass = 0; pass < 2; pass++) {
+    uint32_t n_opened = 0;
+    for (int pass = 0; pass < 3; pass++) { /* import thunks; calls that open a handle; the others */
         for (uint32_t i = 0; i < o->n_calls; i++) {
             const qs_code_call *k = &o->calls[i];
             int mem = k->kind == QS_CCALL_CALL_MEM || k->kind == QS_CCALL_JMP_MEM;
@@ -934,7 +1080,14 @@ static void watched_calls(ctx *c) {
                                   : nt ? (const qs_df_import *)bsearch(&key, th, nt, sizeof key, thunk_cmp) : NULL;
             if (!h) continue;
             if (!pass) th[nt++] = (qs_df_import){k->from, h->api};
-            else one_call(c, k, h->api);
+            else if (qs_df_opens(h->api) == (pass == 1)) {
+                if (pass == 1) note_open(c, k);
+                one_call(c, k, h->api, n_opened);
+            }
+        }
+        if (pass == 1) {
+            n_opened = o->n_df;
+            if (c->n_open > 1) qsort(c->open, c->n_open, sizeof *c->open, open_cmp);
         }
         if (!pass && nt > 1) qsort(th, nt, sizeof *th, thunk_cmp);
     }
@@ -1072,6 +1225,7 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
     free(c.tabs);
     free(c.imm_ptr);
     free(c.edge);
+    free(c.open);
     if (c.nomem) {
         qs_code_free(out);
         return QS_RC_NO_MEMORY;

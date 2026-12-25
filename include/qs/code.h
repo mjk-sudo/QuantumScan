@@ -119,9 +119,9 @@ typedef struct qs_code_result {
 } qs_code_result;
 
 typedef struct qs_code_limits {
-    uint64_t max_insns;  /* default 40,000,000 */
-    uint32_t max_refs;   /* default 8,000,000 */
-    uint32_t max_relocs; /* default 4,000,000 */
+    uint64_t max_insns;  /* default 160,000,000 */
+    uint32_t max_refs;   /* default 32,000,000 */
+    uint32_t max_relocs; /* default 16,000,000 */
     const uint64_t *imm_watch; /* SPEC D23: immediate values to record (NULL = none) */
     uint32_t n_imm_watch;      /* at most 64 */
     int find_bignum;           /* fill bn; 2 = also every loop with a multiply (qs-pedump) */

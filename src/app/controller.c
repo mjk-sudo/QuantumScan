@@ -327,6 +327,27 @@ static char *failed_report(const db_ctx *dc, const char *reason, qs_cov_reason c
     return out;
 }
 
+/* SPEC D81: plain words for the codes of a report */
+static const char *say(const char *code) {
+    static const char *const W[][2] = {
+        {"EC_UNSPECIFIED", "elliptic curve (kind not stated)"}, {"CURVE25519_UNSPECIFIED", "Curve25519 (X25519 or Ed25519)"}, {"FFDH", "Diffie-Hellman"},
+        {"API_DEPENDENCY", "calls the operating system or another library for it"}, {"IMPLEMENTATION", "contains code for it"},
+        {"KEY_MATERIAL", "contains a key"}, {"CERTIFICATE", "contains a certificate"}, {"PROTOCOL_CONFIG", "protocol setting"},
+        {"POTENTIALLY_REACHABLE", "code reached from the start of the program or its exports uses it"},
+        {"REFERENCED", "code uses it, but no path to that code was found"},
+        {"NO_REFERENCE_FOUND", "no code that uses it was found (no proof that it is unused)"},
+        {"STRING_ANSI", "text"}, {"STRING_UTF16", "text"}, {"BYTE_PATTERN", "known bytes"}, {"CALL_ARGUMENT", "call"}, {"IMPORT", "imports"},
+        {"DELAY_IMPORT", "imports"}, {"EXPORT", "exports"}, {"SYMBOL", "function"}, {"CODE_PATTERN", "code"}, {"BUILT_STRING", "hidden text"},
+        {"CLR_CALL", ".NET call"}, {"CLR_TYPEREF", ".NET type"}, {"CLR_TYPEDEF", ".NET type"}, {"JAVA_CALL", "Java call"}, {"GO_FUNCTION", "Go function"},
+        {"PACKED_CONFIRMED", "the file is packed"}, {"PACKED_SUSPECTED", "the file looks packed"}, {"OPAQUE", "encrypted or in an unknown form"},
+        {"UNKNOWN_INSTR", "some instructions were not recognised"}, {"UNRESOLVED_INDIRECT", "some jumps could not be followed"},
+        {"ARCH_UNSUPPORTED", "this processor type is not supported"}, {"MALFORMED", "damaged or unusual here"}, {"BUDGET_EXHAUSTED", "a work limit was reached"},
+        {"NOT_IMPLEMENTED", "this version cannot read it"}};
+    for (size_t i = 0; i < _countof(W); i++)
+        if (strcmp(code, W[i][0]) == 0) return W[i][1];
+    return code;
+}
+
 static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
     char alg[32], ac[32], oc[16], st[16], re[32], rt[16];
     qs_jv_str_copy(d, qs_jv_get(d, f, "algorithm"), alg, sizeof alg);
@@ -344,7 +365,8 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
     uint32_t evs = qs_jv_get(d, f, "evidence");
     uint32_t nev = evs ? d->v[evs].count : 0;
     (void)rt; /* always NOT_TESTED: the file is never run (stated once, below the results) */
-    fprintf(g_human, "    %-10s %-15s %-15s %-8s evidence=%-3u reach=%s\n", oc, ac, alg, st, nev, re);
+    int keys = strcmp(ac, "KEY_MATERIAL") == 0;
+    fprintf(g_human, "    %-10s %-22s %s\n               %s; %u piece(s) of evidence, %s\n", oc, say(alg), keys ? "contains a key" : say(ac), say(re), nev, st);
     uint32_t shown = 0;
     for (uint32_t e = evs ? d->v[evs].first : 0; e && shown < 3; e = d->v[e].next, shown++) {
         if (d->v[e].type != QS_JV_INT) continue;
@@ -368,14 +390,14 @@ static void print_finding(const qs_jv *d, uint32_t f, uint32_t ev_arr) {
                 }
                 qs_jv_str_copy(d, qs_jv_get(d, x, "kind"), kind, sizeof kind);
                 uint32_t loc = qs_jv_get(d, x, "location"), fo = qs_jv_get(d, loc, "file_offset");
-                fprintf(g_human, strcmp(kind, "BUILT_STRING") == 0 ? "        %-13s \"%s\" written by the function at file offset 0x%llX (not stored as text)\n"
-                                                                     : "        %-13s \"%s\" at file offset 0x%llX\n", kind, text,
+                fprintf(g_human, strcmp(kind, "BUILT_STRING") == 0 ? "               - %s \"%s\" written by the function at file offset 0x%llX (not stored as text)\n"
+                                                                     : "               - %s \"%s\" at file offset 0x%llX\n", strcmp(kind, "KEY_MATERIAL") == 0 ? "key" : say(kind), text,
                         fo && d->v[fo].type == QS_JV_INT ? (unsigned long long)d->v[fo].u : 0ull);
                 break;
             }
         }
     }
-    if (nev > 3) fprintf(g_human, "        ... %u more\n", nev - 3);
+    if (nev > 3) fprintf(g_human, "               - %u more\n", nev - 3);
 }
 
 /* SPEC D48 */
@@ -539,8 +561,11 @@ static void print_calls(const qs_report_view *v) {
     uint32_t n = 0, more = 0, l = qs_jv_get(d, v->calls, "listed");
     uint64_t all = d->v[qs_jv_get(d, v->calls, "calls")].u;
     if (!all) return;
-    fprintf(g_human, "  calls to key functions (Windows, OpenSSL): %llu (%llu pass another algorithm, %llu not determined)\n", (unsigned long long)all,
-            (unsigned long long)d->v[qs_jv_get(d, v->calls, "other_algorithm")].u, (unsigned long long)d->v[qs_jv_get(d, v->calls, "undetermined")].u);
+    char some[80] = "";
+    const uint32_t af = qs_jv_get(d, v->calls, "any_format");
+    if (af && d->v[af].u) snprintf(some, sizeof some, ", %llu of these take a key of any algorithm", (unsigned long long)d->v[af].u);
+    fprintf(g_human, "  calls to key functions (Windows, OpenSSL): %llu (%llu pass another algorithm, %llu not determined%s)\n", (unsigned long long)all,
+            (unsigned long long)d->v[qs_jv_get(d, v->calls, "other_algorithm")].u, (unsigned long long)d->v[qs_jv_get(d, v->calls, "undetermined")].u, some);
     for (uint32_t s = d->v[l].first; s; s = d->v[s].next) {
         uint32_t a = qs_jv_get(d, s, "algorithm"), k = qs_jv_get(d, s, "key_bits"), i = 0;
         char alg[32] = "algorithm not determined";
@@ -560,7 +585,7 @@ static void print_calls(const qs_report_view *v) {
         char size[32] = "", way[64] = "";
         if (row[i].path) snprintf(way, sizeof way, " (%llu of them on some path through the code)", (unsigned long long)row[i].path);
         if (row[i].bits) snprintf(size, sizeof size, ", %llu bits", (unsigned long long)row[i].bits);
-        fprintf(g_human, "    passes %s%s in %llu call(s)%s, first at RVA 0x%llX\n", row[i].alg, size, (unsigned long long)row[i].n, way,
+        fprintf(g_human, "    passes %s%s in %llu call(s)%s, first at RVA 0x%llX\n", strcmp(row[i].alg, "EC_UNSPECIFIED") == 0 ? "an elliptic-curve algorithm" : row[i].alg, size, (unsigned long long)row[i].n, way,
                 (unsigned long long)row[i].rva);
     }
     if (more) fprintf(g_human, "    ... %u more in the JSON report\n", more);
@@ -569,6 +594,24 @@ static void print_calls(const qs_report_view *v) {
 static void print_human(const qs_report_view *v, const char *reason) {
     const qs_jv *d = &v->doc;
     uint32_t c = v->canonical;
+    for (int pass = 0; pass < 2 && v->exit_class != 3; pass++) { /* first the answer, in words */
+        uint32_t fs = qs_jv_get(d, c, "findings"), n = 0;
+        for (uint32_t f = fs ? d->v[fs].first : 0; f; f = d->v[f].next) {
+            char a[32], b[32];
+            int again = 0;
+            if (qs_jv_str_is(d, qs_jv_get(d, f, "outcome"), "SUPPORTED") != !pass) continue;
+            qs_jv_str_copy(d, qs_jv_get(d, f, "algorithm"), a, sizeof a);
+            for (uint32_t g = d->v[fs].first; g != 0 && !again; g = d->v[g].next) { /* named already, or named above as found */
+                int sup = qs_jv_str_is(d, qs_jv_get(d, g, "outcome"), "SUPPORTED");
+                if (g == f || (g > f && !(pass && sup)) || (!pass && !sup)) continue;
+                qs_jv_str_copy(d, qs_jv_get(d, g, "algorithm"), b, sizeof b);
+                again = strcmp(a, b) == 0;
+            }
+            if (!again) fprintf(g_human, "%s%s", n++ ? ", " : pass ? "  possible, use not shown: " : "  FOUND, a quantum computer could break it: ", say(a));
+        }
+        if (n) fputc('\n', g_human);
+        else if (!pass) fprintf(g_human, "  no clear evidence of cryptography that a quantum computer could break%s\n", v->exit_class == 2 ? " in the part that was read" : " (no proof that there is none)");
+    }
     fprintf(g_human, "  result: %s%s%s   exit class %d   evidence %u   findings %u (%u SUPPORTED)\n", v->result,
             reason ? " / " : "", reason ? reason : "", v->exit_class, v->n_evidence, v->n_findings, v->n_supported);
     uint32_t fi = qs_jv_get(d, c, "findings"), ev = qs_jv_get(d, c, "evidence");
@@ -582,7 +625,7 @@ static void print_human(const qs_report_view *v, const char *reason) {
         qs_jv_str_copy(d, qs_jv_get(d, s, "stage"), stg, sizeof stg);
         qs_jv_str_copy(d, qs_jv_get(d, s, "status"), st, sizeof st);
         qs_jv_str_copy(d, qs_jv_get(d, s, "reason"), rs, sizeof rs);
-        fprintf(g_human, "    coverage: %s %s (%s)\n", stg, st, rs);
+        fprintf(g_human, "    coverage: %s %s (%s)\n", stg, st, say(rs));
     }
     if (qs_jv_str_is(d, qs_jv_get(d, c, "file_format"), "ARCHIVE") && cov) { /* SPEC D58: what is inside and what was not read */
         char dt[320];
@@ -710,7 +753,7 @@ static void brief(const qs_report_view *v, const char *result, const char *path,
             if ((seen_s | seen_w) >> t & 1) continue;
             char *l = s ? sup : weak;
             size_t n = strlen(l);
-            snprintf(l + n, sizeof sup - n, "%s%s", n ? ", " : "", a);
+            snprintf(l + n, sizeof sup - n, "%s%s", n ? ", " : "", say(a));
             if (s) seen_s |= 1u << t, g_tally[t].sup++;
             else seen_w |= 1u << t, g_tally[t].weak++;
         }
@@ -1757,8 +1800,8 @@ int wmain(int argc, wchar_t **argv) {
     }
     if (g_nul) {
         fclose(g_nul), g_nul = NULL;
-        fprintf(g_human, "\nfiles per algorithm           SUPPORTED   weak evidence only\n");
-        for (uint32_t k = 0; k < g_tallied; k++) fprintf(g_human, "  %-24s %10u %20u\n", g_tally[k].alg, g_tally[k].sup, g_tally[k].weak);
+        fprintf(g_human, "\nfiles per algorithm                clear evidence   weak evidence only\n");
+        for (uint32_t k = 0; k < g_tallied; k++) fprintf(g_human, "  %-32s %14u %20u\n", say(g_tally[k].alg), g_tally[k].sup, g_tally[k].weak);
         fprintf(g_human, "%u file(s) without a finding are not listed above. --verbose prints the details of every file.\n", g_quiet);
     }
     if (in.empty) fprintf(g_human, "note: %u empty file(s) skipped\n", in.empty);

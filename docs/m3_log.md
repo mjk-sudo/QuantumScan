@@ -818,3 +818,14 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - **Trying the package on a real 229 MB Inno Setup installer (Cursor, 21,080 files)** showed an error of ours: when members were fetched, every file counted towards the limit of 20,000 members, so two intact programs at the end were reported as ARCHIVE_MEMBER_DAMAGED. Corrected, with a test that fails without it. Now 56 programs and keys: 0 failed; the 235 MB main program is PARTIAL, because it exceeds the limit of 40 million instructions (85% of its code decoded), and is listed as `file1`, since its name was not found.
 - Release 58 of 58 and ASan 64 of 64 (without test_key_forms) on dc1a8bd; after the correction Debug 65 of 65 again.
 - 30 minutes of the version before the correction for large installers (dc1a8bd): fuzz_pe 130,296 inputs (72/s), fuzz_zip 3,752,721 inputs (2083/s), fuzz_worker_proto 27,520,646 inputs (15280/s); 0 crashes.
+
+## 2026-12-25: surer answers, plainer reports (D81)
+
+- **Data flow:** the same 570 Windows files, 2,014 calls. Public-key algorithm known in 538 (before: 508), only a key size in 28 (37), another algorithm in 854 (814), not determined in 594, 29% (655, 33%). 70 of the 594 import a key in a format that serves every algorithm. No earlier claim was lost without a more exact one in its place.
+- **Checked against dumpbin's text:** direct claims 462 of 463 agree; the other one (BioIso.exe) was looked at before and is right. Followed claims: 155 of 161 agree with `tools/check_calls_paths.py`, which now follows results of functions and key handles too. The other six were read by hand: all right, the checker does not know an address that was copied to another register. Programs with known answers (corpus/calls): 48 of 48 in six builds.
+- **Large programs:** Code.exe (227 MB), chrome.dll and msedge.dll are COMPLETE, before PARTIAL. msedge.dll takes 79 s.
+- 380-file regression: the same 8 differences as D62. Corpus 48 of 48.
+- **Page and terminal** (looked at in a browser, 140 reports, also at phone width, and an inventory): answer first, codes in small print. Found on the way: files without PE tables (Linux, keys) were called "could not be analysed" when they had no finding; the list of files now puts files with findings first. A first draft gave DSA the dates of NIST IR 8547, which does not name it; corrected before the commit.
+- Planted bugs: 18 of 29 caught after more tests. Most of the other 11 are checked twice or only limit work.
+- Debug 65 of 65, Release 58 of 58, ASan 64 of 64. The command-line test passes 202 of 202.
+- Fuzzing, 60 s: fuzz_pe 1,806, fuzz_zip 20,736, fuzz_worker_proto 134,870 inputs, 0 new crashes (other work ran at the same time).

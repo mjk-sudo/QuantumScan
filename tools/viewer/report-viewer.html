@@ -30,13 +30,14 @@
   html, body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 var(--sans); }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .app { display: grid; grid-template-columns: 270px 1fr; min-height: 100vh; }
-  @media (max-width: 760px) { .app { grid-template-columns: 1fr; } }
+  @media (max-width: 760px) { .app { grid-template-columns: minmax(0, 1fr); } }
   .app > * { min-width: 0; } /* long hashes and paths must wrap, not widen the grid */
   .meta span, .lede, .verdict, ul.ev span { overflow-wrap: anywhere; }
 
   /* ---- file list ---- */
   aside { border-right: 1px solid var(--rule); padding: 20px 16px; }
   @media (max-width: 760px) { aside { border-right: 0; border-bottom: 1px solid var(--rule); } }
+  @media (min-width: 761px) { aside { position: sticky; top: 0; height: 100vh; overflow-y: auto; } } /* a long list scrolls on its own */
   aside h1 { font-size: 19px; font-weight: 600; margin: 0 0 4px; letter-spacing: .01em; }
   aside p.lede { color: var(--ink-2); font-size: 13px; margin: 0 0 16px; }
   .load { display: block; border: 1.5px dashed var(--ink-2); border-radius: 6px; padding: 14px 12px;
@@ -93,7 +94,17 @@
   .finding { border-top: 1px solid var(--rule); padding: 12px 0; display: grid; grid-template-columns: 150px 1fr; gap: 4px 20px; }
   .finding:last-child { border-bottom: 1px solid var(--rule); }
   @media (max-width: 760px) { .finding { grid-template-columns: 1fr; } }
-  .alg { font-size: 22px; font-weight: 600; line-height: 1.1; }
+  .alg { font-size: 22px; font-weight: 600; line-height: 1.1; overflow-wrap: anywhere; }
+  .alg.long { font-size: 17px; line-height: 1.2; }
+  .fdesc .code { margin-top: 6px; font-size: 12px; }
+  .fdesc details { margin-top: 4px; }
+  dl.sum { display: grid; grid-template-columns: 150px 1fr; gap: 10px 20px; margin: 0; padding: 14px 16px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+  dl.sum dt { color: var(--ink-2); font-size: 13px; line-height: 1.75; }
+  dl.sum dd { margin: 0; max-width: 72ch; }
+  dl.sum ul { margin: 0; padding-left: 18px; }
+  dl.sum li + li { margin-top: 6px; }
+  .sum-sup { color: var(--supported); font-weight: 600; }
+  @media (max-width: 760px) { dl.sum { grid-template-columns: 1fr; gap: 2px; } dl.sum dd { margin-bottom: 10px; } }
   .outcome { font-size: 13px; font-weight: 600; }
   .outcome.SUPPORTED { color: var(--supported); }
   .outcome.UNRESOLVED { color: var(--unresolved); }
@@ -101,7 +112,7 @@
   .fdesc { max-width: 70ch; }
   .fdesc .dims { color: var(--ink-2); font-size: 13px; }
   ul.ev { list-style: none; padding: 0; margin: 6px 0 0; font-size: 14px; }
-  ul.ev li { display: grid; grid-template-columns: 120px 1fr; gap: 10px; padding: 2px 0; }
+  ul.ev li { display: grid; grid-template-columns: 84px 1fr; gap: 10px; padding: 2px 0; }
   ul.ev .off { font-family: var(--mono); color: var(--ink-2); font-size: 13px; }
   .none { color: var(--ink-2); }
 
@@ -142,6 +153,7 @@
   .stats { display: flex; flex-wrap: wrap; gap: 12px 36px; margin-top: 22px; }
   .stat b { display: block; font-size: 34px; font-weight: 600; line-height: 1; }
   .stat span { display: block; font-size: 13px; color: var(--ink-2); max-width: 22ch; margin-top: 4px; }
+  div + p.note, details + p.note { margin-top: 24px; }
   p.note { font-size: 13px; color: var(--ink-2); max-width: 80ch; margin: 0 0 8px; }
   .ovbtn { all: unset; display: block; width: 100%; padding: 8px 10px; margin-top: 14px; border-radius: 4px; cursor: pointer;
            font-size: 14px; font-weight: 600; border: 1px solid var(--rule); box-sizing: border-box; }
@@ -183,25 +195,64 @@ const hex = n => "0x" + Number(n).toString(16).toUpperCase();
 const isObj = o => o !== null && typeof o === "object" && !Array.isArray(o);
 const arr = a => Array.isArray(a) ? a : [];
 
-/* Exit classes: the CLI contract (docs/SPEC.md §3.2). */
-const EXIT_TEXT = {
-  0: "Analysis complete. No SUPPORTED finding in what was analysed. This does not mean the file has no cryptography.",
-  1: "Analysis complete. At least one SUPPORTED finding of quantum-vulnerable public-key cryptography.",
-  2: "Analysis partial. Some parts of the file were not analysed, so the findings are incomplete.",
-  3: "Analysis failed, or the file type is not supported. No conclusion can be drawn.",
-};
+/* SPEC D81: plain words first; the code of the JSON report stays beside them in small print. */
+const ALG_SAY = { EC_UNSPECIFIED: "Elliptic curve (kind not stated)", CURVE25519_UNSPECIFIED: "Curve25519 (X25519 or Ed25519)", FFDH: "Diffie-Hellman", ED25519: "Ed25519", ED448: "Ed448" };
+const sayAlg = a => ALG_SAY[a] || a;
+const SURE = { SUPPORTED: "Clear evidence", CONFLICTED: "Evidence conflicts", UNRESOLVED: "Possible" };
+const STRONG = { STRONG: "strong", MODERATE: "moderate", WEAK: "weak", NONE: "no" };
+const EV_SAY = { IMPORT: "Imported function", DELAY_IMPORT: "Imported function", BOUND_IMPORT: "Imported library", EXPORT: "Exported function", FORWARDER: "Forwarded function",
+  STRING_ANSI: "Text in the file", STRING_UTF16: "Text in the file", BYTE_PATTERN: "Known bytes", DER_OBJECT: "Encoded identifier", AUTHENTICODE: "File signature",
+  KEY_MATERIAL: "Key", PACKING_INDICATOR: "Sign of packing", CODE_REFERENCE: "Code that refers to it", CODE_IMMEDIATE: "Number in the code", CLR_TYPEREF: ".NET type it uses",
+  CLR_TYPEDEF: ".NET type inside", CLR_CALL: ".NET call", CALL_ARGUMENT: "Call", BUILT_STRING: "Hidden text", GO_FUNCTION: "Go function", SYMBOL: "Function name", JAVA_CALL: "Java call", CODE_PATTERN: "Code pattern" };
+const STAGE_SAY = { HEADERS: "File headers", IMPORTS: "Imported functions", DELAY_IMPORTS: "Imported functions, loaded on demand", BOUND_IMPORTS: "Bound imports", EXPORTS: "Exported functions",
+  PDATA: "Function table", SECURITY: "File signature", OVERLAY: "Data after the program", STRINGS: "Texts", BYTE_SCAN: "Byte patterns", PACKING: "Check for packing", SECTION: "Section",
+  INSTRUCTIONS: "Machine code", CLR_METADATA: ".NET tables", CLR_CODE: ".NET code" };
+const STATUS_SAY = { ANALYZED: "read", PARTIAL: "read in part", UNANALYZED: "not read", UNSUPPORTED: "not supported" };
+const REASON_SAY = { PACKED_CONFIRMED: "the file is packed", PACKED_SUSPECTED: "the file looks packed", OPAQUE: "the content is encrypted or in an unknown form", UNKNOWN_INSTR: "some instructions were not recognised",
+  UNRESOLVED_INDIRECT: "some jumps could not be followed", ARCH_UNSUPPORTED: "this processor type is not supported", MALFORMED: "the file is damaged or unusual here", BUDGET_EXHAUSTED: "a work limit was reached",
+  TOO_LARGE: "too large", IO_ERROR: "the file could not be read", NOT_IMPLEMENTED: "this version cannot read it", ABSENT: "the file has none", WORKER_PROTOCOL: "the scan process gave an invalid answer",
+  WORKER_FAILED: "the scan process stopped" };
+const sayFinding = f => f.param ? ({ EC_UNSPECIFIED: "EC", FFDH: "DH" }[f.algorithm] || f.algorithm) + "-" + f.param : sayAlg(f.algorithm);
+const names = fs => uniq(fs.map(sayFinding)).join(", ");
+function verdict(c) {
+  const fs = arr(c.findings), sup = fs.filter(f => f.outcome === "SUPPORTED"), code = (c.summary || {}).exit_class;
+  if (code === 3) return "This file could not be analysed (" + (REASON_SAY[c.result_reason] || String(c.result_reason || c.result).toLowerCase().replace(/_/g, " ")) + "). Nothing is known about it.";
+  return (sup.length ? "This file has cryptography that a large quantum computer could break."
+    : fs.length ? "There are weak signs of cryptography that a large quantum computer could break, but no clear evidence."
+    : "No cryptography that a quantum computer could break was found in what was read. That does not prove there is none.") +
+    (code === 2 ? " Only a part of the file was read, so there may be more." : "");
+}
+/* What was found, how sure that is and what to do about it, before any detail. */
+function summary(doc) {
+  const c = doc.canonical, fs = arr(c.findings), pq = pqcOf(doc), sup = fs.filter(f => f.outcome === "SUPPORTED"), weak = fs.filter(f => f.outcome !== "SUPPORTED" && !sup.some(s => s.algorithm === f.algorithm));
+  if ((c.summary || {}).exit_class === 3) return null;
+  const role = r => sup.filter(f => { const p = pq.get(f.id); return p && !p.note && arr(p.roles).includes(r); }), ke = role("key establishment"), sg = role("digital signature");
+  const old = fs.filter(f => (pq.get(f.id) || {}).already_disallowed), part = arr(c.coverage).filter(r => r.status !== "ANALYZED"), todo = [];
+  if (fs.some(f => f.rule && f.rule.id === 1005)) todo.push("The file holds a private key: everyone who has the file has the key. Find out where the key is used and replace it.");
+  if (old.length) todo.push(`${names(old)}: too weak even today by NIST SP 800-57. Replace it now.`);
+  if (ke.length) todo.push(`${names(ke)}: where this agrees or protects keys for confidential data, plan it first. Data recorded today can be decrypted later. The replacement is ML-KEM.`);
+  if (sg.length) todo.push(`${names(sg)}: where this signs or checks signatures, move to ML-DSA or SLH-DSA.`);
+  const dated = sup.filter(f => { const p = pq.get(f.id); return p && !p.already_disallowed && p.nist_ir_8547 && p.nist_ir_8547.listed; });
+  if (dated.length) todo.push(`Dates for ${names(dated)}: NIST plans to deprecate them after 2030 and to disallow them after 2035 (IR 8547).`);
+  if (weak.length) todo.push(`${names(weak)}: ask the maker of the program, or look in its source, whether it is used before you plan work.`);
+  if (part.length) todo.push(`Not everything was read (${uniq(part.map(r => (STAGE_SAY[r.stage] || r.stage).toLowerCase() + ": " + (REASON_SAY[r.reason] || r.reason))).slice(0, 4).join("; ")}). Take an algorithm that is missing here as unknown, not as absent.`);
+  const pqs = uniq(arr(isObj(c.post_quantum) && c.post_quantum.items).map(x => x.algorithm));
+  const rows = [["Clear evidence", sup.length ? el("span", { class: "sum-sup" }, names(sup)) : "none"], weak.length ? ["Possible", names(weak)] : null,
+    pqs.length ? ["Quantum-safe, also present", pqs.join(", ")] : null, todo.length ? ["What to do", el("ul", null, todo.map(t => el("li", null, t)))] : null].filter(Boolean);
+  return el("section", null, el("h3", null, "In short"), el("dl", { class: "sum" }, rows.map(([k, v]) => [el("dt", null, k), el("dd", null, v)]).flat()));
+}
 const ASSET = {
-  API_DEPENDENCY: "calls on the operating system or another library",
+  API_DEPENDENCY: "calls the operating system or another library",
   IMPLEMENTATION: "contains an implementation",
   KEY_MATERIAL: "contains key material",
   CERTIFICATE: "contains a certificate",
   PROTOCOL_CONFIG: "protocol configuration",
 };
 const REACH = {
-  NO_REFERENCE_FOUND: "no code or pointer reference found (not proof it is unreachable: indirect calls are not followed)",
-  REFERENCED: "referenced, but not from code reached from the entry point (a .pdata function or a relocated pointer)",
-  POTENTIALLY_REACHABLE: "potentially reachable: code reached from the entry point, exports or TLS callbacks references it",
-  PROVEN_UNREACHABLE: "proven unreachable",
+  NO_REFERENCE_FOUND: "No code that uses it was found. That does not prove it is unused",
+  REFERENCED: "Code in the file uses it, but no path to that code from the start of the program or its exported functions was found",
+  POTENTIALLY_REACHABLE: "Code that can be reached from the start of the program or its exported functions uses it",
+  PROVEN_UNREACHABLE: "No path through the program leads to it",
 };
 
 const reports = [];   // {name, doc}
@@ -242,7 +293,7 @@ drop.addEventListener("drop", e => readFiles(e.dataTransfer.files));
 function fileLabel(r) {
   if (r.kind === "depmap") return "Dependency map (" + r.doc.modules.length + " files)";
   if (r.kind === "impact") return "Change impact";
-  if (r.kind === "inventory") return "Inventory (" + r.doc.hosts.length + " computers)";
+  if (r.kind === "inventory") return "Inventory (" + r.doc.hosts.length + (r.doc.hosts.length === 1 ? " computer)" : " computers)");
   const p = r.doc.run_metadata && typeof r.doc.run_metadata.input_path === "string" ? r.doc.run_metadata.input_path : r.name;
   const at = p.indexOf("!\\"); /* a member of an archive (SPEC D58): keep the archive's name, so that equal file names stay apart */
   if (at > 0) { /* the member's own name first: the list cuts long texts at the end */
@@ -261,9 +312,11 @@ function renderList() {
     ob.addEventListener("click", showOverview);
     ul.append(el("li", null, ob));
   }
-  reports.forEach((r, i) => {
+  /* files with something found come first */
+  const rank = r => { const s = r.kind === "report" ? r.doc.canonical.summary || {} : null; return !s ? 0 : s.supported ? 1 : s.unresolved || s.conflicted ? 2 : s.exit_class === 3 ? 5 : s.exit_class === 2 ? 3 : 4; };
+  reports.map((r, i) => [r, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).forEach(([r, i]) => {
     const s = r.kind === "report" ? (r.doc.canonical.summary || {}) : {};
-    const tag = r.kind === "report" ? "exit " + s.exit_class : r.kind === "depmap" ? "map" : r.kind === "inventory" ? "all" : "diff";
+    const tag = r.kind === "report" ? (s.supported ? "found" : s.exit_class === 3 ? "not read" : s.unresolved || s.conflicted ? "possible" : s.exit_class === 2 ? "partly read" : "nothing seen") : r.kind === "depmap" ? "map" : r.kind === "inventory" ? "all" : "diff";
     const b = el("button", { type: "button", "aria-current": String(i === current), title: fileLabel(r) },
       el("span", { class: "fname" }, fileLabel(r)), el("span", { class: "xc" }, tag));
     b.addEventListener("click", () => show(i));
@@ -284,7 +337,9 @@ function show(i) {
 
   const head = el("header", { class: "rep" },
     el("h2", null, fileLabel(reports[i])),
-    el("p", { class: "verdict" }, EXIT_TEXT[s.exit_class] || "Unknown exit class."),
+    el("p", { class: "verdict" }, verdict(c)),
+    el("div", { class: "meta mono" }, String(md.input_path || "")));
+  const tech = el("section", null, el("details", null, el("summary", null, "Details of the scan: result codes, hash, versions"),
     el("div", { class: "meta" },
       el("span", null, "Result " + c.result + (c.result_reason ? " (" + c.result_reason + ")" : "")),
       el("span", null, "Exit class " + s.exit_class),
@@ -297,11 +352,11 @@ function show(i) {
       el("span", null, (c.tool && c.tool.name) + " " + (c.tool && c.tool.version)),
       el("span", null, "DB v" + (c.db && c.db.version) + ", signer " + (c.db && c.db.signer_id)),
       el("span", { class: "mono" }, "DB SHA-256 " + (c.db && String(c.db.sha256).slice(0, 16)) + "…")),
-    el("p", { class: "scope" }, (c.scope && c.scope.statement) || ""));
+    el("p", { class: "scope" }, (c.scope && c.scope.statement) || "")));
 
   const read = isObj(c.input) && isObj(c.pe);
   const hm = isObj(reports[i].doc.heatmap) ? heatmap(reports[i].doc.heatmap) : null;
-  main.replaceChildren(...[head, read ? byteMap(c) : null, hm, findings(c, evById, read), pqcSection(reports[i].doc), coverage(c), scope(c)].filter(Boolean));
+  main.replaceChildren(...[head, summary(reports[i].doc), ...findings(c, evById, isObj(c.input) && s.exit_class !== 3), pqcSection(reports[i].doc), read ? byteMap(c) : null, hm, coverage(c), scope(c), tech].filter(Boolean));
   main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
@@ -346,7 +401,7 @@ function showDepmap(d) {
       "functions to code that uses a crypto finding: it shows the code is potentially reachable, not that it runs."),
     el("p", { class: "scope" }, String(d.resolves || "")));
   const files = el("section", null, el("h3", null, "Files"),
-    table(["File", "Findings", "SUPPORTED"], mods.map(m => [m.file, arr(m.findings).length,
+    table(["File", "Findings", "Clear evidence of"], mods.map(m => [m.file, arr(m.findings).length,
       arr(m.findings).filter(f => f.outcome === "SUPPORTED").map(f => f.algorithm).join(" ") || "none"])));
   const deps = el("section", null, el("h3", null, "Imports between the files"),
     table(["From", "To", "Imported functions", "Resolved", "Via forwarders", "Call sites"],
@@ -383,13 +438,13 @@ function showInventory(d) {
   };
   const head = el("header", { class: "rep" }, el("h2", null, "Inventory"),
     el("p", { class: "verdict" }, `${hosts.length} computers, ${total("files").toLocaleString()} files. ` +
-      `${total("files_supported").toLocaleString()} files hold SUPPORTED evidence of quantum-vulnerable public-key crypto.`),
+      `${total("files_supported").toLocaleString()} files have clear evidence of cryptography that a large quantum computer could break.`),
     el("p", { class: "scope" }, String(d.statement || "")),
     rejected.length ? el("p", { class: "errors" }, rejected.length + " files could not be used, so this inventory is incomplete. They are listed at the end.") : null,
     arr(inp.signature_dbs).length > 1 ? el("p", { class: "note" }, "The reports used " + inp.signature_dbs.length +
       " different signature databases. The same file can have different findings for that reason; scan again with one database to compare.") : null);
   const shared = arr(d.private_keys).filter(k => k.hosts > 1);
-  const stats = el("div", { class: "stats" }, ...[[hosts.length, "computers"], [total("files_supported"), "files with SUPPORTED findings"],
+  const stats = el("div", { class: "stats" }, ...[[hosts.length, "computers"], [total("files_supported"), "files with clear evidence"],
       [arr(d.programs).length, "different files with a finding"], [arr(d.private_keys).length, "private keys stored in files"],
       [shared.length, "of them on more than one computer"], [arr(d.incomplete).length, "files not fully analysed"]]
     .map(([n, l]) => el("div", { class: "stat" }, el("b", null, Number(n).toLocaleString()), el("span", null, l))));
@@ -413,20 +468,20 @@ function showInventory(d) {
       const g = sv("g", { tabindex: 0, class: "hit" });
       g.append(sv("rect", { x: LW + c * CW + 4, y: y + 4, width: CW - 8, height: RH - 8, rx: 4, style: "fill:" + fillOf(v.files_supported ? "SUPPORTED" : "UNRESOLVED") }));
       g.append(txt(LW + c * CW + CW / 2, y + RH / 2 + 4, String(v.files_supported || v.files_not_established), "lbl on", "middle"));
-      hover(g, [name + ", " + a, v.files_supported + " file(s) SUPPORTED", v.files_not_established + " more file(s) with weaker evidence only"]);
+      hover(g, [name + ", " + a, v.files_supported + " file(s) with clear evidence", v.files_not_established + " more file(s) where it is only possible"]);
       m.append(g);
     });
   });
   const matrix = cols.length ? el("section", null, el("h3", null, "Which computer holds which algorithm"),
-    el("p", { class: "note" }, "The number is how many files have SUPPORTED evidence or, in a hatched cell, only weaker evidence."),
+    el("p", { class: "note" }, "The number is how many files have clear evidence or, in a hatched cell, where it is only possible."),
     cut(hosts, "computers"), el("div", { class: "scroll" }, m), legendOutcome()) : null;
 
   const pc = el("section", null, el("h3", null, "Computers"), el("div", { class: "scroll" },
-    table(["Computer", "Files", "SUPPORTED", "Weaker only", "Not fully analysed", "With a private key", "Last scan (UTC)"],
+    table(["Computer", "Files", "Clear evidence", "Possible only", "Not fully analysed", "With a private key", "Last scan (UTC)"],
       shown.map(h => [h.host, h.files, h.files_supported, h.files_with_findings - h.files_supported, h.files - h.complete,
         h.files_with_private_key, h.last_scan_utc]))));
   const algs = cols.length ? el("section", null, el("h3", null, "Algorithms"), el("div", { class: "scroll" },
-    table(["Algorithm", "Computers (SUPPORTED)", "Computers (weaker only)", "Files (SUPPORTED)", "Files (weaker only)"],
+    table(["Algorithm", "Computers, clear evidence", "Computers, possible only", "Files, clear evidence", "Files, possible only"],
       cols.map(c => arr(d.algorithms).find(a => a.algorithm === c)).map(a => [a.algorithm, a.hosts_supported, a.hosts_not_established,
         a.files_supported, a.files_not_established])))) : null;
   const UPD = ["OPERATING_SYSTEM", "RUNTIME", "LIBRARY", "THIS_FILE"], prs = arr(d.protocols).slice().sort((a, b) => UPD.indexOf(a.update) - UPD.indexOf(b.update) || b.files - a.files);
@@ -443,8 +498,8 @@ function showInventory(d) {
   const rank = p => arr(p.findings).some(f => f.outcome === "SUPPORTED") ? 1 : 0;
   const pr = arr(d.programs).slice().sort((a, b) => rank(b) - rank(a) || b.hosts - a.hosts);
   const ps = pr.length ? el("section", null, el("h3", null, "Files to look at first"),
-    el("p", { class: "note" }, "Identical files (same SHA-256) are one row. SUPPORTED first, then by the number of computers."),
-    cut(pr, "files"), el("div", { class: "scroll" }, table(["Computers", "SUPPORTED", "Weaker evidence", "Where"],
+    el("p", { class: "note" }, "Identical files (same SHA-256) are one row. Clear evidence comes first, then by the number of computers."),
+    cut(pr, "files"), el("div", { class: "scroll" }, table(["Computers", "Clear evidence of", "Possible", "Where"],
       pr.slice(0, MAX).map(p => {
         const nm = f => f.algorithm + (f.param ? "-" + f.param : ""), s = uniq(arr(p.findings).filter(f => f.outcome === "SUPPORTED").map(nm));
         return [p.hosts, s.join(" ") || "none", uniq(arr(p.findings).filter(f => f.outcome !== "SUPPORTED").map(nm)).filter(x => !s.includes(x)).join(" ") +
@@ -462,7 +517,7 @@ function showImpact(d) {
   const s = d.summary || {}, o = d.old || {}, n = d.new || {};
   const head = el("header", { class: "rep" }, el("h2", null, "Change impact"),
     el("p", { class: "verdict" }, (s.added || 0) + " findings added, " + (s.removed || 0) + " removed, " + (s.changed || 0) +
-      " changed, " + (s.unchanged || 0) + " unchanged. SUPPORTED: " + (s.supported_before || 0) + " before, " + (s.supported_after || 0) + " after."),
+      " changed, " + (s.unchanged || 0) + " unchanged. With clear evidence: " + (s.supported_before || 0) + " before, " + (s.supported_after || 0) + " after."),
     el("div", { class: "meta" }, el("span", null, "Old " + (o.report || "?")), el("span", null, "New " + (n.report || "?"))),
     el("p", { class: "scope" }, d.same_db === false ? "The two reports used different signature DBs: a change can come from the DB." : ""));
   const t = el("section", null, el("h3", null, "Changes"),
@@ -565,7 +620,7 @@ function heatmap(h) {
     if (!n) return;
     const col = sp ? "var(--supported)" : f ? "var(--unresolved)" : "#9AA6B8";
     g.append(rect(b, 0, 1, col, 0.3 + 0.7 * n / maxEv, range(b) + "\n" + n + " evidence item(s), " + f +
-      " cited by a finding, " + sp + " by a SUPPORTED finding"));
+      " cited by a finding, " + sp + " by one with clear evidence"));
   });
   let unTotal = 0;
   const unanalyzed = strip("Bytes not fully analyzed", (g, b) => {
@@ -584,9 +639,9 @@ function heatmap(h) {
       el("span", { class: "row-label" }, "Evidence"), evidence,
       el("span", { class: "row-label" }, "Not fully analyzed"), unanalyzed,
       el("p", { class: "note" }, `${h.code_decoded ? decodedTotal.toLocaleString() + " bytes decoded as instructions; " : ""}${evTotal} evidence item(s) placed, ` +
-        `${supTotal} of them backing a SUPPORTED finding; ${unTotal.toLocaleString()} bytes not fully analyzed.`)),
+        `${supTotal} of them behind a finding with clear evidence; ${unTotal.toLocaleString()} bytes not fully analyzed.`)),
     el("div", { class: "legend" }, ...HEAT_CLASSES.map(([, col, name]) => el("span", null, el("i", { style: "background:" + col }), name)),
-      el("span", null, el("i", { style: "background:var(--supported)" }), "evidence for a SUPPORTED finding"),
+      el("span", null, el("i", { style: "background:var(--supported)" }), "clear evidence"),
       el("span", null, el("i", { style: "background:var(--unresolved)" }), "evidence for other findings"),
       el("span", null, el("i", { style: "background:#9AA6B8" }), "evidence not cited by a finding"),
       el("span", null, el("i", { style: "background:#B3261E" }), "not fully analyzed")));
@@ -601,51 +656,53 @@ function findings(c, evById, read) {
   else if (c.unpacked)
     sec.append(el("p", { class: "note" }, `UPX file (${c.unpacked.method}), unpacked in memory to ${Number(c.unpacked.size).toLocaleString()} bytes without running it. ` +
       "All offsets and addresses in this report are in the unpacked image, not in the file on disk."));
+  const more = el("section", null, el("h3", null, "Also seen in this file"));
   if (bn && bn.regions > 0)
-    sec.append(el("p", { class: "note" }, `Big-number multiplication code in ${Number(bn.regions).toLocaleString()} place(s), first at RVA ` +
+    more.append(el("p", { class: "note" }, `Big-number multiplication code in ${Number(bn.regions).toLocaleString()} place(s), first at RVA ` +
       arr(bn.listed).slice(0, 3).map(r => hex(r.rva)).join(", ") + ". RSA, DH and elliptic-curve code has this shape; so do Poly1305, Argon2, " +
       "big-integer libraries and some other code. This is not a finding: it does not show an algorithm."));
   const locked = arr(c.evidence).filter(e => /^(PKCS8_ENCRYPTED|PEM_ENCRYPTED|PKCS12)$/.test(e.key_form || "")), stores = locked.filter(e => e.key_form === "PKCS12").length;
   const at = l => hex(l.location && l.location.file_offset || 0);
   if (locked.length > stores)
-    sec.append(el("p", { class: "note" }, `${locked.length - stores} encrypted private key(s), first at file offset ${at(locked.find(e => e.key_form !== "PKCS12"))}. Algorithm and size cannot be read without the password.`));
+    more.append(el("p", { class: "note" }, `${locked.length - stores} encrypted private key(s), first at file offset ${at(locked.find(e => e.key_form !== "PKCS12"))}. Algorithm and size cannot be read without the password.`));
   if (stores)
-    sec.append(el("p", { class: "note" }, `${stores} PKCS#12 key store(s), first at file offset ${at(locked.find(e => e.key_form === "PKCS12"))}. The content is not read; it usually includes a private key.`));
+    more.append(el("p", { class: "note" }, `${stores} PKCS#12 key store(s), first at file offset ${at(locked.find(e => e.key_form === "PKCS12"))}. The content is not read; it usually includes a private key.`));
   const pqs = c.post_quantum, PQE = { NTT_TABLE: "library code (its number table)", OID: "object identifier", NAME: "name", HYBRID_NAME: "hybrid key exchange name", KEY: "key or certificate" };
   if (pqs && arr(pqs.items).length)
-    sec.append(el("p", { class: "note" }, "Post-quantum algorithms in this file. They are present; that the program uses them is not shown."),
+    more.append(el("p", { class: "note" }, "Post-quantum algorithms in this file. They are present; that the program uses them is not shown."),
       el("div", { style: "overflow-x:auto" }, el("table", null,
         el("thead", null, el("tr", null, ...["Algorithm", "Evidence", "Places", "First file offset"].map(h => el("th", null, h)))),
         el("tbody", null, ...arr(pqs.items).map(r => el("tr", null, el("td", null, r.parameter_set || r.algorithm), el("td", null, PQE[r.evidence] || r.evidence),
           el("td", null, Number(r.count).toLocaleString()), el("td", { class: "mono" }, hex(r.first_file_offset))))))));
   const pr = c.protocols;
   if (pr && arr(pr.items).length)
-    sec.append(el("p", { class: "note" }, "Protocols. The algorithms are agreed when the program runs and are not in the file, so these are not findings."),
+    more.append(el("p", { class: "note" }, "Protocols. The algorithms are agreed when the program runs and are not in the file, so these are not findings."),
       el("div", { style: "overflow-x:auto" }, table(["Protocol", "How it shows", "What has to be updated"], arr(pr.items).map(p => [protoName(p), protoHow(p), PR_WHO[p.update] || p.update]))));
-  if (pr && arr(pr.tls_cipher_suites).length) sec.append(suiteList(pr.tls_cipher_suites));
+  if (pr && arr(pr.tls_cipher_suites).length) more.append(suiteList(pr.tls_cipher_suites));
   if (pr && arr(pr.ssh_key_exchange).length)
-    sec.append(el("p", { class: "note" }, "Names of SSH key exchange methods in the file: ", el("span", { class: "mono" }, pr.ssh_key_exchange.join(", ")), ". Which ones are allowed is not shown."));
+    more.append(el("p", { class: "note" }, "Names of SSH key exchange methods in the file: ", el("span", { class: "mono" }, pr.ssh_key_exchange.join(", ")), ". Which ones are allowed is not shown."));
   const cc = c.crypto_calls;
   if (cc && cc.calls > 0) {
     const MAXC = 40, rows = arr(cc.listed).filter(r => r.algorithm || r.key_bits);
-    sec.append(el("p", { class: "note" }, `Calls to key functions (Windows, OpenSSL): ${Number(cc.calls).toLocaleString()}. Constants passed: a public-key algorithm in ${Number(cc.public_key).toLocaleString()}, ` +
-      `only a key size in ${Number(cc.key_size_only).toLocaleString()}, another algorithm (AES, SHA-256 ...) in ${Number(cc.other_algorithm).toLocaleString()}, not determined in ${Number(cc.undetermined).toLocaleString()}.`));
-    if (rows.length) sec.append(el("div", { style: "overflow-x:auto" }, el("table", null,
-      el("thead", null, el("tr", null, ...["Call at RVA", "Function", "Algorithm passed", "Key size passed", "Reachable from entry"].map(h => el("th", null, h)))),
+    more.append(el("p", { class: "note" }, `Calls to key functions (Windows, OpenSSL): ${Number(cc.calls).toLocaleString()}. Constants passed: a public-key algorithm in ${Number(cc.public_key).toLocaleString()}, ` +
+      `only a key size in ${Number(cc.key_size_only).toLocaleString()}, another algorithm (AES, SHA-256 ...) in ${Number(cc.other_algorithm).toLocaleString()}, not determined in ${Number(cc.undetermined).toLocaleString()}` +
+      (cc.any_format ? `. In ${Number(cc.any_format).toLocaleString()} of those the program takes a key of any algorithm, so only the key itself decides.` : ".")));
+    if (rows.length) more.append(el("details", null, el("summary", null, `Show the ${rows.length} call(s) with an algorithm or key size`), el("div", { style: "overflow-x:auto" }, el("table", null,
+      el("thead", null, el("tr", null, ...["Call at RVA", "Function", "Algorithm", "Key size", "Reached from the start"].map(h => el("th", null, h)))),
       el("tbody", null, ...rows.slice(0, MAXC).map(r => el("tr", null, el("td", { class: "mono" }, hex(r.rva)), el("td", null, r.api),
-        el("td", null, (r.algorithm || "not determined") + (r.followed ? " (on one path)" : "")), el("td", null, r.key_bits ? r.key_bits + " bits" : ""), el("td", null, r.reachable ? "yes" : "not shown")))))));
-    if (rows.length > MAXC) sec.append(el("p", { class: "note" }, `${rows.length - MAXC} more are in the JSON report.`));
+        el("td", null, (r.algorithm ? sayAlg(r.algorithm) : "not determined") + (r.followed ? " (on one path)" : "")), el("td", null, r.key_bits ? r.key_bits + " bits" : ""), el("td", null, r.reachable ? "yes" : "not shown"))))))));
+    if (rows.length > MAXC) more.append(el("p", { class: "note" }, `${rows.length - MAXC} more are in the JSON report.`));
   }
   const jc = c.java_code;
   if (jc) { /* SPEC D59 */
     const MAXJ = 40, rows = arr(jc.listed);
-    sec.append(el("p", { class: "note" }, `Java code: ${Number(jc.classes).toLocaleString()} class files read, ${Number(jc.undecodable).toLocaleString()} not fully decoded; ` +
+    more.append(el("p", { class: "note" }, `Java code: ${Number(jc.classes).toLocaleString()} class files read, ${Number(jc.undecodable).toLocaleString()} not fully decoded; ` +
       `${Number(jc.calls).toLocaleString()} call(s) with public-key algorithms. ${Number(jc.algorithm_not_constant).toLocaleString()} more get their algorithm name from somewhere else (not determined). That a method runs is not shown.`));
-    if (rows.length) sec.append(el("div", { style: "overflow-x:auto" }, el("table", null,
+    if (rows.length) more.append(el("div", { style: "overflow-x:auto" }, el("table", null,
       el("thead", null, el("tr", null, ...["Call, or name held by a class", "Algorithm", "Key size", "Count", "First in"].map(h => el("th", null, h)))),
       el("tbody", null, ...rows.slice(0, MAXJ).map(r => el("tr", null, el("td", null, String(r.calls)[0] === '"' ? "name " + r.calls : r.calls), el("td", null, r.algorithm),
         el("td", null, r.key_bits ? r.key_bits + " bits" : "not stated"), el("td", null, String(r.count)), el("td", { class: "mono" }, r.first_in)))))));
-    if (rows.length > MAXJ || jc.truncated) sec.append(el("p", { class: "note" }, "The table does not show all rows."));
+    if (rows.length > MAXJ || jc.truncated) more.append(el("p", { class: "note" }, "The table does not show all rows."));
   }
   const mc = c.managed_code;
   if (mc) { /* one row per different call */
@@ -655,50 +712,52 @@ function findings(c, evById, read) {
       if (x) x.n++; else by.set(k, { r, n: 1 });
     }
     const rows = [...by.values()];
-    sec.append(el("p", { class: "note" }, `.NET code: ${Number(mc.bodies).toLocaleString()} method bodies read, ${Number(mc.undecodable).toLocaleString()} not fully decoded; ` +
+    more.append(el("p", { class: "note" }, `.NET code: ${Number(mc.bodies).toLocaleString()} method bodies read, ${Number(mc.undecodable).toLocaleString()} not fully decoded; ` +
       `${Number(mc.calls).toLocaleString()} call(s) to public-key types. That a method runs is not shown.`));
-    if (rows.length) sec.append(el("div", { style: "overflow-x:auto" }, el("table", null,
+    if (rows.length) more.append(el("div", { style: "overflow-x:auto" }, el("table", null,
       el("thead", null, el("tr", null, ...["Call", "Algorithm", "Key size", "Calls", "First method"].map(h => el("th", null, h)))),
       el("tbody", null, ...rows.slice(0, MAXM).map(x => el("tr", null, el("td", null, x.r.calls), el("td", null, x.r.algorithm),
         el("td", null, x.r.key_bits ? x.r.key_bits + " bits" : "not stated"), el("td", null, String(x.n)), el("td", { class: "mono" }, x.r.method || hex(x.r.rva))))))));
-    if (rows.length > MAXM || mc.calls > arr(mc.listed).length) sec.append(el("p", { class: "note" }, "The table does not show all calls."));
+    if (rows.length > MAXM || mc.calls > arr(mc.listed).length) more.append(el("p", { class: "note" }, "The table does not show all calls."));
   }
+  const both = more.children.length > 1 ? [sec, more] : [sec];
   if (!fs.length) {
     sec.append(el("p", { class: "none" }, read
-      ? "No findings. Read this together with the analyses that were not performed, below."
-      : "No findings, because the file could not be analysed (" + (c.result_reason || c.result) + ")."));
-    return sec;
+      ? "None. Read this together with what this version does not look for, at the end."
+      : "None, because the file could not be analysed."));
+    return both;
   }
+  sec.append(el("p", { class: "note" }, "Clear evidence: the file uses the algorithm or holds a key of it. Possible: it is present, but its use is not shown. The file was never run."));
   const order = { SUPPORTED: 0, CONFLICTED: 1, UNRESOLVED: 2 };
   for (const f of [...fs].sort((a, b) => (order[a.outcome] ?? 3) - (order[b.outcome] ?? 3))) {
-    const ev = el("ul", { class: "ev" });
-    for (const id of arr(f.evidence)) {
-      const e = evById.get(id); if (!e) continue;
-      const off = e.location && typeof e.location.file_offset === "number" ? hex(e.location.file_offset) : "file-level";
-      ev.append(el("li", null, el("span", { class: "off" }, off),
-        el("span", null, e.kind + "  " + (e.key_form ? keyText(e) + " (" + e.key_encoding + ")" : JSON.stringify(e.text ?? "") + (e.kind === "BUILT_STRING" ? " written by the function at this address, not stored as text" : "")) + "  (" + e.strength + ", rule " + (e.rule && e.rule.id) + ")")));
+    const ev = el("ul", { class: "ev" }), rest = el("ul", { class: "ev" });
+    for (const e of arr(f.evidence).map(id => evById.get(id)).filter(Boolean)) {
+      const off = e.location && typeof e.location.file_offset === "number" ? hex(e.location.file_offset) : "whole file";
+      (ev.children.length < 3 ? ev : rest).append(el("li", null, el("span", { class: "off", title: "Offset in the file" }, off),
+        el("span", { title: e.kind + ", " + e.strength + ", rule " + (e.rule && e.rule.id) }, (EV_SAY[e.kind] || e.kind) + ": " + (e.key_form ? keyText(e) + " (" + e.key_encoding + ")" : evText(e) + (e.kind === "BUILT_STRING" ? " written by the function at this address, not stored as text" : "")))));
     }
     sec.append(el("div", { class: "finding" },
-      el("div", null, el("div", { class: "alg" }, f.algorithm + (f.param ? "-" + f.param : "")), el("div", { class: "outcome " + f.outcome }, f.outcome + ", " + f.strength)),
+      el("div", null, el("div", { class: "alg" + (ALG_SAY[f.algorithm] && !f.param ? " long" : "") }, sayFinding(f)), el("div", { class: "outcome " + f.outcome }, SURE[f.outcome] || f.outcome)),
       el("div", { class: "fdesc" },
-        el("div", null, f.param && f.rule && f.rule.id === 1005 ? "The file contains " + aKey(f) + " private key. Anyone who has the file has the key." : f.param ? "The file contains " + (f.asset_class === "CERTIFICATE" ? "a certificate with " : "") + aKey(f) + " public key. This does not show what the key is used for." : "The file " + (ASSET[f.asset_class] || f.asset_class) + " for " + f.algorithm + "."),
-        el("div", { class: "dims" }, (REACH[f.reachability] || f.reachability) + "; static evidence (the file is never run); rule " + (f.rule && f.rule.id) + " v" + (f.rule && f.rule.version)),
-        ev)));
+        el("div", null, f.param && f.rule && f.rule.id === 1005 ? "The file contains " + aKey(f) + " private key. Anyone who has the file has the key." : f.param ? "The file contains " + (f.asset_class === "CERTIFICATE" ? "a certificate with " : "") + aKey(f) + " public key. This does not show what the key is used for." : "The file " + (ASSET[f.asset_class] || f.asset_class) + " for " + (f.algorithm === "EC_UNSPECIFIED" ? "elliptic-curve cryptography" : sayAlg(f.algorithm)) + "."),
+        f.param && f.reachability === "NO_REFERENCE_FOUND" ? null : el("div", { class: "dims" }, (REACH[f.reachability] || f.reachability) + "."),
+        ev, rest.children.length ? el("details", null, el("summary", null, `Show ${rest.children.length} more piece(s) of evidence`), rest) : null,
+        el("div", { class: "dims code" }, `${f.outcome}, ${STRONG[f.strength] || f.strength} evidence, ${f.asset_class}, ${f.reachability}, rule ${f.rule && f.rule.id} v${f.rule && f.rule.version}`))));
   }
-  return sec;
+  return both;
 }
 
 function coverage(c) {
   const rows = arr(c.coverage);
   const notOk = rows.filter(r => r.status !== "ANALYZED");
-  const t = el("table", null, el("thead", null, el("tr", null, el("th", null, "Stage"), el("th", null, "Status"), el("th", null, "Reason"))));
+  const t = el("table", null, el("thead", null, el("tr", null, el("th", null, "Part"), el("th", null, "Read?"), el("th", null, "Why not"))));
   const tb = el("tbody");
-  for (const r of rows) tb.append(el("tr", null, el("td", null, r.stage),
-    el("td", r.status === "ANALYZED" ? null : { class: "bad" }, r.status), el("td", null, r.reason === "NONE" ? "" : r.reason)));
+  for (const r of rows) tb.append(el("tr", null, el("td", { title: r.stage }, STAGE_SAY[r.stage] || r.stage),
+    el("td", r.status === "ANALYZED" ? { title: r.status } : { class: "bad", title: r.status }, STATUS_SAY[r.status] || r.status), el("td", { title: r.reason }, r.reason === "NONE" ? "" : REASON_SAY[r.reason] || r.reason)));
   t.append(tb);
-  const sec = el("section", null, el("h3", null, "What was analysed"),
-    el("p", null, notOk.length ? notOk.length + " of " + rows.length + " stages were not fully analysed." : "All " + rows.length + " stages were analysed."));
-  const d = el("details", notOk.length ? { open: "" } : null, el("summary", null, "Show every stage"), t);
+  const sec = el("section", null, el("h3", null, "What was read"),
+    el("p", null, notOk.length ? notOk.length + " of " + rows.length + " parts were not read in full." : "All " + rows.length + " parts were read."));
+  const d = el("details", notOk.length ? { open: "" } : null, el("summary", null, "Show every part"), t);
   sec.append(d);
   return sec;
 }
@@ -707,15 +766,17 @@ function scope(c) {
   const np = arr(c.scope && c.scope.not_performed);
   const ul = el("ul", { class: "notdone" });
   for (const n of np) ul.append(el("li", null, String(n).toLowerCase().replace(/_/g, " ")));
-  return el("section", null, el("h3", null, "Not performed in this version"),
-    el("p", null, "None of the findings above cover these analyses:"), ul);
+  return el("section", null, el("h3", null, "What this version does not look for"),
+    el("p", null, "The results above say nothing about these:"), ul);
 }
 /* ---- charts (SPEC D30). Outcome colors are the page's own; identity is always a text label too. ---- */
-const keyText = e => e.key_bits || e.key_parameter_set ? (e.key_parameter_set || (e.key_algorithm || "RSA") + " " + (e.key_curve ? e.key_curve : e.key_bits + "-bit")) + " " + e.key_form +
+const keyText = e => e.key_bits || e.key_parameter_set ? (e.key_parameter_set || (e.key_algorithm === "EC_UNSPECIFIED" ? "EC" : e.key_algorithm || "RSA") + " " + (e.key_curve ? e.key_curve : e.key_bits + "-bit")) + " " + (e.key_form === "X509_CERTIFICATE" ? "certificate" : e.key_form) +
   (e.cert_signature ? ", signed with " + e.cert_signature : "") + (e.cert_not_after ? ", valid " + e.cert_not_before.slice(0, 10) + " to " + e.cert_not_after.slice(0, 10) : "") : (e.key_algorithm ? e.key_algorithm + " " : "") + e.key_form;
-const aKey = f => (/^[AEFRX]/.test(f.algorithm) ? "an " : "a ") + f.algorithm + "-" + f.param;
+/* a text as the program holds it in quotes; what the scanner says about a call or known bytes without */
+const evText = e => e.kind === "CALL_ARGUMENT" || e.kind === "CODE_PATTERN" ? String(e.text ?? "").replace("EC_UNSPECIFIED", "an elliptic-curve algorithm") : e.kind === "BYTE_PATTERN" ? String(e.text ?? "").replace(/^BYTES /, "") : JSON.stringify(e.text ?? "");
+const aKey = f => (/^[AERX]/.test(f.algorithm) ? "an " : "a ") + sayFinding(f);
 const ALG_ORDER = ["RSA", "FFDH", "DSA", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "CURVE25519_UNSPECIFIED", "X448", "ED448"];
-const ALG_SHORT = { EC_UNSPECIFIED: "EC (curve)", CURVE25519_UNSPECIFIED: "Curve25519", ED25519: "Ed25519", ED448: "Ed448" };
+const ALG_SHORT = { FFDH: "DH", EC_UNSPECIFIED: "EC (curve)", CURVE25519_UNSPECIFIED: "Curve25519", ED25519: "Ed25519", ED448: "Ed448" };
 const tip = el("div", { class: "tip", role: "tooltip" });
 document.body.append(tip);
 function hover(node, lines) {
@@ -772,12 +833,12 @@ function showOverview() {
   }
   const cols = ALG_ORDER.filter(a => algs.has(a)).concat([...algs].filter(a => !ALG_ORDER.includes(a)).sort());
   const head = el("header", { class: "rep" }, el("h2", null, "Overview"),
-    el("p", { class: "verdict" }, `${reps.length} files scanned. ${filesSup} hold SUPPORTED evidence of quantum-vulnerable public-key crypto.`),
+    el("p", { class: "verdict" }, `${reps.length} files scanned. ${filesSup} have clear evidence of cryptography that a large quantum computer could break.`),
     el("p", { class: "scope" }, "Every algorithm below is broken by Shor's algorithm on a cryptanalytically relevant quantum computer " +
       "(NIST IR 8547 Sec. 2.1). Findings are static evidence: no file was run."));
   const stats = el("div", { class: "stats" },
-    ...[[reps.length, "files scanned"], [filesSup, "files with SUPPORTED findings"], [sup, "SUPPORTED findings"],
-        [unr, "UNRESOLVED findings"], [ke, "findings that can do key establishment (harvest now, decrypt later)"]]
+    ...[[reps.length, "files scanned"], [filesSup, "files with clear evidence"], [sup, "findings with clear evidence"],
+        [unr, "possible findings, use not shown"], [ke, "findings that can agree keys: data recorded today can be decrypted later"]]
       .map(([n, l]) => el("div", { class: "stat" }, el("b", null, String(n)), el("span", null, l))));
 
   /* matrix: files x algorithms */
@@ -801,8 +862,8 @@ function showOverview() {
       const g = sv("g", { tabindex: 0, class: "hit" });
       g.append(sv("rect", { x: LW + c * CW + 4, y: y + 4, width: CW - 8, height: RH - 8, rx: 4, style: "fill:" + fillOf(v.f.outcome) }));
       g.append(txt(LW + c * CW + CW / 2, y + RH / 2 + 4, String(v.n), "lbl on", "middle"));
-      hover(g, [name + "  ·  " + a, v.f.outcome + " " + v.ac.join(", ") + "; " + v.n + " evidence item(s)",
-        "reach: " + String(v.f.reachability).toLowerCase().replace(/_/g, " "), allOf(v, params) || "parameters not in the evidence",
+      hover(g, [name + "  ·  " + a, (SURE[v.f.outcome] || v.f.outcome) + ", " + v.n + " piece(s): the file " + v.ac.map(a => ASSET[a] || a).join(", "),
+        REACH[v.f.reachability] || v.f.reachability, allOf(v, params) || "parameters not in the evidence",
         allOf(v, nistText), arr(v.ps[0] && v.ps[0].replace_with).map(s => "replace with " + s.split(";")[0]).join(" / ")].filter(Boolean));
       g.addEventListener("click", () => show(i));
       m.append(g);
@@ -831,7 +892,7 @@ function showOverview() {
     if (s) g.append(sv("rect", { x: BL, y, width: Math.max(ws - (u ? 2 : 0), 2), height: BH - 10, rx: 4, style: "fill:var(--supported)" }));
     if (u) g.append(sv("rect", { x: BL + ws, y, width: Math.max(wu, 2), height: BH - 10, rx: 4, style: "fill:url(#hatch)" }));
     g.append(txt(BL + ws + wu + 8, y + 13, String(s + u), "lbl val"));
-    hover(g, [ALG_SHORT[a] || a, s + " file(s) SUPPORTED", u + " file(s) UNRESOLVED only"]);
+    hover(g, [ALG_SHORT[a] || a, s + " file(s) with clear evidence", u + " file(s) where it is only possible"]);
     b.append(g);
   });
   const bars = el("section", null, el("h3", null, "Files per algorithm"), el("div", { class: "scroll" }, b), legendOutcome());
@@ -842,11 +903,11 @@ function showOverview() {
   const rows = [];
   for (const { r, i } of reps) for (const a of cols) {
     const v = cell.get(i + "|" + a);
-    if (v) rows.push([fileLabel(r), a, v.f.outcome, v.n, allOf(v, params) || "-",
+    if (v) rows.push([fileLabel(r), sayAlg(a), SURE[v.f.outcome] || v.f.outcome, v.n, allOf(v, params) || "-",
       allOf(v, p => !p ? "" : p.already_disallowed ? "already disallowed" : p.nist_ir_8547 && p.nist_ir_8547.listed ? "2030 / 2035" : "not named")]);
   }
   const tv = el("section", null, el("details", null, el("summary", null, "Show the data as a table"),
-    table(["File", "Algorithm", "Outcome", "Evidence", "Parameters", "NIST deprecated / disallowed"], rows)));
+    table(["File", "Algorithm", "How sure", "Pieces of evidence", "Curves or key sizes", "NIST deprecated / disallowed"], rows)));
   finish(head, stats, matrix, pqReady(reps), protoTable(reps), certTable(reps), libTable(reps), bars, tl, tv);
 }
 
@@ -949,8 +1010,8 @@ function libTable(reps) {
 
 function legendOutcome() {
   return el("div", { class: "legend" },
-    el("span", null, el("i", { style: "background:var(--supported)" }), "SUPPORTED: the evidence shows the file uses it, or holds a key of it"),
-    el("span", null, el("i", { class: "hatch" }), "UNRESOLVED: present, use not shown"));
+    el("span", null, el("i", { style: "background:var(--supported)" }), "clear evidence: the file uses it, or holds a key of it"),
+    el("span", null, el("i", { class: "hatch" }), "possible: present, use not shown"));
 }
 
 /* NIST IR 8547 dates on one axis (Sec. 1 and 4.1). */
@@ -989,16 +1050,18 @@ function pqcSection(doc) {
   const pa = doc.pqc_assessment;
   if (!isObj(pa) || !arr(pa.findings).length) return null;
   const byId = new Map(arr(doc.canonical.findings).map(f => [f.id, f]));
-  const rows = arr(pa.findings).filter(p => !p.note).map(p => {
-    const f = byId.get(p.finding) || {};
-    const roles = arr(p.roles).map(r => r + (arr(p.roles_evidenced).includes(r) ? " (named in evidence)" : "")).join(" or ");
-    return [el("b", null, p.algorithm), f.outcome || "", roles, params(p) || (p.parameters_note || ""),
+  const per = new Map();
+  for (const p of arr(pa.findings).filter(p => !p.note)) per.set(p.algorithm, [...(per.get(p.algorithm) || []), p]);
+  const rows = [...per.values()].map(ps => {
+    const p = ps.find(x => x.already_disallowed) || ps[0], shown = ps.flatMap(x => arr(x.roles_evidenced));
+    const roles = arr(p.roles).map(r => r + (shown.includes(r) ? " (the evidence names it)" : "")).join(" or ");
+    return [el("b", null, sayAlg(p.algorithm)), ps.some(x => (byId.get(x.finding) || {}).outcome === "SUPPORTED") ? "clear evidence" : "possible", roles, uniq(ps.map(params).filter(Boolean)).join(", ") || (p.parameters_note || ""),
       p.already_disallowed ? "already disallowed: below 112-bit (SP 800-57 Table 4)" : p.nist_ir_8547.listed ? "deprecated after 2030, disallowed after 2035" : "not named",
       p.harvest_now_decrypt_later.split(":")[0], arr(p.replace_with).map(s => s.split(" (IR")[0].split(";")[0]).join(" / ")];
   });
   /* classical strength today vs after a CRQC: the parameters the evidence names */
   const ps = [];
-  for (const p of arr(pa.findings)) for (const x of arr(p.parameters)) ps.push({ a: p.algorithm, x });
+  for (const p of arr(pa.findings)) for (const x of arr(p.parameters)) if (!ps.some(o => o.a === p.algorithm && o.x.name === x.name)) ps.push({ a: p.algorithm, x });
   let chart = null;
   if (ps.length) {
     const L = 190, W = 420, RH = 24;
@@ -1018,11 +1081,11 @@ function pqcSection(doc) {
     [0, 128, 192, 256].forEach(v => s.append(txt(L + W * v / 256, ps.length * RH + 22, String(v), "lbl tick-l", "middle")));
     chart = el("div", { class: "scroll" }, s);
   }
-  return el("section", null, el("h3", null, "Post-quantum assessment"),
+  return el("section", null, el("h3", null, "What to replace it with, and by when"),
     el("p", { class: "note" }, pa.statement),
     chart ? el("p", { class: "note" }, "Classical security strength of the curves and key sizes in the evidence (bits; SP 800-57 Table 2, RFC 7748, RFC 8032). " +
       "Size does not help against a quantum computer: Shor's algorithm breaks all of them.") : null, chart,
-    el("div", { style: "overflow-x:auto" }, table(["Algorithm", "Outcome", "Role", "Parameters", "NIST status", "Harvest now, decrypt later", "Replace with"], rows)),
+    el("div", { style: "overflow-x:auto" }, table(["Algorithm", "How sure", "Used for", "Curves or key sizes", "NIST dates", "Data recorded today at risk", "Replace with"], rows)),
     el("p", { class: "note" }, "Sources: " + arr(pa.sources).join("; ")));
 }
 
@@ -1072,8 +1135,8 @@ function depGraph(d) {
     const g = sv("g", { tabindex: 0, class: "hit" });
     g.append(sv("rect", { x: p.x, y: p.y, width: NW, height: NH, rx: 6, class: "node" + (supd.length ? " sup" : "") }));
     g.append(txt(p.x + 10, p.y + 22, m.file.length > 22 ? m.file.slice(0, 21) + "…" : m.file, "lbl node-t"));
-    g.append(txt(p.x + 10, p.y + 40, supd.length ? supd.length + " SUPPORTED alg." : fs.length ? fs.length + " unresolved" : "no findings", "lbl small"));
-    hover(g, [m.file, fs.length + " finding(s)", supd.length ? "SUPPORTED: " + supd.join(" ") : "no SUPPORTED finding",
+    g.append(txt(p.x + 10, p.y + 40, supd.length ? supd.length + " algorithm(s) found" : fs.length ? fs.length + " possible" : "no findings", "lbl small"));
+    hover(g, [m.file, fs.length + " finding(s)", supd.length ? "clear evidence: " + supd.join(" ") : "no clear evidence",
       uniq(fs.filter(f => f.outcome !== "SUPPORTED").map(f => f.algorithm)).join(" ")].filter(Boolean));
     svg.append(g);
   });
@@ -1081,7 +1144,7 @@ function depGraph(d) {
     el("p", { class: "note" }, "Arrows point from the importing file to the imported one; thicker means more call sites. " +
       "An amber arrow means some imported function leads to crypto code. Hover for counts."),
     el("div", { class: "scroll" }, svg),
-    el("div", { class: "legend" }, el("span", null, el("i", { style: "background:var(--supported)" }), "imports that lead to crypto code / file with SUPPORTED findings"),
+    el("div", { class: "legend" }, el("span", null, el("i", { style: "background:var(--supported)" }), "imports that lead to crypto code / file with clear evidence, findings"),
       el("span", null, el("i", { style: "background:var(--ink-2)" }), "other imports")));
 }
 /* Data embedded by tools/make_html_report.py: shown without picking files. */

@@ -26,17 +26,24 @@ and PyInstaller programs. A macOS program for several processors gives one repor
 
 ## Read a finding
 
-    SUPPORTED  API_DEPENDENCY  ECDH   MODERATE evidence=4  reach=REFERENCED
+The first line answers the question; the details follow:
 
-| Word | Meaning |
-|---|---|
-| SUPPORTED | the evidence names this algorithm clearly |
-| UNRESOLVED | something points to it, but not enough to be sure. A library linked into a program usually looks like this |
-| API_DEPENDENCY | the program names the algorithm for a Windows or library function |
-| IMPLEMENTATION | code or constants of the algorithm are inside the file |
-| KEY_MATERIAL, CERTIFICATE | a key or certificate is stored in the file |
-| REFERENCED | code that was read refers to the evidence |
-| NO_REFERENCE_FOUND | no such code was found. This is not proof that it is unused |
+    FOUND, a quantum computer could break it: ECDH
+      SUPPORTED  ECDH      calls the operating system or another library for it
+                 code uses it, but no path to that code was found; 4 piece(s) of evidence, MODERATE
+
+The HTML page starts with **In short**: what was found, how sure that is, and what to do. The JSON report uses these codes:
+
+| On the page | In the JSON report | Meaning |
+|---|---|---|
+| Clear evidence | SUPPORTED | the file uses this algorithm or holds a key of it |
+| Possible | UNRESOLVED | something points to it, but not enough to be sure. A library linked into a program usually looks like this |
+| calls the operating system or another library | API_DEPENDENCY | the program names the algorithm for a Windows or library function |
+| contains an implementation | IMPLEMENTATION | code or constants of the algorithm are inside the file |
+| contains a key, a certificate | KEY_MATERIAL, CERTIFICATE | a key or certificate is stored in the file |
+| can be reached from the start | POTENTIALLY_REACHABLE | code reached from the start of the program or its exported functions uses it |
+| code uses it, no path found | REFERENCED | code that was read refers to the evidence |
+| no code found | NO_REFERENCE_FOUND | no such code was found. This is not proof that it is unused |
 
 No finding says that the algorithm really runs: QuantumScan never runs a file.
 

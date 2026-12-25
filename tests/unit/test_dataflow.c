@@ -104,8 +104,8 @@ static void against_interpreter(void) {
 }
 
 /* ---- arguments ---- */
-static const char k_ro[] = "R\0S\0A\0\0\0L\0e\0n\0g\0t\0h\0\0\0\0\x08\0\0D\0H\0P\0U\0B\0L\0I\0C\0B\0L\0O\0B\0\0\0A\0E\0S\0\0\0K\0e\0y\0L\0e\0n\0g\0t\0h\0\0\0D\0S\0A\0\0";
-enum { S_RSA = 0, S_LENGTH = 8, S_2048 = 22, S_DHBLOB = 26, S_AES = 52, S_KEYLENGTH = 60, S_DSA = 80 };
+static const char k_ro[] = "R\0S\0A\0\0\0L\0e\0n\0g\0t\0h\0\0\0\0\x08\0\0D\0H\0P\0U\0B\0L\0I\0C\0B\0L\0O\0B\0\0\0A\0E\0S\0\0\0K\0e\0y\0L\0e\0n\0g\0t\0h\0\0\0D\0S\0A\0\0\0E\0C\0C\0P\0U\0B\0L\0I\0C\0B\0L\0O\0B\0\0";
+enum { S_RSA = 0, S_LENGTH = 8, S_2048 = 22, S_DHBLOB = 26, S_AES = 52, S_KEYLENGTH = 60, S_DSA = 80, S_ECCBLOB = 88 };
 static qs_pe g_pe;
 static qs_buf g_f;
 
@@ -288,8 +288,9 @@ static void imports(void) {
 
 /* ---- finding the calls ---- */
 /* Code at 1000 with "RSA" ... at 2000 and one watched import slot at 3000. S: rel32 to the slot; Rnn: to k_ro + nn;
- * Tnn: to code offset nn. Returns the calls found. */
+ * Tnn: to code offset nn; U: to a slot of BCryptOpenAlgorithmProvider; G, H: to global variables. Returns the calls found. */
 static const char *g_api = "BCryptOpenAlgorithmProvider";
+static int g_two; /* the slot U is watched too */
 static char g_all[200]; /* every entry: * followed, ? partial, the algorithm; "|" between values of one call */
 static uint32_t flow(const char *hex, uint32_t nops, qs_df_call *first) {
     static uint8_t img[0x800];
@@ -299,10 +300,11 @@ static uint32_t flow(const char *hex, uint32_t nops, qs_df_call *first) {
     for (const char *p = hex; *p;) {
         if (*p == ' ') { p++; continue; }
         if (*p == 'N') { while (nops) img[n++] = 0x90, nops--; p++; continue; }
-        if (*p == 'S' || *p == 'R' || *p == 'T') {
-            uint32_t to = 0x3000;
-            if (*p != 'S') to = (*p == 'R' ? 0x2000u : 0x1000u) + (uint32_t)(p[1] - '0') * 10u + (uint32_t)(p[2] - '0');
-            p += *p == 'S' ? 1 : 3;
+        if (*p == 'S' || *p == 'R' || *p == 'T' || *p == 'U' || *p == 'G' || *p == 'H') {
+            uint32_t to = *p == 'U' ? 0x3008 : *p == 'G' ? 0x3100 : *p == 'H' ? 0x3108 : 0x3000;
+            const int plain = *p != 'R' && *p != 'T';
+            if (!plain) to = (*p == 'R' ? 0x2000u : 0x1000u) + (uint32_t)(p[1] - '0') * 10u + (uint32_t)(p[2] - '0');
+            p += plain ? 1 : 3;
             uint32_t v = to - (0x1000 + n + 4);
             for (int i = 0; i < 4; i++) img[n++] = (uint8_t)(v >> (8 * i));
             continue;
@@ -316,9 +318,9 @@ static uint32_t flow(const char *hex, uint32_t nops, qs_df_call *first) {
     g_pe.num_sections = 2;
     g_pe.sections[0].file_lo = 0x600;
     g_pe.sections[1].va = 0x1000, g_pe.sections[1].backed = 0x600, g_pe.sections[1].characteristics = 0x60000020;
-    qs_df_import im = {0x3000, api(g_api)};
+    const qs_df_import im[2] = {{0x3000, api(g_api)}, {0x3008, api("BCryptOpenAlgorithmProvider")}};
     qs_code_limits lim = qs_code_limits_default();
-    lim.df_imports = &im, lim.n_df_imports = 1;
+    lim.df_imports = im, lim.n_df_imports = g_two ? 2 : 1;
     uint32_t got = 0;
     for (int use_asm = 0; use_asm < 2; use_asm++) {
         qs_code_result r;
@@ -411,6 +413,62 @@ static void paths(void) {
     way("488D05R00 4889442428 E8T24 C3 CCCCCCCCCCCC 488B542430 FF15S C3", "*RSA");
 }
 
+/* SPEC D81: results of called functions, handles, sizes behind a pointer. The called function is at code offset 15. */
+static void results(void) {
+    const char *const call = "E8T15 488BD0 FF15S C3 ";
+    static const struct { const char *callee, *want; } C[] = {
+        {"488D05R00 C3", "*RSA"},
+        {"85C9 7408 488D05R00 C3 488D05R80 C3", "*RSA|*DSA"},
+        {"85C9 7408 488D05R00 C3 33C0 C3", "*RSA"},                /* NULL: then the call fails */
+        {"85C9 7408 488D05R00 C3 488D05R52 C3", "*RSA|*other"},
+        {"488BC1 C3", "-"},                                        /* its own parameter */
+        {"85C9 7408 488D05R00 C3 488BC1 C3", "*?RSA"},
+        {"85C9 7406 E8T15 C3 488D05R00 C3", "*RSA"},               /* calls itself */
+        {"E9T21 CC 488D05R00 C3", "*RSA"},                         /* goes on in another function */
+        {"FFE0", "-"}, {"CC", "-"}, {"85C9 7402 FFE0 488D05R00 C3", "*?RSA"},
+        {"488D05R00 FFD1 C3", "-"},                                /* what it returns comes from an unknown function */
+        {"53 488D1DR00 FFD1 488BC3 5B C3", "*RSA"}};
+    for (size_t i = 0; i < sizeof C / sizeof C[0]; i++) {
+        char hex[200];
+        snprintf(hex, sizeof hex, "%s%s", call, C[i].callee);
+        way(hex, C[i].want);
+    }
+    way("E8T15 8BD0 FF15S C3 CC 488D05R00 C3", "-"); /* only half of the address */
+    g_two = 1, g_api = "BCryptGenerateKeyPair";
+#define OPEN(alg) "4883EC38 488D15" alg " 488D4C2430 FF15U "
+#define GEN "41B800080000 FF15S C3"
+    way(OPEN("R00") "488B4C2430 " GEN, "RSA *RSA:2048");
+    way(OPEN("R52") "488B4C2430 " GEN, "other *other");
+    way(OPEN("R00") "85C0 7502 9090 488B4C2430 " GEN, "RSA *RSA:2048");
+    way(OPEN("R00") "488B4C2428 " GEN, "RSA -:2048");       /* another variable */
+    way(OPEN("R00") "FFD0 488B4C2430 " GEN, "RSA -:2048");  /* a call may change it */
+    way(OPEN("R00") "488B4C2430 4883C101 " GEN, "RSA -:2048");
+    way("4883EC38 488BD6 488D4C2430 FF15U 488B4C2430 " GEN, "- -:2048"); /* opened for an unknown algorithm */
+    way("4883EC38 85DB 7415 488D15R00 488D4C2430 FF15U EB14 9090 488D15R80 488D4C2430 FF15U 9090 488B4C2430 " GEN, "RSA DSA *DSA|*RSA");
+    way("488D15R00 488D0DG FF15U FFD0 488B0DG " GEN, "RSA *?RSA:2048"); /* a global variable: other code may write it */
+    way("488D15R00 488D0DG FF15U 488D15R80 488D0DG FF15U 488B0DG " GEN, "RSA DSA *?RSA|*?DSA");
+    way("488D15R00 488D0DG FF15U 488B0DG " GEN, "RSA *?RSA:2048");
+    way("488D15R00 488D0DG FF15U 488D15R80 488D0DH FF15U 488B0DH " GEN, "RSA DSA *?DSA:2048");
+    way("4883EC38 85DB 7415 488D15R00 488D4C2430 FF15U EB11 9090 90 488BD6 488D4C2430 FF15U 9090 90 488B4C2430 " GEN, "RSA - *?RSA:2048"); /* one name is unknown */
+    way("FFD0 488B0DG " GEN, "-:2048");
+    g_api = "BCryptImportKeyPair";
+    way(OPEN("R00") "488B4C2430 4C8D05R26 FF15S C3", "RSA FFDH"); /* the format names the algorithm */
+    way(OPEN("R00") "488B4C2430 4C8BC6 FF15S C3", "RSA *RSA");
+    way(OPEN("R52") "488B4C2430 4C8D05R88 FF15S C3", "other *other");
+    way("488D15R00 488D0DG FF15U 488B0DG 4C8D05R88 FF15S C3", "RSA EC_UNSPECIFIED"); /* the format says more than a variable others may write */
+    g_two = 0, g_api = "BCryptOpenAlgorithmProvider";
+    way("85DB 7409 488D15R00 EB07 488B15G FF15S C3", "*?RSA"); /* a name, or what a variable holds */
+    g_api = "NCryptSetProperty";
+#define SIZE "4C8D442430 488D15R08 41B904000000 FF15S C3"
+    way("4883EC38 C744243000080000 85C0 7502 9090 " SIZE, "*-:2048");
+    way("4883EC38 C744243000080000 85C0 7508 C7442430000C0000 " SIZE, "-");  /* two sizes: none is named */
+    way("4883EC38 C744243000080000 85C0 7502 FFD0 " SIZE, "-");
+    way("4883EC38 C744243000080000 85C0 7505 C644243101 " SIZE, "-");       /* a byte of it changes */
+    way("4883EC38 C744243000080000 85C0 7504 85DB 7405 C644243101 " SIZE, "-");
+    way("4883EC38 C744243000080000 FFD0 " SIZE, "-");
+    g_api = "BCryptOpenAlgorithmProvider";
+}
+
 /* the counts and the list for calls with several values */
 static void written(void) {
     static const uint8_t alg[] = {S_RSA, S_RSA, S_DSA, S_AES, S_AES, S_LENGTH};
@@ -428,7 +486,7 @@ static void written(void) {
     qs_json j;
     qs_json_init(&j, 0, 0);
     QS_CHECK(qs_df_write(&j, g_f, &g_pe, v, 8, 0) == QS_RC_OK && qs_json_finish(&j) == QS_RC_OK);
-    static const char want[] = "{\"calls\":4,\"public_key\":1,\"key_size_only\":0,\"other_algorithm\":1,\"undetermined\":2,\"truncated\":false,\"listed\":["
+    static const char want[] = "{\"calls\":4,\"public_key\":1,\"key_size_only\":0,\"other_algorithm\":1,\"undetermined\":2,\"any_format\":0,\"truncated\":false,\"listed\":["
         "{\"rva\":1,\"api\":\"BCryptOpenAlgorithmProvider\",\"algorithm\":\"RSA\",\"followed\":true,\"reachable\":false},"
         "{\"rva\":1,\"api\":\"BCryptOpenAlgorithmProvider\",\"algorithm\":\"DSA\",\"followed\":true,\"reachable\":false},"
         "{\"rva\":5,\"api\":\"BCryptOpenAlgorithmProvider\",\"reachable\":false},{\"rva\":6,\"api\":\"BCryptOpenAlgorithmProvider\",\"reachable\":false}]}";
@@ -438,6 +496,20 @@ static void written(void) {
 }
 
 /* ---- the report ---- */
+static void any_format(void) {
+    static const uint8_t blob[] = "P\0U\0B\0L\0I\0C\0B\0L\0O\0B\0\0";
+    image(0);
+    g_f = (qs_buf){blob, sizeof blob}, g_pe.sections[0].backed = sizeof blob;
+    qs_df_call v[2];
+    memset(v, 0, sizeof v);
+    v[0].api = v[1].api = api("NCryptImportKey"), v[0].rva = 1, v[1].rva = 2, v[0].a[2].known = 1, v[0].a[2].v = 0x140002000u;
+    qs_json j;
+    qs_json_init(&j, 0, 0);
+    QS_CHECK(qs_df_write(&j, g_f, &g_pe, v, 2, 0) == QS_RC_OK && qs_json_finish(&j) == QS_RC_OK);
+    QS_CHECK(strstr(j.buf, "\"undetermined\":2,\"any_format\":1,") != NULL);
+    qs_json_free(&j);
+}
+
 static const char *check(const char *cc, qs_report_view *v) {
     static char s[4000];
     snprintf(s, sizeof s,
@@ -463,8 +535,10 @@ static void report_check(void) {
     QS_CHECK(w == NULL);
     QS_CHECK(check(CC(2, 0, 0, 2, 0, ""), &v) == NULL);
     QS_CHECK(check(CC(1, 1, 0, 0, 0, F1 "," F2), &v) == NULL); /* one call, two algorithms */
+#define AF(n, more) "{\"calls\":1,\"public_key\":0,\"key_size_only\":0,\"other_algorithm\":0,\"undetermined\":1,\"any_format\":" #n more ",\"truncated\":false,\"listed\":[" C3 "]}"
+    QS_CHECK(check(AF(1, ""), &v) == NULL);
     static const char *const bad[] = {
-        "[]", CC(5, 1, 1, 2, 2, C1 "," C2 "," C3), CC(4, 1, 1, 2, 1, C1 "," C2 "," C3), CC(5, 1, 1, 2, 1, C1 "," C2), CC(5, 2, 0, 2, 1, C1 "," C2 "," C3),
+        AF(2, ""), AF(true, ""), AF(1, ",\"x\":1"), "[]", CC(5, 1, 1, 2, 2, C1 "," C2 "," C3), CC(4, 1, 1, 2, 1, C1 "," C2 "," C3), CC(5, 1, 1, 2, 1, C1 "," C2), CC(5, 2, 0, 2, 1, C1 "," C2 "," C3),
         CC(5, 0, 2, 2, 1, C1 "," C2 "," C3), CC(5, 1, 0, 2, 2, C1 "," C2 "," C3), CC(5, 1, 1, 2, 1, C2 "," C1 "," C3),
         CC(1, 1, 0, 0, 0, "{\"rva\":4096,\"api\":\"system\",\"algorithm\":\"RSA\",\"reachable\":true}"),
         CC(1, 1, 0, 0, 0, "{\"rva\":4096,\"api\":\"CryptGenKey\",\"algorithm\":\"ROT13\",\"reachable\":true}"),
@@ -485,4 +559,4 @@ static void report_check(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(openssl), QS_T(imports), QS_T(call_sites), QS_T(paths), QS_T(written), QS_T(report_check))
+QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(openssl), QS_T(imports), QS_T(call_sites), QS_T(paths), QS_T(results), QS_T(written), QS_T(any_format), QS_T(report_check))

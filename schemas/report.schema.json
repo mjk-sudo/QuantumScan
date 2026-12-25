@@ -263,6 +263,7 @@
           "properties": {
             "calls": { "$ref": "#/$defs/u64" }, "public_key": { "$ref": "#/$defs/u64" }, "key_size_only": { "$ref": "#/$defs/u64" },
             "other_algorithm": { "$ref": "#/$defs/u64" }, "undetermined": { "$ref": "#/$defs/u64" }, "truncated": { "type": "boolean" },
+            "any_format": { "$ref": "#/$defs/u64", "description": "Of the undetermined calls, those that import a key in a format that can hold any algorithm: the key's data decides at run time (SPEC D81)." },
             "listed": { "type": "array", "maxItems": 256, "items": {
               "type": "object", "additionalProperties": false, "required": ["rva", "api", "reachable"],
               "properties": { "rva": { "$ref": "#/$defs/u64" },

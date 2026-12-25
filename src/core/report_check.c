@@ -192,13 +192,15 @@ static const char *check_il(const qs_jv *d, uint32_t b, uint32_t ev, qs_report_v
 static const char *check_calls(const qs_jv *d, uint32_t b, uint32_t ev, qs_report_view *v) {
     static const char *const names[] = {"calls", "public_key", "key_size_only", "other_algorithm", "undetermined"};
     uint64_t n[5], got[3] = {0};
-    if (d->v[b].type != QS_JV_OBJ || d->v[b].count != 7 || !is_bool(d, qs_jv_get(d, b, "truncated"))) return "crypto_calls members";
+    if (d->v[b].type != QS_JV_OBJ || !is_bool(d, qs_jv_get(d, b, "truncated"))) return "crypto_calls members";
+    const uint32_t any = qs_jv_get(d, b, "any_format"); /* not in reports before D81 */
+    if (d->v[b].count != 7u + (any != 0)) return "crypto_calls members";
     for (int i = 0; i < 5; i++) {
         uint32_t x = qs_jv_get(d, b, names[i]);
         if (!is_u(d, x, QS_DF_MAX_CALLS)) return "crypto_calls counts";
         n[i] = d->v[x].u;
     }
-    if (n[0] != n[1] + n[2] + n[3] + n[4]) return "crypto_calls sum";
+    if (n[0] != n[1] + n[2] + n[3] + n[4] || (any && (!is_u(d, any, QS_DF_MAX_CALLS) || d->v[any].u > n[4]))) return "crypto_calls sum";
     uint32_t l = qs_jv_get(d, b, "listed");
     uint64_t want = n[0] - n[3];
     if (!l || d->v[l].type != QS_JV_ARR || d->v[l].count > QS_DF_MAX_LISTED) return "crypto_calls list length";

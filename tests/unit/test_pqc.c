@@ -232,7 +232,7 @@ static void rsa_sizes(void) {
         out[fread(out, 1, sizeof out - 1, t)] = 0;
         fclose(t);
         char want[64];
-        snprintf(want, sizeof want, "| %s |", T[i].printed);
+        snprintf(want, sizeof want, "; %s\n", T[i].printed);
         QS_CHECK(strstr(out, want) != NULL);
         /* below 112 bits: already disallowed (SP 800-57 Table 4), not "after 2030" */
         int low = T[i].k < 2048;
@@ -257,13 +257,13 @@ static void print_line(void) {
     size_t m = fread(out, 1, sizeof out - 1, f);
     out[m] = 0;
     fclose(f);
-    QS_CHECK(strstr(out, "post-quantum assessment") != NULL);
-    QS_CHECK(strstr(out, "ECDH                   key establishment (named in evidence) | P-256 128-bit, P-521 256-bit | "
-                         "NIST: deprecated after 2030, disallowed after 2035 | HNDL risk | use ML-KEM (FIPS 203)\n") != NULL);
-    QS_CHECK(strstr(out, "RSA                    digital signature (named in evidence) or key establishment |") != NULL);
-    QS_CHECK(strstr(out, "DSA                    digital signature | NIST IR 8547: not named; OMB M-26-15: quantum-vulnerable | use ML-DSA (FIPS 204)\n") != NULL);
-    QS_CHECK(strstr(out, "X25519                 key establishment (named in evidence) | Curve25519 ~128-bit") != NULL);
-    QS_CHECK(strstr(out, "| HNDL if key exchange |") != NULL);
+    QS_CHECK(strstr(out, "what to replace, and by when (NIST IR 8547)") != NULL);
+    QS_CHECK(strstr(out, "ECDH                   key establishment (the evidence names it); P-256 128-bit, P-521 256-bit\n                           "
+                         "NIST: deprecated after 2030, disallowed after 2035\n                           data recorded today can be decrypted later\n                           use ML-KEM (FIPS 203)\n") != NULL);
+    QS_CHECK(strstr(out, "RSA                    digital signature (the evidence names it) or key establishment\n                           ") != NULL);
+    QS_CHECK(strstr(out, "DSA                    digital signature\n                           NIST IR 8547 does not name it; OMB M-26-15: quantum-vulnerable\n                           use ML-DSA (FIPS 204)\n") != NULL);
+    QS_CHECK(strstr(out, "X25519                 key establishment (the evidence names it); Curve25519 ~128-bit") != NULL);
+    QS_CHECK(strstr(out, "if it agrees keys: data recorded today can be decrypted later") != NULL);
     QS_CHECK(strstr(out, "use ML-KEM (FIPS 203) / ML-DSA (FIPS 204)\n") != NULL);
     done();
 }

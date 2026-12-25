@@ -15,7 +15,7 @@
 
 qs_pe_pdata_limits qs_pe_pdata_limits_default(void) {
     qs_pe_pdata_limits l;
-    l.max_functions = 1u << 20;
+    l.max_functions = 1u << 22;
     l.max_chain_depth = 32;
     return l;
 }
