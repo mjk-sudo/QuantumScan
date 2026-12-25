@@ -496,7 +496,8 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
                 if (pk->hits[p].ind == QS_PI_HIGH_ENTROPY_EXEC && pk->hits[p].section == ev.loc.section_id)
                     ev.flags |= QS_EVF_IN_PACKED_REGION;
         char text[160];
-        snprintf(text, sizeof text, "immediate %llu (%u-byte operand at instruction +%u)",
+        if (a->pe.machine == QS_PE_MACHINE_ARM64) snprintf(text, sizeof text, "immediate %llu (built by moves that end here)", (unsigned long long)a->imm_watch[h->watch]);
+        else snprintf(text, sizeof text, "immediate %llu (%u-byte operand at instruction +%u)",
                  (unsigned long long)a->imm_watch[h->watch], h->imm_size, h->imm_off);
         uint32_t idx;
         rc = qs_model_add_evidence(m, &ev, text, &idx);
@@ -1106,14 +1107,26 @@ static qs_rc elf_machine_code(qs_analysis *a, qs_buf f, const qs_elf *elf, const
     int k = qs_elf_code_open(f, elf, &a->pe, &ec);
     *have = 0;
     if (k < 0) return QS_RC_NO_MEMORY;
-    if (k == 0 || a->pe.machine != QS_PE_MACHINE_AMD64) {
-        /* the layout stays for ARM64: the function table of a Go program is found through it */
-        int x64 = elf->mac ? elf->mac->cpu == QS_MACHO_CPU_X86_64 : elf->machine == 62, locked = elf->mac && elf->mac->encrypted;
-        if (k == 0) memset(&a->pe, 0, sizeof a->pe);
-        qs_elf_code_free(&ec);
+    if (k == 0) {
+        int x64 = elf->mac ? elf->mac->cpu == QS_MACHO_CPU_X86_64 || elf->mac->cpu == QS_MACHO_CPU_ARM64 : elf->is64 && (elf->machine == 62 || elf->machine == 183), locked = elf->mac && elf->mac->encrypted;
+        memset(&a->pe, 0, sizeof a->pe);
         return qs_model_add_coverage(&a->m, QS_STAGE_INSTRUCTIONS, QS_COV_UNANALYZED, locked ? QS_CR_OPAQUE : QS_CR_NOT_IMPLEMENTED, 0, 0,
-                                     locked ? "the program's code is encrypted (App Store)" : x64 ? "no loadable x86-64 code in this file" :
-                                     elf->mac ? "machine code of Mach-O files is read for x86-64 only" : "machine code of ELF files is read for x86-64 only");
+                                     locked ? "the program's code is encrypted (App Store)" : x64 ? "no loadable code in this file" :
+                                     elf->mac ? "machine code of Mach-O files is read for x86-64 and ARM64 only" : "machine code of ELF files is read for x86-64 and ARM64 only");
+    }
+    /* a Go program lists its functions in a table of its own (SPEC D54) */
+    qs_go_table go;
+    int from_go = 0;
+    if (qs_go_find(f, &a->pe, &go) && go.n) {
+        uint32_t *at = (uint32_t *)malloc((size_t)go.n * sizeof *at), n = 0, rva;
+        char name[QS_GO_MAX_NAME];
+        uint64_t off;
+        for (uint32_t i = 0; at && i < go.n; i++)
+            if (qs_go_func(f, &a->pe, &go, i, name, &off, &rva) && rva) at[n++] = rva;
+        int ok = at && qs_elf_code_add(&a->pe, &ec, at, n);
+        free(at);
+        if (!ok) { qs_elf_code_free(&ec); return QS_RC_NO_MEMORY; }
+        from_go = n > 0;
     }
     qs_code_limits lim = qs_code_limits_default();
     watch_immediates(a, db, &lim);
@@ -1124,7 +1137,7 @@ static qs_rc elf_machine_code(qs_analysis *a, qs_buf f, const qs_elf *elf, const
         rc = keep_bignum(a, code);
         char text[400];
         /* without a list of functions, code that only pointers in data lead to is not found */
-        int known = ec.unwind_table || elf->sym.n;
+        int known = ec.unwind_table || from_go || a->pe.machine == QS_PE_MACHINE_ARM64 || (elf->mac ? elf->mac->n_named : elf->sym.n); /* ARM64: every word is decoded */
         /* a packed or encrypted program: most of its "code" is not code yet */
         int mostly = code->code_bytes < 4096 || code->decoded_bytes * 2 >= code->code_bytes;
         snprintf(text, sizeof text, "%llu instructions (%llu from the entry point and exported functions), %llu of %llu bytes in executable segments; %u functions listed%s; %u indirect jumps/calls not resolved",
@@ -1353,9 +1366,8 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_DELAY_IMPORTS, &t.delay);
     if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_BOUND_IMPORTS, &t.bound);
     if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_EXPORTS, &t.exports);
-    int arm = qs_pe_is_arm64(&a->pe); /* SPEC D66: its machine code is not read */
+    int arm = qs_pe_is_arm64(&a->pe); /* SPEC D66, D78: .pdata has another format, which is not read */
     if (rc == QS_RC_OK && !arm) rc = cov_table(m, QS_STAGE_PDATA, &pd.info);
-    if (rc == QS_RC_OK && arm) rc = qs_model_add_coverage(m, QS_STAGE_INSTRUCTIONS, QS_COV_UNANALYZED, QS_CR_NOT_IMPLEMENTED, 0, 0, "ARM64 machine code is not read");
     if (rc == QS_RC_OK) rc = cov_table(m, QS_STAGE_SECURITY, &sec.info);
     if (rc == QS_RC_OK) rc = qs_pe_packing_assess(f, &a->pe, t.num_entries, 0, pk);
     if (rc == QS_RC_OK) {
@@ -1392,7 +1404,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     qs_callgraph cg;
     memset(&cg, 0, sizeof cg);
     int have_cg = 0;
-    if (rc == QS_RC_OK && !arm) {
+    if (rc == QS_RC_OK) {
         int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0;
         /* SPEC D23: the DB's IMMEDIATE entries are matched on decoded instructions */
         qs_code_limits lim = qs_code_limits_default();
@@ -1420,7 +1432,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
             qs_json_free(&dj);
         }
         if (rc == QS_RC_OK && want_cg) { /* SPEC D24; written after the findings are final (exposure paths, D25) */
-            rc = qs_callgraph_build(&code, &a->pe, &t, &pd, &cg);
+            rc = qs_callgraph_build(&code, &a->pe, &t, arm ? NULL : &pd, &cg);
             have_cg = rc == QS_RC_OK;
         }
         if (rc == QS_RC_OK) {

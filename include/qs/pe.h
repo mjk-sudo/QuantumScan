@@ -30,7 +30,7 @@
 /* PE constants (docs/sources.md §1). */
 #define QS_PE_MACHINE_AMD64 0x8664u
 #define QS_PE_MACHINE_I386 0x14Cu
-#define QS_PE_MACHINE_ARM64 0xAA64u /* SPEC D66: everything but the machine code is read */
+#define QS_PE_MACHINE_ARM64 0xAA64u /* SPEC D66, D78 */
 #define QS_PE_MAGIC_PE32 0x10Bu
 #define QS_PE_MAGIC_PE32PLUS 0x20Bu
 #define QS_PE_MAGIC_ROM 0x107u
@@ -106,6 +106,7 @@ typedef struct qs_pe {
     qs_pe_outcome outcome;
     qs_pe_reason reason;
     uint32_t anomalies;
+    uint8_t hybrid; /* ARM64 with x64 code beside it (ARM64X): not every code byte is ARM64 */
     uint64_t file_len;
 
     uint32_t e_lfanew;

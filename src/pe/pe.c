@@ -102,7 +102,7 @@ static void check_hybrid(qs_pe *pe, qs_buf f) {
     if (pe->num_dirs <= QS_PE_DIR_LOAD_CONFIG || (d->va == 0 && d->size == 0)) return;
     uint64_t off = 0;
     if (qs_pe_rva_span(pe, d->va, 4, &off) != QS_RC_OK) {
-        pe->anomalies |= QS_PEA_HYBRID_CHECK_INCONCLUSIVE;
+        if (!qs_pe_is_arm64(pe)) pe->anomalies |= QS_PEA_HYBRID_CHECK_INCONCLUSIVE;
         return;
     }
     uint32_t lc_size = u32_at(f, off);
@@ -110,12 +110,14 @@ static void check_hybrid(qs_pe *pe, qs_buf f) {
     uint32_t w = qs_pe_is32(pe) ? 4u : 8u;
     if (lc_size < at + w) return; /* field not present in this version */
     if (qs_pe_rva_span(pe, d->va, at + w, &off) != QS_RC_OK) {
-        pe->anomalies |= QS_PEA_HYBRID_CHECK_INCONCLUSIVE;
+        if (!qs_pe_is_arm64(pe)) pe->anomalies |= QS_PEA_HYBRID_CHECK_INCONCLUSIVE;
         return;
     }
     /* the metadata lies in the image; a packer that compresses the load config leaves arbitrary bytes there */
     uint64_t meta = (w == 8 ? u64_at(f, off + at) : u32_at(f, off + at)) - pe->image_base;
-    if (meta < pe->size_of_image) set_result(pe, QS_PE_UNSUPPORTED, QS_PER_HYBRID);
+    if (meta == 0 || meta >= pe->size_of_image) return;
+    if (qs_pe_is_arm64(pe)) pe->hybrid = 1;
+    else set_result(pe, QS_PE_UNSUPPORTED, QS_PER_HYBRID);
 }
 
 qs_rc qs_pe_parse(qs_buf f, qs_pe *pe) {
@@ -215,7 +217,7 @@ qs_rc qs_pe_parse(qs_buf f, qs_pe *pe) {
     int any_backed = 0;
     for (uint32_t i = 0; i < pe->num_sections; i++) any_backed |= pe->sections[i].backed != 0;
     set_result(pe, any_backed ? QS_PE_VALID : QS_PE_VALID_EMPTY, QS_PER_NONE);
-    if (!qs_pe_is_arm64(pe)) check_hybrid(pe, f); /* ARM64: no machine code is read, so x64 code in the file makes no difference; needs the mapping, so runs after the outcome is provisionally valid */
+    check_hybrid(pe, f); /* needs the mapping, so runs after the outcome is provisionally valid */
     return QS_RC_OK;
 }
 

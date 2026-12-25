@@ -44,6 +44,8 @@ uint32_t qs_bn_class(const uint8_t *p, uint32_t n, int is32) {
     return QS_BN_NONE;
 }
 
+int qs_bn_is_limb(uint32_t b) { return (b >= 25 && b <= 31) || b == 51 || (b >= 54 && b <= 60); }
+
 #define LIMB_NEAR 96u /* bytes between the shift and the mask of one carry step */
 
 uint32_t qs_bn_limb(const uint8_t *p, uint32_t n, int is32, uint8_t *k) {
@@ -71,7 +73,7 @@ uint32_t qs_bn_limb(const uint8_t *p, uint32_t n, int is32, uint8_t *k) {
         if (v & (v + 1)) return QS_BN_NONE;
         while (v >> b & 1 && b < 63) b++;
     }
-    if (!((b >= 25 && b <= 31) || b == 51 || (b >= 54 && b <= 60))) return QS_BN_NONE;
+    if (!qs_bn_is_limb(b)) return QS_BN_NONE;
     *k = (uint8_t)b;
     return cls;
 }
@@ -102,6 +104,31 @@ uint32_t qs_bn_mark_of(const uint8_t *p, uint32_t n, int is32) {
     return at + 1 == n && p[at] == 1 ? QS_BN_M_ONE : 0;
 }
 
+qs_rc qs_bn_put(qs_bn *b, uint32_t rva, uint32_t c, uint32_t k, uint32_t ilen, int reachable) {
+    if (b->n_ops >= QS_BN_MAX_OPS) { b->budget_hit = 1; return QS_RC_OK; }
+    if (b->n_ops == b->cap_ops) {
+        uint32_t nc = b->cap_ops ? b->cap_ops * 2 : 1024;
+        qs_bn_op *q = (qs_bn_op *)realloc(b->ops, (size_t)nc * sizeof *q);
+        if (!q) return QS_RC_NO_MEMORY;
+        b->ops = q, b->cap_ops = nc;
+    }
+    b->ops[b->n_ops++] = (qs_bn_op){rva, (uint8_t)c, (uint8_t)ilen, (uint8_t)(reachable != 0), (uint8_t)k};
+    return QS_RC_OK;
+}
+
+qs_rc qs_bn_back(qs_bn *b, uint32_t rva, uint32_t ilen, int64_t target) {
+    if (target < 0 || target > rva || (uint64_t)rva + ilen - (uint64_t)target > QS_BN_MAX_LOOP) return QS_RC_OK;
+    if (b->n_loops >= QS_BN_MAX_OPS) { b->budget_hit = 1; return QS_RC_OK; }
+    if (b->n_loops == b->cap_loops) {
+        uint32_t nc = b->cap_loops ? b->cap_loops * 2 : 1024;
+        qs_bn_loop *q = (qs_bn_loop *)realloc(b->loops, (size_t)nc * sizeof *q);
+        if (!q) return QS_RC_NO_MEMORY;
+        b->loops = q, b->cap_loops = nc;
+    }
+    b->loops[b->n_loops++] = (qs_bn_loop){(uint32_t)target, rva + ilen};
+    return QS_RC_OK;
+}
+
 qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int64_t target, int is32, int reachable) {
     uint32_t c = qs_bn_class(ins, j->ilen, is32);
     uint8_t k = 0;
@@ -117,26 +144,10 @@ qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva,
     }
     if (c == QS_BN_NONE) c = qs_bn_limb(ins, j->ilen, is32, &k);
     if (c != QS_BN_NONE) {
-        if (b->n_ops >= QS_BN_MAX_OPS) { b->budget_hit = 1; return QS_RC_OK; }
-        if (b->n_ops == b->cap_ops) {
-            uint32_t nc = b->cap_ops ? b->cap_ops * 2 : 1024;
-            qs_bn_op *q = (qs_bn_op *)realloc(b->ops, (size_t)nc * sizeof *q);
-            if (!q) return QS_RC_NO_MEMORY;
-            b->ops = q, b->cap_ops = nc;
-        }
-        b->ops[b->n_ops++] = (qs_bn_op){rva, (uint8_t)c, j->ilen, (uint8_t)(reachable != 0), k};
+        qs_rc rc = qs_bn_put(b, rva, c, k, j->ilen, reachable);
+        if (rc != QS_RC_OK || b->budget_hit) return rc;
     }
-    if ((j->kind == QS_X86_K_JCC || j->kind == QS_X86_K_JMP) && target >= 0 && target <= rva &&
-        (uint64_t)rva + j->ilen - (uint64_t)target <= QS_BN_MAX_LOOP) {
-        if (b->n_loops >= QS_BN_MAX_OPS) { b->budget_hit = 1; return QS_RC_OK; }
-        if (b->n_loops == b->cap_loops) {
-            uint32_t nc = b->cap_loops ? b->cap_loops * 2 : 1024;
-            qs_bn_loop *q = (qs_bn_loop *)realloc(b->loops, (size_t)nc * sizeof *q);
-            if (!q) return QS_RC_NO_MEMORY;
-            b->loops = q, b->cap_loops = nc;
-        }
-        b->loops[b->n_loops++] = (qs_bn_loop){(uint32_t)target, rva + j->ilen};
-    }
+    if (j->kind == QS_X86_K_JCC || j->kind == QS_X86_K_JMP) return qs_bn_back(b, rva, j->ilen, target);
     return QS_RC_OK;
 }
 

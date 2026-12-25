@@ -60,6 +60,10 @@ uint32_t qs_bn_limb(const uint8_t *ins, uint32_t ilen, int is32, uint8_t *k);
 uint32_t qs_bn_mark_of(const uint8_t *ins, uint32_t ilen, int is32); /* QS_BN_M_*, 0 = neither */
 /* Feed a decoded instruction; target_rva: branch target of a direct JMP/JCC, else ignored. */
 qs_rc qs_bn_add(qs_bn *b, const qs_x86_job *j, const uint8_t *ins, uint32_t rva, int64_t target_rva, int is32, int reachable);
+/* The parts of qs_bn_add, for other instruction sets (SPEC D78): one operation, and a branch at rva back to target. */
+qs_rc qs_bn_put(qs_bn *b, uint32_t rva, uint32_t cls, uint32_t k, uint32_t ilen, int reachable);
+qs_rc qs_bn_back(qs_bn *b, uint32_t rva, uint32_t ilen, int64_t target_rva);
+int qs_bn_is_limb(uint32_t k);
 /* Kind of a region with these counts, 0 = none. */
 uint32_t qs_bn_kind(const uint32_t n[QS_BN_NCLASS], uint32_t len, int loop, int is32);
 /* Build v. all != 0 keeps every loop with a multiply as a region of kind 0 too (qs-pedump). */

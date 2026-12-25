@@ -18,6 +18,8 @@ typedef struct qs_elf_code {
 } qs_elf_code;
 /* 1 = *pe and *c are filled (qs_elf_code_free), 0 = no x86-64 or ARM64 code that can be laid out, -1 = no memory. pe->machine tells which. */
 int qs_elf_code_open(qs_buf f, const qs_elf *e, qs_pe *pe, qs_elf_code *c);
+/* Adds n function starts (RVAs) known from elsewhere, such as the table of a Go program; each ends where the next one begins. 0 = no memory */
+int qs_elf_code_add(const qs_pe *pe, qs_elf_code *c, const uint32_t *rva, uint32_t n);
 void qs_elf_code_free(qs_elf_code *c);
 #ifdef __cplusplus
 }

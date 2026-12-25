@@ -111,7 +111,8 @@ static void changed(void) {
     qs_pe pe;
     qs_elf_code c;
 #define SHAPE(expr, want) do { mk(b); expr; QS_CHECK(open_it(f, &pe, &c) == (want)); } while (0)
-    SHAPE(le(b + 18, 183, 2), 0);                    /* ARM64 */
+    SHAPE(le(b + 18, 183, 2), 1);                    /* ARM64 (D78) */
+    SHAPE(le(b + 18, 243, 2), 0);                    /* RISC-V */
     SHAPE(le(b + 54, 32, 2), 0);                     /* odd program header size */
     SHAPE(le(b + 32, FLEN - 100, 8), 0);             /* headers past the end */
     SHAPE(le(b + PH + 112 + 4, 4, 4), 0);            /* nothing executable */

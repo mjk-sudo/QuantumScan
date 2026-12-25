@@ -149,6 +149,19 @@ static void push_work(ctx *c, uint32_t rva) {
     c->work[c->n_work++] = rva;
 }
 
+static void add_imm(ctx *c, uint32_t rva, uint32_t w, int reachable, uint8_t ilen, uint8_t imm_off, uint8_t imm_size) {
+    qs_code_result *o = c->out;
+    if (o->n_imms >= QS_CODE_MAX_IMM_HITS) { o->imm_budget_hit = 1; return; }
+    if (o->n_imms == o->cap_imms) {
+        uint32_t nc = o->cap_imms ? o->cap_imms * 2 : 64;
+        qs_code_imm *ni = (qs_code_imm *)realloc(o->imms, (size_t)nc * sizeof *ni);
+        if (!ni) { c->nomem = 1; return; }
+        o->imms = ni;
+        o->cap_imms = nc;
+    }
+    o->imms[o->n_imms++] = (qs_code_imm){rva, w, (uint8_t)reachable, ilen, imm_off, imm_size};
+}
+
 static void check_imm(ctx *c, const qs_x86_job *j, const uint8_t *base, uint32_t off, uint32_t rva, int reachable) {
     const qs_code_limits *l = c->lim;
     if (!l->imm_watch || !l->n_imm_watch || j->rel_size || (j->imm_size != 4 && j->imm_size != 8)) return;
@@ -156,16 +169,7 @@ static void check_imm(ctx *c, const qs_x86_job *j, const uint8_t *base, uint32_t
     for (uint32_t k = 0; k < j->imm_size; k++) v |= (uint64_t)base[off + j->imm_off + k] << (8 * k);
     for (uint32_t w = 0; w < l->n_imm_watch && w < 64; w++) {
         if (l->imm_watch[w] != v) continue;
-        qs_code_result *o = c->out;
-        if (o->n_imms >= QS_CODE_MAX_IMM_HITS) { o->imm_budget_hit = 1; return; }
-        if (o->n_imms == o->cap_imms) {
-            uint32_t nc = o->cap_imms ? o->cap_imms * 2 : 64;
-            qs_code_imm *ni = (qs_code_imm *)realloc(o->imms, (size_t)nc * sizeof *ni);
-            if (!ni) { c->nomem = 1; return; }
-            o->imms = ni;
-            o->cap_imms = nc;
-        }
-        o->imms[o->n_imms++] = (qs_code_imm){rva, w, (uint8_t)reachable, j->ilen, j->imm_off, j->imm_size};
+        add_imm(c, rva, w, reachable, j->ilen, j->imm_off, j->imm_size);
         return;
     }
 }
@@ -939,6 +943,8 @@ static void watched_calls(ctx *c) {
     if (o->n_df > 1) qsort(o->df, o->n_df, sizeof *o->df, df_cmp);
 }
 
+#include "code_arm64.h"
+
 static int ref_cmp(const void *a, const void *b) {
     const qs_code_ref *x = (const qs_code_ref *)a, *y = (const qs_code_ref *)b;
     if (x->target_rva != y->target_rva) return x->target_rva < y->target_rva ? -1 : 1;
@@ -951,7 +957,7 @@ static int ref_cmp(const void *a, const void *b) {
 qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs_pe_pdata *pd, int use_asm,
                       const qs_code_limits *lim, qs_code_result *out) {
     if (!out || !pe || (pe->outcome != QS_PE_VALID && pe->outcome != QS_PE_VALID_EMPTY) ||
-        (pe->machine != QS_PE_MACHINE_AMD64 && pe->machine != QS_PE_MACHINE_I386) ||
+        (pe->machine != QS_PE_MACHINE_AMD64 && pe->machine != QS_PE_MACHINE_I386 && pe->machine != QS_PE_MACHINE_ARM64) ||
         pe->num_sections > QS_PE_MAX_SECTIONS || (f.len && !f.ptr))
         return QS_RC_BAD_ARG;
     memset(out, 0, sizeof *out);
@@ -996,7 +1002,9 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
                     push_work(&c, t->exports_v[i].rva), mark_entry(&c, t->exports_v[i].rva), add_root(&c, t->exports_v[i].rva, QS_CROOT_EXPORT),
                         out->roots_entry++;
         for (uint32_t i = 0; i < c.lim->n_roots; i++) push_work(&c, c.lim->roots[i]), mark_entry(&c, c.lim->roots[i]), out->roots_entry++;
-        if (c.lim->follow_addresses) {
+        const int arm = pe->machine == QS_PE_MACHINE_ARM64;
+        if (arm) pd = NULL;
+        if (c.lim->follow_addresses && !arm) {
             descend_addresses(&c, 1);
             for (uint32_t i = pd ? pd->n : 0; i-- > 0;) push_work(&c, pd->v[i].begin), out->roots_pdata++;
             descend_addresses(&c, 0);
@@ -1008,12 +1016,13 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
             analyze32(&c);
             pd = NULL; /* passes 2 and 3 work on .pdata, which x86 does not have */
         }
-        descend(&c, 1);
+        if (arm) analyze_arm64(&c);
+        else descend(&c, 1);
         /* pass 2: every .pdata function start not reached yet */
         if (pd)
             for (uint32_t i = pd->n; i-- > 0;)
                 if (!(pd->v[i].flags & QS_RF_NOT_EXEC)) push_work(&c, pd->v[i].begin), out->roots_pdata++;
-        descend(&c, 0);
+        if (!arm) descend(&c, 0);
         /* pass 3: switch jump tables, a few rounds (case code may hold nested switches) */
         if (pd && pd->n && !c.nomem && !out->budget_hit) {
             frag *fr = (frag *)malloc((size_t)pd->n * sizeof *fr);
@@ -1050,10 +1059,10 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
             free(other);
             free(fr);
         }
-        if (!c.nomem && !out->budget_hit && !c.is32 && !c.lim->follow_addresses) relocations(&c);
+        if (!c.nomem && !out->budget_hit && !c.is32 && !arm && !c.lim->follow_addresses) relocations(&c);
     }
     if (!c.nomem && c.lim->find_bignum && qs_bn_finish(&out->bn, c.is32, c.lim->find_bignum == 2) != QS_RC_OK) c.nomem = 1;
-    if (!c.nomem && c.lim->n_df_imports) watched_calls(&c);
+    if (!c.nomem && c.lim->n_df_imports && pe->machine != QS_PE_MACHINE_ARM64) watched_calls(&c);
     if (!c.nomem && c.lim->heat_decoded && c.lim->heat_bin_size) heat_decoded(&c);
     for (uint32_t i = 0; i < c.nxs; i++) free(c.xs[i].seen), free(c.xs[i].covered), free(c.xs[i].ends), free(c.xs[i].label), free(c.xs[i].leader), free(c.xs[i].entry);
     free(c.xs);

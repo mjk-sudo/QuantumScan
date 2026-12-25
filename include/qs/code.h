@@ -143,7 +143,7 @@ typedef struct qs_code_limits {
 
 qs_code_limits qs_code_limits_default(void);
 
-/* pe must be VALID for this file, machine AMD64 or I386; t and pd may be NULL.
+/* pe must be VALID for this file, machine AMD64, I386 or ARM64; t and pd may be NULL.
  * 32-bit images (SPEC D32) have no .pdata and no RIP-relative operands. There the references are the
  * relocated operands and pointers (HIGHLOW), switch tables are the relocated tables that indirect
  * JMPs index, and the code no root reaches is entered through pointers to likely function starts.

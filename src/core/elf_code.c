@@ -173,6 +173,23 @@ int qs_elf_code_open(qs_buf f, const qs_elf *e, qs_pe *pe, qs_elf_code *c) {
     return 1;
 }
 
+int qs_elf_code_add(const qs_pe *pe, qs_elf_code *c, const uint32_t *rva, uint32_t n) {
+    qs_rf_entry *v = (qs_rf_entry *)realloc(c->funcs.v, ((size_t)c->funcs.n + n + 1) * sizeof *v);
+    if (!v) return 0;
+    c->funcs.v = v;
+    size_t k = c->funcs.n;
+    for (uint32_t i = 0; i < n; i++) {
+        const qs_pe_section *s = exec_at(pe, rva[i]);
+        if (!s) continue;
+        memset(&v[k], 0, sizeof v[k]);
+        v[k].begin = rva[i], v[k].end = s->va + s->backed, v[k].status = QS_TBL_ANALYZED, k++;
+    }
+    finish(c, k);
+    for (uint32_t i = 0; i + 1 < c->funcs.n; i++)
+        if (v[i].end > v[i + 1].begin) v[i].end = v[i + 1].begin;
+    return 1;
+}
+
 void qs_elf_code_free(qs_elf_code *c) {
     free(c->funcs.v), free(c->roots);
     memset(c, 0, sizeof *c);
