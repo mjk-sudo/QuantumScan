@@ -246,9 +246,44 @@ static void openssl(void) { /* SPEC D80 */
     expect(0, "488D15R00", "EVP_PKEY_CTX_new_from_name", 0, PK, QS_ALG_ED25519, 0);
     expect(0, "488D15R12", "EVP_PKEY_CTX_new_from_name", 0, QS_DF_OTHER, 0, 0);
     expect(0, "4C8D05R08 41B900080000", "EVP_PKEY_Q_keygen", 0, PK, QS_ALG_RSA, 2048);
+    expect(0, "4C8D05R00 41B900080000", "EVP_PKEY_Q_keygen", 0, PK, QS_ALG_ED25519, 0); /* a size belongs to RSA only */
+    uint8_t p[2];
+    QS_CHECK(qs_df_wanted(api("RSA_generate_key_ex"), p) == 2 && p[0] == 1); /* the size: each value on its own */
     image(1);
     expect(1, "6A00 57 6800080000 56", "RSA_generate_key_ex", 0, PK, QS_ALG_RSA, 2048);
     expect(1, "689F010000", "EC_KEY_new_by_curve_name", 0, PK, QS_ALG_EC_UNSPECIFIED, 256);
+}
+
+/* which DLL exports a function decides whether an import of that name is watched */
+static void imports(void) {
+    static const struct { const char *dll, *fn; int watched; } I[] = {
+        {"libcrypto-3-x64.dll", "RSA_generate_key_ex", 1}, {"LIBEAY32.dll", "RSA_generate_key_ex", 1}, {"msys-crypto-3.dll", "EVP_PKEY_CTX_new_id", 1}, {"other.dll", "RSA_generate_key_ex", 0},
+        {"bcrypt.dll", "RSA_generate_key_ex", 0}, {"bcrypt.dll", "BCryptOpenAlgorithmProvider", 1}, {"libcrypto-3-x64.dll", "BCryptOpenAlgorithmProvider", 0}, {"libcrypto-3-x64.dll", "RSA_new", 0}};
+    enum { N = sizeof I / sizeof *I };
+    static char pool[1024];
+    static qs_imp_module mod[N];
+    static qs_imp_entry ent[N];
+    qs_pe_tables t;
+    memset(&t, 0, sizeof t);
+    t.pool = pool, t.pool_len = 1, t.modules = mod, t.entries = ent, t.num_modules = t.num_entries = N;
+    for (uint32_t i = 0; i < N; i++) {
+        const char *s[2] = {I[i].dll, I[i].fn};
+        qs_str *to[2] = {&mod[i].name, &ent[i].name};
+        for (int k = 0; k < 2; k++) to[k]->off = t.pool_len, to[k]->len = (uint32_t)strlen(s[k]), memcpy(pool + t.pool_len, s[k], strlen(s[k]) + 1), t.pool_len += to[k]->len + 1;
+        ent[i].module = i, ent[i].slot_loc.validity = QS_LOC_HAS_RVA, ent[i].slot_loc.rva = 0x3000 + 8 * i;
+    }
+    qs_df_import *v;
+    uint32_t n, k = 0;
+    QS_REQUIRE(qs_df_imports(&t, &v, &n) == QS_RC_OK);
+    for (uint32_t i = 0; i < N; i++) {
+        int there = k < n && v[k].slot_rva == 0x3000 + 8 * i;
+        QS_CHECK(there == I[i].watched);
+        if (!there) continue;
+        QS_CHECK(strcmp(qs_df_api_name(v[k].api), I[i].fn) == 0);
+        k++;
+    }
+    QS_CHECK(k == n);
+    free(v);
 }
 
 /* ---- finding the calls ---- */
@@ -450,4 +485,4 @@ static void report_check(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(openssl), QS_T(call_sites), QS_T(paths), QS_T(written), QS_T(report_check))
+QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(openssl), QS_T(imports), QS_T(call_sites), QS_T(paths), QS_T(written), QS_T(report_check))

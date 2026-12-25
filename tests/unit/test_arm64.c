@@ -1,5 +1,6 @@
 /* SPEC D78: ARM64 code: branches, reachability, constants, addresses, call arguments. The words below are written out from the
  * encodings of the instruction table (docs/sources.md S100); tools/check_arm64_code.py compares real files with Microsoft's disassembler. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,6 +20,8 @@ static void mk_pe(qs_pe *pe) {
     pe->sections[1] = (qs_pe_section){".rdata", DATA, 0x40, 0, 0x40, 0x40000040u, 0x40, 0x40, NTEXT * 4};
 }
 static uint32_t adrp(uint32_t rd, uint32_t from, uint32_t to) { uint32_t p = (to >> 12) - (from >> 12); return 0x90000000u | (p & 3) << 29 | (p >> 2 & 0x7FFFF) << 5 | rd; }
+static const uint64_t *g_watch;
+static uint32_t g_entry;
 static const uint64_t WATCH[] = {121666, UINT64_C(0x1122334455667788), 0xFFFFFFFE, UINT64_C(0xFFFFFFFFFFFFFFF0)};
 
 static qs_rc run(const uint32_t *code, uint32_t n, const qs_code_limits *more, qs_code_result *r) {
@@ -27,8 +30,9 @@ static qs_rc run(const uint32_t *code, uint32_t n, const qs_code_limits *more, q
     for (uint32_t i = 0; i < n; i++) w32(f + 4 * i, code[i]);
     qs_pe pe;
     mk_pe(&pe);
+    pe.entry_rva += g_entry;
     qs_code_limits l = more ? *more : qs_code_limits_default();
-    l.imm_watch = WATCH, l.n_imm_watch = 4, l.record_calls = 1, l.find_bignum = 1;
+    l.imm_watch = g_watch ? g_watch : WATCH, l.n_imm_watch = 4, l.record_calls = 1, l.find_bignum = 1;
     return qs_code_analyze((qs_buf){f, FLEN}, &pe, NULL, NULL, 0, &l, r);
 }
 static int has_ref(const qs_code_result *r, uint32_t to, uint32_t from, int reach) {
@@ -140,6 +144,95 @@ static void bignum(void) {
     qs_code_free(&r);
 }
 
+/* each row: up to 8 words, and the references that they make: "target<-word", in hexadecimal, sorted by target */
+static void forms(void) {
+    static const struct { uint32_t c[8]; const char *want; const char *what; } F[] = {
+        {{0xD0000000, 0x91400400}, "4000", "past the image: no reference"},
+        {{0xB0000000, 0x91400400}, "3000<-1", "add, lsl 12"},
+        {{0xD0000000, 0x91008000, 0xD1002000}, "3018<-2 3020<-1", "sub"},
+        {{0xD0000000, 0xAA0003E3, 0x91001063}, "3004<-2", "mov keeps an address"},
+        {{0xD0000000, 0x2A0003E3, 0x91001063}, "", "a 32-bit mov does not"},
+        {{0xD0000001, 0xA8C10C24, 0x91001021}, "3000<-1", "ldp with the offset added afterwards"},
+        {{0xD0000004, 0xA9400FE4, 0x91001084}, "", "ldp writes its registers"},
+        {{0xD0000001, 0xF8408422, 0x91001021}, "3000<-1", "ldr with the offset added afterwards"},
+        {{0xD0000001, 0xF8408022}, "3008<-1", "ldur"},
+        {{0xD0000001, 0xF84083E1, 0x91001021}, "", "ldur writes its register"},
+        {{0xD0000001, 0xF80083E1, 0x91001021}, "3004<-2", "stur does not"},
+        {{0xD0000001, 0xC89FFC3F, 0x91001021}, "3004<-2", "stlr leaves the base"},
+    };
+    for (uint32_t i = 0; i < sizeof F / sizeof *F; i++) {
+        uint32_t n = 0;
+        while (n < 8 && F[i].c[n]) n++;
+        qs_code_result r;
+        char got[200] = "";
+        QS_REQUIRE(run(F[i].c, n, NULL, &r) == QS_RC_OK);
+        for (uint32_t k = 0; k < r.n_refs; k++) snprintf(got + strlen(got), sizeof got - strlen(got), "%s%X<-%u", k ? " " : "", r.refs[k].target_rva, (r.refs[k].from_rva - TEXT) / 4);
+        int ok = strcmp(got, i ? F[i].want : "") == 0;
+        if (!ok) printf("  %s: %s\n", F[i].what, got);
+        QS_CHECK(ok);
+        qs_code_free(&r);
+    }
+}
+
+static void flow(void) {
+    qs_code_result r;
+    /* BRK ends the function: nothing behind it is reached, and w8 is unknown there */
+    static const uint32_t B[] = {0x529B6848, 0xD4200000, 0x72A00028};
+    QS_REQUIRE(run(B, 3, NULL, &r) == QS_RC_OK);
+    QS_CHECK(r.n_imms == 0 && r.insns == 3 && r.insns_reachable == 2);
+    qs_code_free(&r);
+    /* a word that is no instruction */
+    static const uint32_t U[] = {0xD503201F, 0, 0xD503201F};
+    QS_REQUIRE(run(U, 3, NULL, &r) == QS_RC_OK);
+    QS_CHECK(r.insns == 2 && r.insns_reachable == 1 && r.stop_invalid == 1);
+    qs_code_free(&r);
+    /* an entry point between two instructions */
+    g_entry = 2;
+    QS_REQUIRE(run(B, 3, NULL, &r) == QS_RC_OK);
+    QS_CHECK(r.insns_reachable == 0);
+    qs_code_free(&r);
+    /* only the finished constant counts, not a half of it */
+    static const uint64_t HALF[4] = {0x7788, 0x55667788, UINT64_C(0x334455667788), UINT64_C(0x1122334455667788)};
+    static const uint32_t C[] = {0xD28EF109, 0xF2AAACC9, 0xF2C66889, 0xF2E22449};
+    g_entry = 0, g_watch = HALF;
+    QS_REQUIRE(run(C, 4, NULL, &r) == QS_RC_OK);
+    QS_CHECK(r.n_imms == 1 && r.imms[0].watch == 3);
+    qs_code_free(&r);
+    g_watch = NULL;
+    /* the entry point, at 20, builds the address of 10, which builds the address of 0: found in the second round */
+    static const uint32_t A[] = {0xD503201F, 0xD65F03C0, 0, 0, 0x10FFFF80, 0xD65F03C0, 0, 0, 0x10FFFF80, 0xD65F03C0};
+    qs_code_limits l = qs_code_limits_default();
+    l.follow_addresses = 1, g_entry = 0x20;
+    QS_REQUIRE(run(A, 10, &l, &r) == QS_RC_OK);
+    QS_CHECK(r.insns == 6 && r.insns_reachable == 6);
+    qs_code_free(&r);
+    g_entry = 0;
+    l = qs_code_limits_default(), l.max_insns = 2;
+    QS_REQUIRE(run(C, 4, &l, &r) == QS_RC_OK);
+    QS_CHECK(r.budget_hit && r.insns == 2);
+    qs_code_free(&r);
+}
+
+static void call_forms(void) {
+    static const qs_df_import IMP[] = {{DATA + 16, 0}};
+    qs_code_limits l = qs_code_limits_default();
+    l.df_imports = IMP, l.n_df_imports = 1;
+    /* x1 is set, a jump leads to a place behind it, then the call: the value holds on one path only */
+    const uint32_t J[] = {adrp(1, TEXT, DATA), 0x91008021, 0x34000040, 0xD503201F, 0x94000003, 0xD65F03C0, 0, adrp(16, TEXT, DATA), 0xF9400A10, 0xD61F0200};
+    qs_code_result r;
+    QS_REQUIRE(run(J, 10, &l, &r) == QS_RC_OK);
+    QS_CHECK(r.n_df == 2 && r.df[0].rva == TEXT + 0x10 && r.df[0].a[1].known && r.df[0].followed && r.df[0].partial);
+    qs_code_free(&r);
+    /* not calls of the import: LDR into x17, BR x17, another slot, a byte loaded from the slot */
+    static const uint32_t T[][3] = {{0xD0000010, 0xF9400A11, 0xD61F0200}, {0xD0000010, 0xF9400A10, 0xD61F0220}, {0xD0000010, 0xF9400E10, 0xD61F0200}, {0xD0000010, 0x39404210, 0xD61F0200}};
+    for (uint32_t i = 0; i < 4; i++) {
+        const uint32_t C[] = {0x94000002, 0xD65F03C0, T[i][0], T[i][1], T[i][2]};
+        QS_REQUIRE(run(C, 5, &l, &r) == QS_RC_OK);
+        QS_CHECK(r.n_df == 0 && r.indirect == (i == 2 ? 0u : 1u));
+        qs_code_free(&r);
+    }
+}
+
 /* every word in every place of a buffer that ends at a page that cannot be read: branches out of the section, odd section sizes */
 static void hostile(void) {
     qs_gp_region g;
@@ -163,4 +256,4 @@ static void hostile(void) {
     qs_gp_free(&g);
 }
 
-QS_TEST_MAIN(QS_T(constants), QS_T(addresses), QS_T(calls), QS_T(dotnet), QS_T(bignum), QS_T(hostile))
+QS_TEST_MAIN(QS_T(constants), QS_T(addresses), QS_T(calls), QS_T(forms), QS_T(flow), QS_T(call_forms), QS_T(dotnet), QS_T(bignum), QS_T(hostile))

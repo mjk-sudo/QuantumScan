@@ -198,7 +198,8 @@ static void analyze_arm64(ctx *c) {
     if (c->lim->n_df_imports && !(c->out->df = (qs_df_call *)malloc(QS_DF_MAX_CALLS * sizeof *c->out->df))) { c->nomem = 1; return; }
     a_flow(c);
     a_sweep(c, 0);
-    for (int more = 1; more && !c->nomem;) { /* code whose address reachable code builds: main, callbacks */
+    /* code whose address reachable code builds: main, callbacks. The rounds are bounded: a file can be made so that each finds one more */
+    for (int more = 1, round = 0; more && round < 100 && !c->nomem; round++) {
         more = 0;
         for (uint32_t i = 0; i + 1 < c->n_imm_ptr; i += 2) {
             const uint32_t from = c->imm_ptr[i], t = c->imm_ptr[i + 1];
@@ -209,6 +210,7 @@ static void analyze_arm64(ctx *c) {
             a_flow(c);
             more |= c->out->stop_invalid == was; /* data between the functions leads nowhere */
             c->imm_ptr[i] = c->imm_ptr[c->n_imm_ptr - 2], c->imm_ptr[i + 1] = c->imm_ptr[c->n_imm_ptr - 1], c->n_imm_ptr -= 2;
+            i -= 2; /* the pair moved here is next */
         }
     }
     a_sweep(c, 1);

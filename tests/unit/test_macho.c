@@ -119,6 +119,51 @@ static void code(void) {
     }
 }
 
+/* shapes that have no usable layout, and symbols that are none */
+static void odd(void) {
+    uint8_t b[FLEN];
+    static qs_macho m;
+    static qs_pe pe;
+    qs_buf f = {b, FLEN};
+    const uint32_t S0 = 0x20 + 72 + 72; /* the first section's header */
+    for (int i = 0; i < 6; i++) {
+        mk(b, QS_MACHO_CPU_X86_64);
+        if (i == 1) le(b + S0 + 80 + 32, BASE + CODE + 8, 8);  /* overlaps the code */
+        if (i == 2) le(b + S0 + 80 + 32, BASE - 0x100, 8);     /* before the image */
+        if (i == 3) le(b + S0 + 80 + 32, BASE + 0xFFFF0001, 8); /* too far */
+        if (i == 4) le(b + S0 + 64, 0, 4);                     /* no code */
+        if (i == 5) le(b + S0 + 48, FLEN - 4, 4);              /* the code is cut: then there is none */
+        QS_REQUIRE(qs_macho_parse(f, &m) == QS_MACHO_OK);
+        QS_CHECK(qs_macho_layout(f, &m, &pe) == (i == 0) && m.partial == (i == 5));
+    }
+    mk(b, QS_MACHO_CPU_X86_64);
+    b[0x490 + 16 * 3 + 4] = 0x2E;                                               /* a debugger entry with the bits of a symbol */
+    le(b + 0x490 + 16 * 2, 0x60, 4), memcpy(b + 0x560, "_late", 6);             /* a name behind the names */
+    QS_REQUIRE(qs_macho_parse(f, &m) == QS_MACHO_OK);
+    QS_CHECK(m.n_named == 1 && m.n_wanted == 1);
+    /* more sections than are kept */
+    const uint32_t n = QS_MACHO_MAX_SECTIONS + 1, len = 32 + 72 + n * 80;
+    uint8_t *big = (uint8_t *)calloc(len, 1);
+    QS_REQUIRE(big != NULL);
+    le(big, 0xFEEDFACF, 4), le(big + 4, QS_MACHO_CPU_ARM64, 4), le(big + 16, 1, 4), le(big + 20, len - 32, 4);
+    le(big + 32, 0x19, 4), le(big + 36, len - 32, 4), le(big + 32 + 64, n, 4);
+    QS_CHECK(qs_macho_parse((qs_buf){big, len}, &m) == QS_MACHO_OK && m.n_sections == QS_MACHO_MAX_SECTIONS && m.partial);
+    free(big);
+    /* universal files: two parts for one processor, a part that covers the header */
+    static uint8_t fat[48 + 64];
+    be(fat, 0xCAFEBABE), be(fat + 4, 2);
+    for (int i = 0; i < 2; i++) be(fat + 8 + 20 * i, QS_MACHO_CPU_X86_64), be(fat + 16 + 20 * i, 48), be(fat + 20 + 20 * i, 64);
+    qs_zip z;
+    f = (qs_buf){fat, sizeof fat};
+    QS_REQUIRE(qs_zip_open(f, &z) == QS_RC_OK);
+    QS_CHECK(z.n == 2 && !z.damaged && memcmp(qs_zip_name(f, &z, 1), "x86_64-1", 9) == 0);
+    qs_zip_free(&z);
+    be(fat + 16, 47);
+    QS_REQUIRE(qs_zip_open(f, &z) == QS_RC_OK);
+    QS_CHECK(z.n == 1 && z.damaged);
+    qs_zip_free(&z);
+}
+
 /* no file, however cut or changed, makes the reader leave the buffer (it ends at a page that cannot be read) */
 static void hostile(void) {
     qs_gp_region g;
@@ -171,4 +216,4 @@ static void hostile(void) {
     QS_CHECK(!qs_macho_universal(fat, sizeof fat));
 }
 
-QS_TEST_MAIN(QS_T(fields), QS_T(code), QS_T(hostile))
+QS_TEST_MAIN(QS_T(fields), QS_T(code), QS_T(odd), QS_T(hostile))
