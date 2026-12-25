@@ -1818,8 +1818,8 @@ int wmain(int argc, wchar_t **argv) {
         "analysis complete, at least one SUPPORTED finding", "partial analysis for at least one input",
         "analysis failed or input unsupported for at least one input"};
     fprintf(g_human, "%s %d: %s\nnot performed in this version: indirect call/jump resolution (except switch tables), "
-                     "data flow beyond the constants passed to Windows crypto functions, "
-                     "keys on other curves and encrypted keys, .NET data flow and crypto code written in .NET itself, runtime observation, non-ASCII strings, signature validity\n"
+                     "data flow beyond the constants passed to key functions of Windows and OpenSSL, "
+                     "the content of encrypted keys, .NET data flow and crypto code written in .NET itself, runtime observation, non-ASCII strings, signature validity\n"
                      "reachability: NO_REFERENCE_FOUND is not proof of unreachable code\n"
                      "runtime: not tested by design: QuantumScan never runs a scanned file (it may be hostile); "
                      "every finding is static evidence\n",

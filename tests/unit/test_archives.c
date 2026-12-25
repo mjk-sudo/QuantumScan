@@ -62,6 +62,7 @@ static uint32_t all_members(size_t a, qs_buf f, int full, int exact) {
     int ok = qs_zip_open_as(f, full, NULL, 0, &z) == QS_RC_OK;
     QS_CHECK(ok);
     if (!ok) return 0;
+    QS_CHECK(z.n == 0 || z.names != NULL || z.format < QS_AF_TAR); /* no entries of a list that is not valid */
     z.keep = full;
     for (uint32_t i = 0; i < z.n; i++) {
         uint8_t *b;

@@ -96,7 +96,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (z.format == QS_AF_EXE && !(f.len > 1 && f.ptr[0] == '#')) {
         int all = qs_carrier_may(f.ptr, f.len, f.len);
         if (z.n && !all) die("carrier: members in a program that has none");
-        if (all && f.len > QS_CARRIER_HEAD && !qs_carrier_may(f.ptr, QS_CARRIER_HEAD, f.len)) die("carrier: not seen from the first bytes");
+        /* the section table of a Linux program stands at its end: from the first bytes only those with 1 MB behind the last segment are seen */
+        int elf = f.len > 4 && memcmp(f.ptr, "\x7f" "ELF", 4) == 0;
+        if (all && !elf && f.len > QS_CARRIER_HEAD && !qs_carrier_may(f.ptr, QS_CARRIER_HEAD, f.len)) die("carrier: not seen from the first bytes");
     }
     uint64_t left = 4u << 20;
     z.keep = data[0] & 1;

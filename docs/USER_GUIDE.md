@@ -15,13 +15,14 @@ report lists certificates by how long they outlive the NIST dates, and the versi
 
 Java key stores (.jks, .jceks, .keystore) are read for their certificates; private keys in them are counted, no password is needed.
 
-Archives (.zip, .jar, .whl, .nupkg, .msix, .tar, .tar.gz, .tgz and others) are opened in memory and each program or key file inside gets its own
+Archives (.zip, .jar, .whl, .nupkg, .msix, .7z, .tar, .gz, .xz, .zst, .bz2, .deb, .rpm and others) are opened in memory and each program or key file inside gets its own
 report, named `archive.zip!\folder\file.dll`. The Java classes
 of an archive are read together, in the archive's own report: calls such as `KeyPairGenerator.getInstance("RSA")`,
 with the key size or curve when the code states it. Android code (.dex) is not read; an archive that holds it is PARTIAL.
 Installers (.msi, .msp, .msm) and cabinets (.cab) are read the same way, without installing anything. Large installers can take
-minutes. An installer whose files lie beside it is PARTIAL: scan that folder or .cab file too.
-`--no-archives` leaves archives out.
+minutes. Programs that carry files are opened too, never run: setup.exe of Inno Setup, NSIS and WiX, self-extracting archives, .NET single files
+and PyInstaller programs. A macOS program for several processors gives one report for each. An installer whose files lie beside it is PARTIAL: scan that folder or .cab file too.
+`--no-archives` leaves archives, installers and the parts of such macOS programs out.
 
 ## Read a finding
 
@@ -38,6 +39,13 @@ minutes. An installer whose files lie beside it is PARTIAL: scan that folder or 
 | NO_REFERENCE_FOUND | no such code was found. This is not proof that it is unused |
 
 No finding says that the algorithm really runs: QuantumScan never runs a file.
+
+**Protocols.** The report also names TLS, SSH, QUIC, IKE and WireGuard, and checks of signatures, with what has to be updated: the
+operating system, a runtime such as .NET, a library, or the program itself. Which algorithms such a connection uses is agreed when the
+program runs, so these lines are no findings and do not change the exit code.
+
+**Calls to key functions.** For Windows programs the report shows the algorithm, key size or curve passed to the key functions of Windows
+and of an OpenSSL DLL, when the code sets it to a constant.
 
 ## What to do first
 
@@ -61,15 +69,15 @@ Build check: `docs/CI.md`. Several computers: `docs/INVENTORY.md`. All options: 
 
 - Not opened: Themida, VMProtect, TELock, Yoda-Protector, Molebox, Alienyze and other strong protectors. They are usually marked PARTIAL, not always.
 - Encrypted names: the scanner interprets each function for a moment and finds names that it decodes by itself
-  (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm. Of ARM64 programs
-  everything but the machine code is read, so they are PARTIAL; ARM64EC and ARM64X files are not supported.
+  (`BUILT_STRING`). Names decoded with a key from outside, and encrypted constants, still hide an algorithm
+  (in ARM64 programs hidden names are not decoded).
 - Crypto code without any names is found by the fixed numbers of its curve or group. RSA and DSA code has none, and DH with its own
   parameters neither: often only the note about big-number code appears, sometimes nothing.
 - Values that come from variables or other functions are often not determined; the report says so.
 - Linux programs and libraries (ELF) are searched for function names, constants and keys, and on x86-64 their machine code is read
-  too; there is no call graph for them, and on other processors the result is PARTIAL. macOS programs are not read. Not opened: installers that are programs (setup.exe), .7z, .rar, .xz and .zst
-  archives, encrypted ZIP members, Java source, scripts and
-  Python code. Unpack them first; Java and Python source stays unread.
+  too, as on ARM64; there is no call graph for them, and on other processors the result is PARTIAL.
+- macOS programs are read in the same way. Not read: .dmg and .pkg files, the names of Swift code, CryptoKit.
+- Not opened: .rar and .iso files, encrypted archives, Java and Python source, scripts. Unpack archives first.
 - Go programs changed by an obfuscator such as garble: their function names are gone.
 - Post-quantum keys and certificates (ML-KEM, ML-DSA, SLH-DSA) are listed but are no findings: a file that holds only these gives exit 0.
   A certificate with such a key that was signed with RSA, ECDSA or Ed25519 is a finding: a quantum computer could forge that signature.

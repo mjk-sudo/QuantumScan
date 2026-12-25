@@ -459,6 +459,7 @@ qs_rc qs_7z_open(qs_buf f, int full, qs_zip *z) {
         else free(o.p);
     }
 out:
+    if (!ok) z->n = 0; /* a list that ends in the middle: its entries are not complete */
     free(head.p), free(empty), free(empty_file), z7_free(a);
     if (rc != QS_RC_OK) qs_zip_free(z);
     return rc;

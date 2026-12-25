@@ -11,12 +11,18 @@ certificate files; Linux ELF programs and libraries by function names, constants
 
 Programs and keys inside ZIP archives (.zip, .jar, .whl, .nupkg, .msix and others), Windows installers (.msi, .msp, .msm) and cabinets (.cab) are read too, in memory. In Java classes, calls to the Java crypto API and to BouncyCastle are found, with key sizes and curves.
 
-Java key stores, tar and gzip archives, saved container images (gzip layers), and ARM64 programs (without their machine code) are read as well.
+Java key stores, tar, gzip, xz, zstd, bzip2, 7z, .deb and .rpm archives and saved container images are read as well, and so are
+the files inside setup.exe installers (Inno Setup, NSIS, WiX), self-extracting archives, .NET single files and PyInstaller programs.
+
+macOS programs, also those for several processors, and the machine code of ARM64 programs for Windows, Linux and macOS are read.
+
+**Protocols:** TLS, SSH, QUIC, IKE, WireGuard and checks of signatures, with what has to be updated: Windows or macOS, a runtime, a library
+or the program itself. In the inventory of several computers too.
 
 **Finds** RSA, DH, DSA, ECDH, ECDSA, X25519 and Ed25519 by Windows API names, function names, object
 identifiers, curve constants (also in programs without any names: the numbers of the NIST, secp256k1 and Brainpool
-curves and of the standard DH groups in every layout libraries use; for RSA only some programs, by hash prefixes and signature padding), .NET and BouncyCastle calls; the algorithm and key size passed to Windows key
-functions; stored keys and certificates with their size (PEM, DER, Windows blobs, OpenSSH); encrypted keys and
+curves and of the standard DH groups in every layout libraries use; for RSA only some programs, by hash prefixes and signature padding), .NET and BouncyCastle calls; the algorithm, key size or curve passed to key functions
+of Windows and of OpenSSL DLLs; stored keys and certificates with their size (PEM, DER, Windows blobs, OpenSSH); encrypted keys and
 PKCS#12 stores as notes; the crypto functions of Go programs, also stripped ones; names of SSH methods and TLS
 cipher suites (as weak evidence); ML-KEM, ML-DSA and SLH-DSA where they are present, with their keys and
 certificates, and whether a certificate with such a key was still signed with RSA or ECDSA.

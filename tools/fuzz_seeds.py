@@ -29,6 +29,7 @@ def main():
         os.makedirs(os.path.join(out, sub), exist_ok=True)
 
     number_seeds(dbg, out)
+    new_format_seeds(out)
     n_pe = 0
     for f in sorted(glob.glob(os.path.join(dbg, "testdata", "pe", "*.bin"))):
         shutil.copy(f, os.path.join(out, "pe", os.path.basename(f)))
@@ -198,6 +199,40 @@ def main():
             n_x86 += 1
     print(f"seeds: pe {n_pe}, db {n_db}, proto {n_pr}, der {n_der}, cbom {len(os.listdir(os.path.join(out, 'cbom')))}, "
           f"x86 {n_x86}")
+
+
+def macho(cpu, code):
+    """a small macOS program: one code section, an imported and an exported function, a list of function starts"""
+    q, i, base = struct.Struct("<Q").pack, struct.Struct("<I").pack, 0x100000000
+    names = b"\0_SecTrustEvaluateWithError\0_RSA_sign\0"
+    at = 0x400
+    body = code.ljust(0x100, b"\0") + b"\x80\x08\x10\0".ljust(16, b"\0")
+    sym = i(1) + b"\x01\0\0\0" + q(0) + i(28) + b"\x0f\x01\0\0" + q(base + at)
+    sec = b"__text".ljust(16, b"\0") + b"__TEXT".ljust(16, b"\0") + q(base + at) + q(0x100) + i(at) + i(2) + i(0) * 2 + i(0x80000400) + i(0) * 3
+    seg = i(0x19) + i(152) + b"__TEXT".ljust(16, b"\0") + q(base) + q(0x1000) + q(0) + q(0x600) + i(5) * 2 + i(1) + i(0) + sec
+    s = at + len(body)
+    cmds = seg + i(2) + i(24) + i(s) + i(2) + i(s + len(sym)) + i(len(names)) + i(0x26) + i(16) + i(at + 0x100) + i(8) + i(0x80000028) + i(24) + q(at) + q(0)
+    head = i(0xFEEDFACF) + i(cpu) + i(0) + i(2) + i(4) + i(len(cmds)) + i(0) * 2 + cmds
+    return head.ljust(at, b"\0") + body + sym + names
+
+
+def new_format_seeds(out):
+    """SPEC D76 to D80: macOS programs, ARM64 code, texts of protocols"""
+    arm = b"".join(struct.pack("<I", w) for w in (0x529B6848, 0x72A00028, 0xB0000001, 0x91008021, 0x58000040, 0x94000002, 0xD65F03C0, 0x9BC97D0A, 0x9B097D0B, 0xBA0C016B, 0x9A1F014A, 0xF1000463, 0x54FFFF61, 0xD65F03C0))
+    x64 = bytes.fromhex("B842DB0100C3")
+    a, b = macho(0x1000007, x64), macho(0x100000C, arm)
+    be = struct.Struct(">I").pack
+    fat = be(0xCAFEBABE) + be(2) + be(0x1000007) + be(3) + be(48) + be(len(a)) + be(0) + be(0x100000C) + be(0) + be(48 + len(a)) + be(len(b)) + be(0) + a + b
+    text = b"\0".join((b"TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", b"ECDHE-RSA-AES128-GCM-SHA256", b"curve25519-sha256", b"tls13 ", b"key expansion", b"master secret", b"client finished", b"ssh-userauth", b"diffie-hellman-group14-sha256"))
+    seeds = {"macho_x64": a, "macho_arm64": b, "macho_text": a + b"\0" + text}
+    kits = sorted(glob.glob("C:/Program Files (x86)/Windows Kits/10/bin/*/arm64/*.dll"), key=os.path.getsize)
+    for k, p in enumerate(kits[:2]):
+        seeds[f"arm64_pe{k}"] = open(p, "rb").read()
+    for n, d in seeds.items():
+        open(os.path.join(out, "pe", n), "wb").write(d)
+    if os.path.isdir(os.path.join(out, "zip")):
+        open(os.path.join(out, "zip", "universal"), "wb").write(fat)
+    return len(seeds)
 
 
 def number_seeds(build, out):
