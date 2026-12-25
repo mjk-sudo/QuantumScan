@@ -628,7 +628,7 @@ function findings(c, evById, read) {
   const cc = c.crypto_calls;
   if (cc && cc.calls > 0) {
     const MAXC = 40, rows = arr(cc.listed).filter(r => r.algorithm || r.key_bits);
-    sec.append(el("p", { class: "note" }, `Calls to Windows key functions: ${Number(cc.calls).toLocaleString()}. Constants passed: a public-key algorithm in ${Number(cc.public_key).toLocaleString()}, ` +
+    sec.append(el("p", { class: "note" }, `Calls to key functions (Windows, OpenSSL): ${Number(cc.calls).toLocaleString()}. Constants passed: a public-key algorithm in ${Number(cc.public_key).toLocaleString()}, ` +
       `only a key size in ${Number(cc.key_size_only).toLocaleString()}, another algorithm (AES, SHA-256 ...) in ${Number(cc.other_algorithm).toLocaleString()}, not determined in ${Number(cc.undetermined).toLocaleString()}.`));
     if (rows.length) sec.append(el("div", { style: "overflow-x:auto" }, el("table", null,
       el("thead", null, el("tr", null, ...["Call at RVA", "Function", "Algorithm passed", "Key size passed", "Reachable from entry"].map(h => el("th", null, h)))),

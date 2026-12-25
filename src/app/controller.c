@@ -539,7 +539,7 @@ static void print_calls(const qs_report_view *v) {
     uint32_t n = 0, more = 0, l = qs_jv_get(d, v->calls, "listed");
     uint64_t all = d->v[qs_jv_get(d, v->calls, "calls")].u;
     if (!all) return;
-    fprintf(g_human, "  calls to Windows key functions: %llu (%llu pass another algorithm, %llu not determined)\n", (unsigned long long)all,
+    fprintf(g_human, "  calls to key functions (Windows, OpenSSL): %llu (%llu pass another algorithm, %llu not determined)\n", (unsigned long long)all,
             (unsigned long long)d->v[qs_jv_get(d, v->calls, "other_algorithm")].u, (unsigned long long)d->v[qs_jv_get(d, v->calls, "undetermined")].u);
     for (uint32_t s = d->v[l].first; s; s = d->v[s].next) {
         uint32_t a = qs_jv_get(d, s, "algorithm"), k = qs_jv_get(d, s, "key_bits"), i = 0;

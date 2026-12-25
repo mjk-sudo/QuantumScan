@@ -524,7 +524,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (rc == QS_RC_OK && group_add(&impl_g[QS_ALG_RSA], idx, QS_STR_WEAK) != 0) rc = QS_RC_NO_MEMORY;
     }
 
-    /* SPEC D42: calls that pass an algorithm to a Windows crypto function */
+    /* SPEC D42: calls that pass an algorithm to a crypto function of Windows or (SPEC D80) OpenSSL */
     for (uint32_t i = 0; code && rc == QS_RC_OK && !budget_hit && i < code->n_df; i++) {
         const qs_df_call *h = &code->df[i];
         qs_df_fact w = qs_df_meaning(f, &a->pe, h);

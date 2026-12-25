@@ -259,7 +259,7 @@
         "crypto_calls": {
           "type": "object", "additionalProperties": false,
           "required": ["calls", "public_key", "key_size_only", "other_algorithm", "undetermined", "truncated", "listed"],
-          "description": "Decoded calls to the watched Windows crypto functions and the constants passed to them (SPEC D42). Calls that pass another algorithm (AES, SHA-256 ...) are counted, not listed. undetermined: the value was not found to be a constant. A call can be listed more than once, with a different algorithm for different paths through the code (SPEC D45).",
+          "description": "Decoded calls to the watched crypto functions of Windows and OpenSSL and the constants passed to them (SPEC D42, D80). Calls that pass another algorithm (AES, SHA-256 ...) are counted, not listed. undetermined: the value was not found to be a constant. A call can be listed more than once, with a different algorithm for different paths through the code (SPEC D45).",
           "properties": {
             "calls": { "$ref": "#/$defs/u64" }, "public_key": { "$ref": "#/$defs/u64" }, "key_size_only": { "$ref": "#/$defs/u64" },
             "other_algorithm": { "$ref": "#/$defs/u64" }, "undetermined": { "$ref": "#/$defs/u64" }, "truncated": { "type": "boolean" },
@@ -267,8 +267,9 @@
               "type": "object", "additionalProperties": false, "required": ["rva", "api", "reachable"],
               "properties": { "rva": { "$ref": "#/$defs/u64" },
                 "api": { "enum": ["BCryptOpenAlgorithmProvider", "BCryptGenerateKeyPair", "BCryptImportKeyPair", "BCryptSetProperty",
-                                  "NCryptCreatePersistedKey", "NCryptImportKey", "NCryptSetProperty", "CryptGenKey"] },
-                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED"] },
+                                  "NCryptCreatePersistedKey", "NCryptImportKey", "NCryptSetProperty", "CryptGenKey",
+                                  "RSA_generate_key_ex", "RSA_generate_key", "RSA_generate_multi_prime_key", "EVP_PKEY_CTX_set_rsa_keygen_bits", "DH_generate_parameters_ex", "EVP_PKEY_CTX_set_dh_paramgen_prime_len", "DSA_generate_parameters_ex", "EVP_PKEY_CTX_set_dsa_paramgen_bits", "EC_KEY_new_by_curve_name", "EC_KEY_new_by_curve_name_ex", "EC_GROUP_new_by_curve_name", "EC_GROUP_new_by_curve_name_ex", "EVP_PKEY_CTX_set_ec_paramgen_curve_nid", "EVP_PKEY_CTX_new_id", "EVP_PKEY_new_raw_private_key", "EVP_PKEY_new_raw_public_key", "EVP_PKEY_CTX_new_from_name", "EVP_PKEY_Q_keygen"] },
+                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED", "X25519", "ED25519", "X448", "ED448"] },
                 "followed": { "const": true, "description": "The value was set before a jump or in a calling function: it is passed on some path; whether that path is taken is not known." },
                 "key_bits": { "type": "integer", "minimum": 128, "maximum": 65535 }, "reachable": { "type": "boolean" } } } }
           }

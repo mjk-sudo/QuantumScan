@@ -447,13 +447,14 @@ void qs_df_step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t next
         for (uint32_t i = 0; i < d->nm; i++) d->m[i].weak = 1;
 }
 
-/* ---- APIs: parameter positions from Windows SDK 10.0.26100.0 (docs/sources.md S33) ---- */
+/* ---- APIs: parameter positions from Windows SDK 10.0.26100.0 (docs/sources.md S33) and OpenSSL 3.0.0 (S102) ---- */
 enum { P_NONE = 15 };
-enum { ID_STRING, ID_HANDLE, ID_BLOB, ID_CAPI, ID_PROPERTY };
+enum { ID_STRING, ID_HANDLE, ID_BLOB, ID_CAPI, ID_PROPERTY, ID_FIXED, ID_PKEY, ID_CURVE, ID_NAME }; /* FIXED: the function stands for one algorithm */
 static const struct api {
     const char *name, *dll; /* dll: prefix of the DLL names that export it */
     uint8_t how, id, size;  /* id: algorithm argument; size: key size argument */
     uint8_t blob;           /* ID_HANDLE: blob type argument, else P_NONE */
+    uint16_t alg;           /* ID_FIXED */
 } k_api[] = {
     {"BCryptOpenAlgorithmProvider", "bcrypt", ID_STRING, 1, P_NONE, P_NONE}, /* bcrypt.h:1101 */
     {"BCryptGenerateKeyPair", "bcrypt", ID_HANDLE, 0, 2, P_NONE},            /* bcrypt.h:1217 */
@@ -465,7 +466,41 @@ static const struct api {
     {"CryptGenKey", "advapi32", ID_CAPI, 1, 2, P_NONE},                      /* wincrypt.h:1133 */
     {"CryptGenKey", "cryptsp", ID_CAPI, 1, 2, P_NONE},
     {"CryptGenKey", "api-ms-win-security-cryptoapi-", ID_CAPI, 1, 2, P_NONE},
+    /* OpenSSL: exported by the DLLs of k_openssl */
+    {"RSA_generate_key_ex", NULL, ID_FIXED, P_NONE, 1, P_NONE, QS_ALG_RSA},                    /* rsa.h:260 */
+    {"RSA_generate_key", NULL, ID_FIXED, P_NONE, 0, P_NONE, QS_ALG_RSA},                       /* rsa.h:253 */
+    {"RSA_generate_multi_prime_key", NULL, ID_FIXED, P_NONE, 1, P_NONE, QS_ALG_RSA},           /* rsa.h:263 */
+    {"EVP_PKEY_CTX_set_rsa_keygen_bits", NULL, ID_FIXED, P_NONE, 1, P_NONE, QS_ALG_RSA},       /* rsa.h:125 */
+    {"DH_generate_parameters_ex", NULL, ID_FIXED, P_NONE, 1, P_NONE, QS_ALG_FFDH},             /* dh.h:212 */
+    {"EVP_PKEY_CTX_set_dh_paramgen_prime_len", NULL, ID_FIXED, P_NONE, 1, P_NONE, QS_ALG_FFDH}, /* dh.h:39 */
+    {"DSA_generate_parameters_ex", NULL, ID_FIXED, P_NONE, 1, P_NONE, QS_ALG_DSA},             /* dsa.h:167 */
+    {"EVP_PKEY_CTX_set_dsa_paramgen_bits", NULL, ID_FIXED, P_NONE, 1, P_NONE, QS_ALG_DSA},     /* dsa.h:28 */
+    {"EC_KEY_new_by_curve_name", NULL, ID_CURVE, 0, P_NONE, P_NONE, 0},                        /* ec.h:996 */
+    {"EC_KEY_new_by_curve_name_ex", NULL, ID_CURVE, 2, P_NONE, P_NONE, 0},                     /* ec.h:985 */
+    {"EC_GROUP_new_by_curve_name", NULL, ID_CURVE, 0, P_NONE, P_NONE, 0},                      /* ec.h:478 */
+    {"EC_GROUP_new_by_curve_name_ex", NULL, ID_CURVE, 2, P_NONE, P_NONE, 0},                   /* ec.h:467 */
+    {"EVP_PKEY_CTX_set_ec_paramgen_curve_nid", NULL, ID_CURVE, 1, P_NONE, P_NONE, 0},          /* ec.h:31 */
+    {"EVP_PKEY_CTX_new_id", NULL, ID_PKEY, 0, P_NONE, P_NONE, 0},                              /* evp.h:1775 */
+    {"EVP_PKEY_new_raw_private_key", NULL, ID_PKEY, 0, P_NONE, P_NONE, 0},                     /* evp.h:1810 */
+    {"EVP_PKEY_new_raw_public_key", NULL, ID_PKEY, 0, P_NONE, P_NONE, 0},                      /* evp.h:1816 */
+    {"EVP_PKEY_CTX_new_from_name", NULL, ID_NAME, 1, P_NONE, P_NONE, 0},                       /* evp.h:1776 */
+    {"EVP_PKEY_Q_keygen", NULL, ID_NAME, 2, 3, P_NONE, 0},                                     /* evp.h:1972, rsa.h:249 */
 };
+static const char *const k_openssl[] = {"libcrypto", "libeay32", "msys-crypto", "cygcrypto"};
+/* EVP_PKEY_* and curves: numbers of obj_mac.h */
+static const struct { uint16_t v, alg; } k_pkey[] = {{6, QS_ALG_RSA}, {19, QS_ALG_RSA}, {912, QS_ALG_RSA}, {116, QS_ALG_DSA}, {28, QS_ALG_FFDH}, {920, QS_ALG_FFDH},
+    {408, QS_ALG_EC_UNSPECIFIED}, {1172, QS_ALG_EC_UNSPECIFIED}, {1034, QS_ALG_X25519}, {1035, QS_ALG_X448}, {1087, QS_ALG_ED25519}, {1088, QS_ALG_ED448}};
+static const struct { uint16_t v, bits; } k_nid[] = {{409, 192}, {713, 224}, {415, 256}, {715, 384}, {716, 521}, {714, 256}, {927, 256}, {931, 384}, {933, 512}, {1172, 256}};
+/* names of providers/implementations/include/prov/names.h of OpenSSL 3.5.0; compared without regard to case */
+static const struct { const char *s; uint16_t alg; } k_name[] = {{"RSA", QS_ALG_RSA}, {"RSA-PSS", QS_ALG_RSA}, {"DSA", QS_ALG_DSA}, {"DH", QS_ALG_FFDH}, {"DHX", QS_ALG_FFDH},
+    {"EC", QS_ALG_EC_UNSPECIFIED}, {"SM2", QS_ALG_EC_UNSPECIFIED}, {"X25519", QS_ALG_X25519}, {"X448", QS_ALG_X448}, {"ED25519", QS_ALG_ED25519}, {"ED448", QS_ALG_ED448}};
+
+static int exports_it(const struct api *a, const char *dll) {
+    if (a->dll) return _strnicmp(dll, a->dll, strlen(a->dll)) == 0;
+    for (uint32_t i = 0; i < sizeof k_openssl / sizeof *k_openssl; i++)
+        if (_strnicmp(dll, k_openssl[i], strlen(k_openssl[i])) == 0) return 1;
+    return 0;
+}
 #define N_API (sizeof k_api / sizeof k_api[0])
 
 static const struct { const char *s; uint16_t alg; uint16_t bits; } k_alg[] = { /* bcrypt.h:828-869 */
@@ -511,7 +546,7 @@ qs_rc qs_df_imports(const qs_pe_tables *t, qs_df_import **v, uint32_t *n) {
             const char *fn = qs_pe_str(t, e->name), *dll = qs_pe_str(t, t->modules[e->module].name);
             if (!fn || !dll || !(e->slot_loc.validity & QS_LOC_HAS_RVA)) continue;
             for (uint32_t a = 0; a < N_API; a++) {
-                if (strcmp(fn, k_api[a].name) != 0 || _strnicmp(dll, k_api[a].dll, strlen(k_api[a].dll)) != 0) continue;
+                if (strcmp(fn, k_api[a].name) != 0 || !exports_it(&k_api[a], dll)) continue;
                 if (pass) (*v)[k] = (qs_df_import){e->slot_loc.rva, (uint8_t)a};
                 k++;
                 break;
@@ -532,6 +567,7 @@ uint32_t qs_df_wanted(uint32_t api, uint8_t primary[2]) {
     primary[0] = primary[1] = P_NONE;
     if (api >= N_API) return 0;
     const struct api *a = &k_api[api];
+    if (a->how == ID_FIXED) return primary[0] = a->size, 1u << a->size; /* several sizes: one entry for each */
     if (a->how != ID_PROPERTY) primary[0] = a->id, primary[1] = a->blob;
     uint32_t m = 1u << a->id;
     if (a->how == ID_PROPERTY) return m; /* the size is behind a pointer: not followed */
@@ -556,11 +592,11 @@ void qs_df_args(const qs_df *d, int tail, qs_df_call *c) {
     }
 }
 
-/* NUL-terminated UTF-16LE string of printable ASCII at va: its length, or 0 */
-static uint32_t wide(qs_buf f, const qs_pe *pe, uint64_t va, char *out, uint32_t cap, uint8_t *writable) {
+/* NUL-terminated string of printable ASCII at va, w = 2: in UTF-16LE; its length, or 0 */
+static uint32_t text_at(qs_buf f, const qs_pe *pe, uint64_t va, uint32_t w, char *out, uint32_t cap, uint8_t *writable) {
     for (uint32_t i = 0; i < cap; i++) {
-        const uint8_t *p = bytes_at(f, pe, va + 2u * i, 2, writable);
-        if (!p || p[1]) return 0;
+        const uint8_t *p = bytes_at(f, pe, va + (uint64_t)w * i, w, writable);
+        if (!p || (w == 2 && p[1])) return 0;
         out[i] = (char)p[0];
         if (!p[0]) return i;
         if (p[0] < 0x21 || p[0] > 0x7E) return 0;
@@ -568,6 +604,7 @@ static uint32_t wide(qs_buf f, const qs_pe *pe, uint64_t va, char *out, uint32_t
     return 0;
 }
 
+static uint32_t wide(qs_buf f, const qs_pe *pe, uint64_t va, char *out, uint32_t cap, uint8_t *writable) { return text_at(f, pe, va, 2, out, cap, writable); }
 static uint32_t size_ok(uint64_t v) { return v >= 128 && v <= 65535 ? (uint32_t)v : 0; }
 
 qs_df_fact qs_df_meaning(qs_buf f, const qs_pe *pe, const qs_df_call *c) {
@@ -575,8 +612,29 @@ qs_df_fact qs_df_meaning(qs_buf f, const qs_pe *pe, const qs_df_call *c) {
     uint8_t wr = 0;
     if (c->api >= N_API) return r;
     const struct api *a = &k_api[c->api];
+    if (a->how == ID_FIXED) return (qs_df_fact){QS_DF_PUBLIC_KEY, a->alg, 0, c->a[a->size].known ? size_ok((uint32_t)c->a[a->size].v) : 0};
     const qs_df_arg *id = &c->a[a->id];
     char s[64] = "";
+    if (a->how == ID_CURVE) { /* whatever the number: a curve */
+        r = (qs_df_fact){QS_DF_PUBLIC_KEY, QS_ALG_EC_UNSPECIFIED, 0, 0};
+        for (uint32_t i = 0; id->known && i < sizeof k_nid / sizeof *k_nid; i++)
+            if ((uint32_t)id->v == k_nid[i].v) r.bits = k_nid[i].bits;
+        return r;
+    }
+    if (a->how == ID_PKEY) {
+        if (id->known) r.cls = QS_DF_OTHER;
+        for (uint32_t i = 0; id->known && i < sizeof k_pkey / sizeof *k_pkey; i++)
+            if ((uint32_t)id->v == k_pkey[i].v) r = (qs_df_fact){QS_DF_PUBLIC_KEY, k_pkey[i].alg, 0, 0};
+        return r;
+    }
+    if (a->how == ID_NAME) {
+        if (!id->known || !text_at(f, pe, id->v, 1, s, sizeof s, &wr)) return r;
+        r.cls = QS_DF_OTHER;
+        for (uint32_t i = 0; i < sizeof k_name / sizeof *k_name; i++)
+            if (_stricmp(s, k_name[i].s) == 0) r = (qs_df_fact){QS_DF_PUBLIC_KEY, k_name[i].alg, wr, 0};
+        if (r.algorithm == QS_ALG_RSA && a->size != P_NONE && c->a[a->size].known) r.bits = size_ok(c->a[a->size].v); /* for "EC" that argument is a text */
+        return r;
+    }
     /* CNG strings are pointers of the image's own address width; CryptGenKey and handles are 32-bit values */
     if (a->how == ID_STRING || a->how == ID_BLOB || a->how == ID_PROPERTY) {
         if (!id->known || !wide(f, pe, id->v, s, sizeof s, &wr)) {

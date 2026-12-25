@@ -221,6 +221,36 @@ static void meaning32(void) {
     expect(1, "83EC10 C744240800000004 C744240400A40000 C7042400000000", capi, 0, QS_DF_PUBLIC_KEY, QS_ALG_RSA, 1024);
 }
 
+static void openssl(void) { /* SPEC D80 */
+    image(0);
+    const int PK = QS_DF_PUBLIC_KEY;
+    expect(0, "BA00080000", "RSA_generate_key_ex", 0, PK, QS_ALG_RSA, 2048);
+    expect(0, "B900100000", "RSA_generate_key", 0, PK, QS_ALG_RSA, 4096);
+    expect(0, "8BD1", "RSA_generate_key_ex", 0, PK, QS_ALG_RSA, 0); /* RSA whatever the size is */
+    expect(0, "BA02000000", "RSA_generate_key_ex", 0, PK, QS_ALG_RSA, 0);
+    expect(0, "BA000C0000", "EVP_PKEY_CTX_set_rsa_keygen_bits", 0, PK, QS_ALG_RSA, 3072);
+    expect(0, "BA00080000", "DH_generate_parameters_ex", 0, PK, QS_ALG_FFDH, 2048);
+    expect(0, "BA00040000", "DSA_generate_parameters_ex", 0, PK, QS_ALG_DSA, 1024);
+    expect(0, "B99F010000", "EC_KEY_new_by_curve_name", 0, PK, QS_ALG_EC_UNSPECIFIED, 256);
+    expect(0, "B9CC020000", "EC_GROUP_new_by_curve_name", 0, PK, QS_ALG_EC_UNSPECIFIED, 521);
+    expect(0, "41B8CB020000", "EC_KEY_new_by_curve_name_ex", 0, PK, QS_ALG_EC_UNSPECIFIED, 384);
+    expect(0, "BAC9020000", "EVP_PKEY_CTX_set_ec_paramgen_curve_nid", 0, PK, QS_ALG_EC_UNSPECIFIED, 224);
+    expect(0, "B901000000", "EC_KEY_new_by_curve_name", 0, PK, QS_ALG_EC_UNSPECIFIED, 0); /* another curve */
+    expect(0, "B906000000", "EVP_PKEY_CTX_new_id", 0, PK, QS_ALG_RSA, 0);
+    expect(0, "B90A040000", "EVP_PKEY_CTX_new_id", 0, PK, QS_ALG_X25519, 0);
+    expect(0, "B93F040000", "EVP_PKEY_new_raw_public_key", 0, PK, QS_ALG_ED25519, 0);
+    expect(0, "B957030000", "EVP_PKEY_CTX_new_id", 0, QS_DF_OTHER, 0, 0); /* HMAC */
+    expect(0, "8BCA", "EVP_PKEY_CTX_new_id", 0, QS_DF_UNDETERMINED, 0, 0);
+    static uint8_t t[] = "ed25519\0RSA\0HMAC\0";
+    g_f = (qs_buf){t, sizeof t}, g_pe.sections[0].backed = sizeof t;
+    expect(0, "488D15R00", "EVP_PKEY_CTX_new_from_name", 0, PK, QS_ALG_ED25519, 0);
+    expect(0, "488D15R12", "EVP_PKEY_CTX_new_from_name", 0, QS_DF_OTHER, 0, 0);
+    expect(0, "4C8D05R08 41B900080000", "EVP_PKEY_Q_keygen", 0, PK, QS_ALG_RSA, 2048);
+    image(1);
+    expect(1, "6A00 57 6800080000 56", "RSA_generate_key_ex", 0, PK, QS_ALG_RSA, 2048);
+    expect(1, "689F010000", "EC_KEY_new_by_curve_name", 0, PK, QS_ALG_EC_UNSPECIFIED, 256);
+}
+
 /* ---- finding the calls ---- */
 /* Code at 1000 with "RSA" ... at 2000 and one watched import slot at 3000. S: rel32 to the slot; Rnn: to k_ro + nn;
  * Tnn: to code offset nn. Returns the calls found. */
@@ -420,4 +450,4 @@ static void report_check(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(call_sites), QS_T(paths), QS_T(written), QS_T(report_check))
+QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(openssl), QS_T(call_sites), QS_T(paths), QS_T(written), QS_T(report_check))
