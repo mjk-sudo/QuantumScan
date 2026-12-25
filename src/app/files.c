@@ -170,7 +170,12 @@ int has_members(const wchar_t *path, int archive) {
     return 0;
 }
 
-static wchar_t fold(wchar_t c) { return c == L'/' ? L'\\' : (wchar_t)(uintptr_t)CharLowerW((LPWSTR)(uintptr_t)c); }
+static wchar_t fold(wchar_t c) { /* LCMapStringEx, not CharLowerW: that one would bring in USER32.dll */
+    wchar_t l;
+    if (c == L'/') return L'\\';
+    if (c < 0x80) return c >= L'A' && c <= L'Z' ? (wchar_t)(c + 32) : c;
+    return LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, &c, 1, &l, 1, NULL, NULL, 0) == 1 ? l : c;
+}
 
 int glob_match(const wchar_t *p, const wchar_t *s) {
     const wchar_t *star = NULL, *back = NULL;
