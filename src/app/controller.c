@@ -453,7 +453,7 @@ static void print_protocols(const qs_report_view *v) {
         fprintf(g_human, "    %s%s%s %s%s", strcmp(p, "SIGNATURE_CHECK") == 0 ? "checks of signatures" : p, ve[0] ? " " : "", ve, strcmp(ba, "CODE") == 0 ? "code in this file" : strcmp(ba, "CONTAINS") == 0 ? "in this file: " : strcmp(ba, "NAME") == 0 ? "perhaps through " : "through ", th);
         if (n) fprintf(g_human, " (%s%s)", nm, d->v[n].count > 1 ? ", ..." : "");
         fprintf(g_human, "%s; to change it, update %s\n", qs_jv_get(d, s, "https_only") ? ", for https addresses" : "",
-                strcmp(up, "OPERATING_SYSTEM") == 0 ? "Windows" : strcmp(up, "RUNTIME") == 0 ? "the runtime" : strcmp(up, "LIBRARY") == 0 ? "the library" : "this file");
+                strcmp(up, "OPERATING_SYSTEM") == 0 ? "the operating system" : strcmp(up, "RUNTIME") == 0 ? "the runtime" : strcmp(up, "LIBRARY") == 0 ? "the library" : "this file");
     }
     if (d->v[ts].count) {
         uint32_t by[16] = {0}, k = 0, kinds = 0;

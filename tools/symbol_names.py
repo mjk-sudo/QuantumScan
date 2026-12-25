@@ -72,6 +72,14 @@ CLASSES = [
                                                      ("X25519", "X25519"), ("ED25519", "Ed25519"), ("X448", "X448"), ("ED448", "Ed448")) for k in ("Public", "Private")]
 
 
+# SPEC D79: constants of Apple's Security framework (S101); a macOS program imports them by name
+APPLE = [
+    ("SecItem.h", "RSA", r"kSecAttrKeyTypeRSA"), ("SecItem.h", "DSA", r"kSecAttrKeyTypeDSA"), ("SecItem.h", "ECDSA", r"kSecAttrKeyTypeECDSA"),
+    ("SecItem.h", "EC_UNSPECIFIED", r"kSecAttrKeyTypeEC(SECPrimeRandom|SecPrimeRandom)?"), ("SecKey.h", "RSA", r"kSecKeyAlgorithmRSA(Encryption|Signature)\w+"),
+    ("SecKey.h", "ECDSA", r"kSecKeyAlgorithmECDSASignature\w+"), ("SecKey.h", "ECDH", r"kSecKeyAlgorithm(ECDHKeyExchange|ECIESEncryption)\w+"),
+]
+
+
 def exports(root, pkg):
     names = set()
     for f in sorted(glob.glob(os.path.join(root, "debian-trixie/elf", pkg, "*.so*"))):
@@ -127,6 +135,13 @@ def collect(root):
         rel = os.path.relpath(files[0], root).replace("\\", "/")
         for n in names:
             out.setdefault(n, (alg, f"declared in {rel}"))
+    for h, alg, rx in APPLE:
+        # declared as "extern const CFStringRef NAME" or "extern const SecKeyAlgorithm NAME"
+        names = sorted({n for n in re.findall(r"^\s*extern const (?:CFStringRef|SecKeyAlgorithm)\s+(\w+)", open(os.path.join(root, "apple-security", h), encoding="utf-8").read(), re.M) if re.fullmatch(rx, n)})
+        if not names:
+            sys.exit(f"no names for {rx} in {h}")
+        for n in names:
+            out.setdefault(n, (alg, f"declared in Apple's {h}"))
     cache = {}
     for pkg, alg, rx in EXPORTS:
         names = sorted(n for n in cache.setdefault(pkg, exports(root, pkg)) if re.fullmatch(rx, n))

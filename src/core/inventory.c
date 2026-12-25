@@ -614,7 +614,7 @@ void qs_inv_print(const qs_inventory *v, FILE *f) {
             fprintf(f, "  %-24s SUPPORTED on %u computer(s) in %u file(s); weaker evidence in %u more file(s)\n", qs_algorithm_name(a),
                     s[a].hosts_sup, s[a].files_sup, s[a].files_weak);
     for (uint32_t i = 0; i < qs_pr_n_items(); i++) { /* one line for each protocol: what has to be updated for how many files */
-        static const char *const UP[] = {"OPERATING_SYSTEM", "RUNTIME", "LIBRARY"}, *const SAY[] = {"through Windows", "through a runtime", "through a library", "with code of their own"};
+        static const char *const UP[] = {"OPERATING_SYSTEM", "RUNTIME", "LIBRARY"}, *const SAY[] = {"through the operating system", "through a runtime", "through a library", "with code of their own"};
         const char *p = qs_pr_item_at(i)->protocol;
         uint64_t all = 0, by[4] = {0, 0, 0, 0};
         uint32_t first = i, hosts = 0, n = 0;

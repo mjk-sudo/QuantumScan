@@ -322,7 +322,7 @@ function finish(...secs) {
 }
 
 /* SPEC D76 */
-const PR_WHO = { OPERATING_SYSTEM: "Windows", RUNTIME: "the runtime (.NET or Java)", LIBRARY: "the library", THIS_FILE: "the program itself" };
+const PR_WHO = { OPERATING_SYSTEM: "the operating system", RUNTIME: "the runtime (.NET or Java)", LIBRARY: "the library", THIS_FILE: "the program itself" };
 const protoName = p => p.protocol === "SIGNATURE_CHECK" ? "Check of signatures" : p.protocol + (p.version ? " " + p.version : "");
 const protoHow = p => (p.basis === "CODE" ? "code in this file, first text at " + hex(p.first_file_offset)
   : (p.basis === "CONTAINS" ? "in this file: " : p.basis === "NAME" ? "perhaps through " : "through ") + p.through + " (" + arr(p.names).slice(0, 3).join(", ") + (arr(p.names).length > 3 ? ", ..." : "") + ")") +

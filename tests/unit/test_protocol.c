@@ -64,7 +64,7 @@ static void names(void) {
     qs_pr_go(&r, "crypto/tls.(*Conn).clientHandshake"), qs_pr_go(&r, "golang.org/x/crypto/ssh.Dial");
     QS_CHECK(strstr(json(), "\"through\":\"Go (crypto/tls)\",\"update\":\"THIS_FILE\"") && strstr(out, "\"protocol\":\"SSH\""));
     /* every item can be reached and names itself */
-    for (uint32_t i = 0; i < qs_pr_n_items(); i++) QS_CHECK(qs_pr_item_at(i)->protocol && (qs_pr_item_at(i)->through == NULL) == (i >= 22));
+    for (uint32_t i = 0; i < qs_pr_n_items(); i++) QS_CHECK(qs_pr_item_at(i)->protocol && (qs_pr_item_at(i)->through == NULL) == (i >= 24));
     QS_CHECK(!qs_pr_item_at(qs_pr_n_items()));
 }
 

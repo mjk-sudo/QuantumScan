@@ -9,13 +9,13 @@
 #define LIB "LIBRARY"
 #define RUN "RUNTIME"
 enum { I_SCHANNEL = 0, I_WINHTTP, I_WININET, I_OPENSSL, I_OPENSSL_D, I_MBEDTLS, I_WOLFSSL, I_GNUTLS, I_NSS, I_CURL, I_NET_TLS, I_NET_HTTP, I_JAVA_TLS, I_JAVA_HTTP, I_GO_TLS,
-       I_LIBSSH2, I_LIBSSH, I_SSHNET, I_JSCH, I_GO_SSH, I_MSQUIC, I_CHECK, I_TLS12, I_TLS13, I_SRTP, I_SSH, I_IKE, I_QUIC, I_WIREGUARD };
+       I_LIBSSH2, I_LIBSSH, I_SSHNET, I_JSCH, I_GO_SSH, I_MSQUIC, I_CHECK, I_MAC_TLS, I_MAC_CHECK, I_TLS12, I_TLS13, I_SRTP, I_SSH, I_IKE, I_QUIC, I_WIREGUARD };
 static const qs_pr_item ITEMS[] = {
     {"TLS", NULL, "Windows (Schannel)", SYS, 0}, {"TLS", NULL, "Windows (WinHTTP)", SYS, 1}, {"TLS", NULL, "Windows (WinINet)", SYS, 1}, {"TLS", NULL, "OpenSSL", LIB, 0}, {"DTLS", NULL, "OpenSSL", LIB, 0},
     {"TLS", NULL, "Mbed TLS", LIB, 0}, {"TLS", NULL, "wolfSSL", LIB, 0}, {"TLS", NULL, "GnuTLS", LIB, 0}, {"TLS", NULL, "NSS", LIB, 0}, {"TLS", NULL, "libcurl", LIB, 1},
     {"TLS", NULL, ".NET (SslStream)", RUN, 0}, {"TLS", NULL, ".NET (HTTP client)", RUN, 1}, {"TLS", NULL, "Java (JSSE)", RUN, 0}, {"TLS", NULL, "Java (HTTP client)", RUN, 1}, {"TLS", NULL, "Go (crypto/tls)", NULL, 0},
     {"SSH", NULL, "libssh2", LIB, 0}, {"SSH", NULL, "libssh", LIB, 0}, {"SSH", NULL, "SSH.NET", LIB, 0}, {"SSH", NULL, "JSch", LIB, 0}, {"SSH", NULL, "Go (x/crypto/ssh)", NULL, 0},
-    {"QUIC", NULL, "MsQuic", LIB, 0}, {"SIGNATURE_CHECK", NULL, "Windows (certificates and signed files)", SYS, 0},
+    {"QUIC", NULL, "MsQuic", LIB, 0}, {"SIGNATURE_CHECK", NULL, "Windows (certificates and signed files)", SYS, 0}, {"TLS", NULL, "macOS (Secure Transport)", SYS, 0}, {"SIGNATURE_CHECK", NULL, "macOS (certificates)", SYS, 0},
     {"TLS", "1.0-1.2", NULL, NULL, 0}, {"TLS", "1.3", NULL, NULL, 0}, {"DTLS-SRTP", NULL, NULL, NULL, 0}, {"SSH", "2.0", NULL, NULL, 0}, {"IKE", "2", NULL, NULL, 0}, {"QUIC", "1", NULL, NULL, 0}, {"WireGuard", NULL, NULL, NULL, 0}};
 #define N_ITEMS ((uint32_t)(sizeof ITEMS / sizeof *ITEMS))
 
@@ -42,7 +42,9 @@ static const struct { uint8_t item; const char *s; } NAMES[] = {
     {I_SSHNET, "Renci.SshNet.SshClient"}, {I_SSHNET, "Renci.SshNet.SftpClient"}, {I_SSHNET, "Renci.SshNet.ScpClient"}, {I_JSCH, "com/jcraft/jsch/JSch"},
     {I_MSQUIC, "MsQuicOpenVersion"},
     {I_CHECK, "WinVerifyTrust"}, {I_CHECK, "WinVerifyTrustEx"}, {I_CHECK, "CertVerifyCertificateChainPolicy"}, {I_CHECK, "CertGetCertificateChain"}, {I_CHECK, "CryptVerifyCertificateSignature"},
-    {I_CHECK, "CryptVerifyCertificateSignatureEx"}, {I_CHECK, "CryptVerifyMessageSignature"}, {I_CHECK, "CryptVerifyDetachedMessageSignature"}};
+    {I_CHECK, "CryptVerifyCertificateSignatureEx"}, {I_CHECK, "CryptVerifyMessageSignature"}, {I_CHECK, "CryptVerifyDetachedMessageSignature"},
+    {I_MAC_TLS, "SSLCreateContext"}, {I_MAC_TLS, "SSLHandshake"}, {I_MAC_TLS, "SSLSetConnection"},
+    {I_MAC_CHECK, "SecTrustEvaluate"}, {I_MAC_CHECK, "SecTrustEvaluateWithError"}, {I_MAC_CHECK, "SecTrustEvaluateAsync"}, {I_MAC_CHECK, "SecTrustEvaluateAsyncWithError"}};
 #define N_NAMES ((uint32_t)(sizeof NAMES / sizeof *NAMES))
 
 /* Texts, and which of them make an item: all of those in need. None is short enough to stand in a file by chance four at a time. */
