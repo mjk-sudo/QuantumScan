@@ -218,6 +218,44 @@ static int imports_cng(const qs_pe_tables *t) {
     return 0;
 }
 
+/* SPEC D82: the name of an algorithm says little in a program that holds no function to use its keys with. The
+ * names of such functions stand in the file, NUL-terminated, when it imports them, exports them or looks them up. */
+enum { KU_SIGN = 1, KU_AGREE = 2, KU_ENCRYPT = 4, KU_ALL = 7 };
+static int key_functions(qs_buf f) {
+    static const struct { const char *name; int use; } K[] = {
+        {"BCryptGenerateKeyPair", KU_ALL}, {"BCryptImportKeyPair", KU_ALL}, {"BCryptSignHash", KU_SIGN}, {"BCryptVerifySignature", KU_SIGN},
+        {"BCryptSecretAgreement", KU_AGREE}, /* bcrypt.h */
+        {"NCryptCreatePersistedKey", KU_ALL}, {"NCryptImportKey", KU_ALL}, {"NCryptSignHash", KU_SIGN}, {"NCryptVerifySignature", KU_SIGN},
+        {"NCryptSecretAgreement", KU_AGREE}, {"NCryptEncrypt", KU_ENCRYPT}, {"NCryptDecrypt", KU_ENCRYPT}, /* ncrypt.h */
+        {"CryptGenKey", KU_ALL}, {"CryptSignHashA", KU_SIGN}, {"CryptSignHashW", KU_SIGN}, {"CryptVerifySignatureA", KU_SIGN}, {"CryptVerifySignatureW", KU_SIGN},
+        {"CryptImportPublicKeyInfo", KU_ALL}, {"CryptImportPublicKeyInfoEx", KU_ALL}, {"CryptImportPublicKeyInfoEx2", KU_ALL}, /* wincrypt.h */
+        /* what a provider of CNG exports: the export table of bcryptprimitives.dll 10.0.26100 */
+        {"GetSignatureInterface", KU_SIGN}, {"GetSecretAgreementInterface", KU_AGREE}, {"GetAsymmetricEncryptionInterface", KU_ENCRYPT}};
+    int use = 0;
+    for (uint64_t i = 0; i + 12 <= f.len && use != KU_ALL; i++) {
+        uint8_t b = f.ptr[i], c = f.ptr[i + 1];
+        if (!((b == 'C' && c == 'r') || ((b == 'B' || b == 'N') && c == 'C') || (b == 'G' && c == 'e'))) continue;
+        for (size_t k = 0; k < sizeof K / sizeof K[0]; k++) {
+            size_t n = strlen(K[k].name) + 1;
+            if (K[k].name[0] == (char)b && f.len - i >= n && memcmp(f.ptr + i, K[k].name, n) == 0) use |= K[k].use;
+        }
+    }
+    return use;
+}
+static int key_use_of(uint32_t alg) {
+    return alg == QS_ALG_RSA ? KU_SIGN | KU_ENCRYPT : alg == QS_ALG_ECDSA || alg == QS_ALG_DSA ? KU_SIGN : alg == QS_ALG_ECDH || alg == QS_ALG_FFDH ? KU_AGREE : KU_ALL;
+}
+/* 0: other evidence than names; 1: names, among them ASCII ones; 2: only the UTF-16 names of CNG */
+static int only_names(const qs_model *m, const group *g) {
+    int r = 2;
+    for (uint32_t i = 0; i < g->n; i++) {
+        const qs_evidence *e = &m->ev[g->ev[i]];
+        if (e->kind != QS_EV_STRING_ANSI && e->kind != QS_EV_STRING_UTF16 && e->kind != QS_EV_BUILT_STRING) return 0;
+        if (e->subtype != QS_PK_UTF16LE) r = 1;
+    }
+    return r;
+}
+
 static const qs_db_entry *symbol_entry(const qs_sigdb *db, const qs_pe_tables *t, qs_str name) {
     const char *s = qs_pe_str(t, name);
     if (!s || !name.len) return NULL;
@@ -294,6 +332,22 @@ static qs_rc elf_symbols(qs_analysis *a, qs_buf f, const qs_elf *elf, const qs_s
  * size). Keys that only serve code signing stay evidence (principle 8). */
 typedef struct key_group { uint32_t bits; uint8_t alg, cert, priv; group g; } key_group;
 typedef struct key_groups { key_group *v; uint32_t n, keys; } key_groups;
+/* SPEC D82: where the binary keys and certificates lie (in order, apart from each other), and the Authenticode signatures */
+typedef struct key_spans { uint64_t (*v)[2]; uint32_t n; qs_rsa_cursor cur; } key_spans;
+static int in_key(const key_spans *s, uint64_t off) {
+    uint32_t lo = 0, hi = s->n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (s->v[mid][0] <= off) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo && off < s->v[lo - 1][1];
+}
+static int in_signature(const key_spans *s, uint64_t off) {
+    for (uint32_t i = 0; i < s->cur.n_auth; i++)
+        if (off >= s->cur.auth[i][0] && off < s->cur.auth[i][1]) return 1;
+    return 0;
+}
 
 /* evidence for one key; an addition to its group. *stop: a budget is used up */
 static qs_rc add_key(qs_analysis *a, const qs_pe_security *sec, qs_rsa_key k, key_groups *kg, int *stop) {
@@ -344,7 +398,7 @@ static qs_rc add_key(qs_analysis *a, const qs_pe_security *sec, qs_rsa_key k, ke
 
 /* kt: the text formats of the file (SPEC D71), the caller frees them; whole: it is neither a program nor an archive */
 static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const qs_pe_security *sec, const qs_code_result *code,
-                       int whole, qs_keytext *kt, int *budget_hit) {
+                       int whole, qs_keytext *kt, key_spans *spans, int *budget_hit) {
     qs_model *m = &a->m;
     int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0, stop = 0;
     key_groups kg = {0};
@@ -358,7 +412,12 @@ static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const
         rc = qs_rsa_next(f, use_asm, &cur, &k, &found);
         if (rc != QS_RC_OK || !found) break;
         rc = add_key(a, sec, k, &kg, &stop);
+        if (rc == QS_RC_OK && spans && !stop && !k.pem && k.form != QS_KEY_PKCS12) {
+            if (!spans->v && !(spans->v = malloc((size_t)QS_ANALYZE_MAX_KEYS * sizeof *spans->v))) rc = QS_RC_NO_MEMORY;
+            else if (spans->n < QS_ANALYZE_MAX_KEYS) spans->v[spans->n][0] = k.off, spans->v[spans->n++][1] = k.off + k.len;
+        }
     }
+    if (spans) spans->cur = cur;
     if (stop) *budget_hit = 1;
     if (cur.limited) *budget_hit = 1;
     for (uint32_t i = 0; i < kg.n && rc == QS_RC_OK; i++) {
@@ -702,10 +761,12 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (rc == QS_RC_OK) rc = qs_pr_scan(f, lo, hi, &a->prot);
         qs_libver_scan(f, &a->libs);
     }
+    key_spans spans;
+    memset(&spans, 0, sizeof spans);
     if (rc == QS_RC_OK) {
         qs_keytext kt;
         memset(&kt, 0, sizeof kt);
-        rc = find_keys(a, f, impl, sec, code, 0, &kt, &budget_hit);
+        rc = find_keys(a, f, impl, sec, code, 0, &kt, &spans, &budget_hit);
         qs_keytext_free(&kt);
     }
 
@@ -772,7 +833,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             ev.rule_version = QS_RULE_DB_MATCH_VERSION;
             ev.length = out[i].len;
             if (!nh && (e->flags & QS_PATF_WHOLE_STRING)) ev.flags |= QS_EVF_WHOLE_STRING;
-            int signing = 0;
+            int signing = !str && in_signature(&spans, out[i].offset); /* also one in a file carried inside */
             for (uint32_t c = 0; c < sec->n; c++)
                 if (out[i].offset >= sec->v[c].file_offset && out[i].offset - sec->v[c].file_offset < sec->v[c].length)
                     signing = 1;
@@ -790,6 +851,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (rc == QS_RC_TOO_LARGE) { budget_hit = stop = 1; rc = QS_RC_OK; break; }
             if (rc != QS_RC_OK) break;
             if (signing) continue; /* principle 8: never product crypto */
+            if (!str && in_key(&spans, out[i].offset)) continue; /* SPEC D82: part of a key or certificate, which has its own finding */
             group *g = str ? &api[e->algorithm] : &impl_g[e->algorithm];
             if (group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
         }
@@ -829,6 +891,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (skip) qs_sd_free(&sd);
     }
     free(per_rule);
+    free(spans.v);
 
     if (rc == QS_RC_OK)
         rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
@@ -836,12 +899,19 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     if (rc == QS_RC_OK)
         rc = qs_model_add_coverage(m, QS_STAGE_STRINGS, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                    budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, built[0] ? built : NULL);
+    int use = -1; /* key_functions, when it is needed */
     for (uint32_t alg = 1; alg < QS_ALG_COUNT_ && rc == QS_RC_OK; alg++) {
         for (int fam = 0; fam < 2 && rc == QS_RC_OK; fam++) {
             group *g = fam ? &impl_g[alg] : &api[alg];
             if (g->n == 0) continue;
             if (!fam && !cng && only_two_letter_names(m, db, g)) continue; /* the evidence stays, without a finding */
             if (!fam && impl_g[alg].n && only_ascii_names(m, db, g)) continue;
+            int names = fam ? 0 : only_names(m, g), usable = 1;
+            if (names) {
+                if (use < 0) use = key_functions(f);
+                usable = (use & key_use_of(alg)) != 0;
+            }
+            if (!usable && names == 2 && g->strength < QS_STR_MODERATE) continue; /* L"RSA" is then a word: the evidence stays */
             qs_hypothesis h;
             memset(&h, 0, sizeof h);
             h.algorithm = (uint16_t)alg;
@@ -851,9 +921,11 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             h.outcome = (uint8_t)((!fam || exported[alg]) && g->strength >= QS_STR_MODERATE ? QS_OUT_SUPPORTED : QS_OUT_UNRESOLVED);
             rc = reach_of(a, code, g->ev, g->n, &h.reach);
             if (rc != QS_RC_OK) break;
+            /* SPEC D82: a name is clear evidence only with a function to use it, and in native code with a reference to it */
+            if (names && (!usable || (code && clr->info.status == QS_TBL_ABSENT && h.reach == QS_REACH_NO_REFERENCE_FOUND))) h.outcome = QS_OUT_UNRESOLVED;
             h.runtime = QS_RT_NOT_TESTED;
             h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
-            h.rule_version = 2; /* 2: SPEC D34 */
+            h.rule_version = 3; /* 2: SPEC D34; 3: D82 */
             rc = qs_model_add_hypothesis(m, &h, g->ev, g->n, NULL);
             if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
         }
@@ -1162,7 +1234,7 @@ static qs_rc key_file(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const 
     int limited = 0, binary = 0;
     qs_keytext kt;
     memset(&kt, 0, sizeof kt);
-    qs_rc rc = find_keys(a, f, impl, sec, NULL, 1, &kt, &limited);
+    qs_rc rc = find_keys(a, f, impl, sec, NULL, 1, &kt, NULL, &limited);
     /* what lies outside the objects read: PEM blocks that could not be read, or bytes that are not text */
     uint32_t blocks = 0, locked = 0, certs = 0, n_span = 0;
     qs_keyspan *span = rc == QS_RC_OK ? (qs_keyspan *)malloc(((size_t)m->n_ev + kt.n_span + 1) * sizeof *span) : NULL;

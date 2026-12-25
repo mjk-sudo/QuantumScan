@@ -62,12 +62,13 @@ def main():
         plain = os.path.join(TESTDATA, "pk_plain.bin")       # COMPLETE, nothing found
         partial = os.path.join(TESTDATA, "valid_overlay.bin")  # PARTIAL (packing indicator)
         notpe = os.path.join(TESTDATA, "notpe_text.bin")     # UNSUPPORTED
-        # pk_plain + a whole UTF-16 "ECDH" (DB id 1xx, MODERATE) => SUPPORTED API_DEPENDENCY
+        # pk_plain + an RSA-2048 public key as a CNG blob => SUPPORTED; + a whole UTF-16 "ECDH", a name alone => UNRESOLVED (SPEC D82)
         found = os.path.join(work, "ecdh.bin")
         with open(plain, "rb") as f:
             data = f.read()
         with open(found, "wb") as f:
-            f.write(data + b"\0\0" + "ECDH".encode("utf-16-le") + b"\0\0")
+            f.write(data + b"\0\0" + "ECDH".encode("utf-16-le") + b"\0\0"
+                    + b"RSA1" + struct.pack("<5I", 2048, 3, 256, 0, 0) + b"\1\0\1" + bytes((0xC1 + i * 37) & 255 | (i == 255) for i in range(256)))
 
         # --- files the low-integrity worker may not open by path: the controller opens the file
         # and hands the worker a read-only handle (broker). On this machine a file directly in
@@ -121,11 +122,11 @@ def main():
             check(f"exit {want}: {name}", rc == want and len(reps) == len(files),
                   f"rc={rc} reports={len(reps)} err={err[-300:]}")
 
-        # the SUPPORTED file really carries an ECDH API_DEPENDENCY finding
+        # the SUPPORTED file really carries the key, and the name as a possible finding
         rc, out, _ = run(["--db", DB, "--jsonl", found], state)
         rep = jsonl_reports(out)[0]
         hyps = rep["canonical"].get("findings", rep["canonical"].get("hypotheses", []))
-        check("ECDH finding present", any(h.get("algorithm") == "ECDH" and h.get("outcome") == "SUPPORTED"
+        check("ECDH finding present", any(h.get("algorithm") == "ECDH" and h.get("outcome") == "UNRESOLVED"
                                           for h in hyps), json.dumps(hyps)[:300])
         check("reach never 'unreachable'", "UNREACHABLE" not in out, "")
 
@@ -683,7 +684,7 @@ def main():
             sr = json.load(f)["runs"][0]
         check("sarif: relative encoded path, error level, exit code",
               [a["location"]["uri"] for a in sr["artifacts"]] == ["clean.exe", "sub/caf%C3%A9.dll"] and sr["results"] and
-              all(r["level"] == "error" for r in sr["results"]) and sr["invocations"][0]["exitCode"] == 4 and
+              sorted(r["level"] == "error" for r in sr["results"]) == [False, True] and sr["invocations"][0]["exitCode"] == 4 and
               work.replace("\\", "/").lower() not in json.dumps(sr).lower())
         v = subprocess.run([sys.executable, "-I", os.path.join(REPO, "tools", "validate_sarif.py"),
                             os.path.join(REPO, "schemas", "sarif-2.1.0", "sarif-schema-2.1.0.json"), sarif], capture_output=True)
@@ -696,7 +697,7 @@ def main():
         check("baseline: known findings pass", rc == 0, f"rc={rc}")
         shutil.copy(found, os.path.join(gate, "new.dll"))
         rc, out, _ = run(g + ["--policy", pol, "--baseline", base], state)
-        check("baseline: a new file's finding fails", rc == 4 and "POLICY new.dll" in out and out.count("  POLICY ") == len(json.load(open(sarif))["runs"][0]["results"]), f"rc={rc}")
+        check("baseline: a new file's finding fails", rc == 4 and "POLICY new.dll" in out and out.count("  POLICY ") == sum(r["level"] == "error" for r in json.load(open(sarif))["runs"][0]["results"]), f"rc={rc}")
         rc, _, _ = run(["--db", DB, notpe, "--policy", pol], state)
         check("policy: an unsupported input fails when on_failed is fail", rc == 4, f"rc={rc}")
         rc, _, _ = run(["--db", DB, notpe, "--policy", policy("q.json", failed="pass")], state)

@@ -84,8 +84,11 @@ typedef struct qs_rsa_key {
     uint8_t sha256[32]; /* of the DER object or the blob */
 } qs_rsa_key;
 
+#define QS_KEY_MAX_SIGNED 64u
 typedef struct qs_rsa_cursor {
     uint64_t pos, auth_end;
+    uint64_t auth[QS_KEY_MAX_SIGNED][2]; /* the Authenticode signatures seen so far, start and end; more are not listed (SPEC D82) */
+    uint32_t n_auth;
     uint32_t points, limited; /* limited: QS_KEY_MAX_POINTS was reached, EC keys may be missing */
 } qs_rsa_cursor;
 

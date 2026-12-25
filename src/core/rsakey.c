@@ -1182,7 +1182,10 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
             if (bits) goto accepted;
             if (f.len - i < 64 || f.ptr[i + 1] < 0x40) continue;
             if (authenticode(&r, i, f.len, &end)) {
-                if (end > c->auth_end) c->auth_end = end;
+                if (end > c->auth_end) { /* else it lies in the one before */
+                    if (c->n_auth < QS_KEY_MAX_SIGNED) c->auth[c->n_auth][0] = i, c->auth[c->n_auth++][1] = end;
+                    c->auth_end = end;
+                }
                 continue;
             }
             bits = der_key(&r, i, f.len, &k->form, &end);

@@ -831,3 +831,16 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Fuzzing, 60 s: fuzz_pe 1,806, fuzz_zip 20,736, fuzz_worker_proto 134,870 inputs, 0 new crashes (other work ran at the same time).
 - 30 minutes of f3c40b2 (D81): fuzz_pe 76,333 inputs (42/s), fuzz_worker_proto 14,151,642 inputs (7857/s); 0 crashes. fuzz_zip was not part of this run.
 - The package build passes 65 of 65; the zip was unpacked to a separate folder and run, and its page looked at in a browser.
+
+## 2026-12-26: fewer false positives (D82)
+
+- **Measured first:** 6,034 installed programs (a random sample of System32, SysWOW64 and both Program Files), 615 findings: 358 clear, 257 possible. Every group of findings was looked at by the kind of evidence it rests on.
+- **What was wrong:** (1) CNG names in programs without any function that could use such a key, called clear evidence (CertEnrollUI.dll, certca.dll, ntasn1.dll, mskeyprotcli.dll, eapputil.dll, rastls.dll for ECDH, SmartcardCredentialProvider.dll); (2) the RSA identifier inside a stored certificate, taken for RSA code (9 findings, for example wintrust.dll, signtool.exe, nvEncMFTH264.dll); (3) the signature of a file carried inside an installer, taken for RSA code (vc_redist.x86.exe).
+- **After:** on the 230 files with findings, 13 clear findings are now possible and 24 possible ones are gone. No file lost a call, import, key or export. (The comparison printed 28; the other 4 belong to setup.exe, a file inside an archive that the comparison could not open by its path.)
+- **New files:** 2,937 reports of programs that the first sample did not hold, judged by code that shares nothing with the scanner (`build/fp_judge.py`: its own import reader, certificate and signature framing, byte comparison): one finding not confirmed, RSA in MakeCert.exe, an identifier in a certificate with a 512-bit key, which the scanner does not read as a key; the program does create RSA keys. Calls, imports and .NET types (144 findings) were not judged again here; D42, D46 and D81 did. OpenSSL reads the same size from all 66 different DER keys and certificates; 12 Windows key blobs have no second reader.
+- Names of SSH and TLS methods stay possible findings: all belonged to SSH, TLS or GnuPG programs and libraries.
+- **Nothing lost elsewhere:** programs without names: 57 of 60 held-out programs and 8 of 16 of the later RSA set, 0 wrong in the crypto-free ones. Corpus 48 of 48. 380-file regression: the 8 known differences and iumcrypt.dll, whose ECDH names are now possible (it only imports BCryptSignHash).
+- Planted bugs: 15 of 17 caught. The two others: one byte past the end of a key; text keys in the list of binary ones.
+- Debug 64 of 65 at first; the command-line test expected a bare name to be clear evidence. Its test file now holds a key as well: passes.
+- Debug, Release (58 of 58) and ASan (64 of 64) pass. One new unit test failed at times because it read memory it had not set; the test was corrected and passes three times in a row in Debug and Release, and with ASan.
+- Fuzzing, 60 s on battery: fuzz_pe 2,147, fuzz_worker_proto 118,871 inputs, 0 crashes.

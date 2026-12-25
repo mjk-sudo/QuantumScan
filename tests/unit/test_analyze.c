@@ -188,21 +188,21 @@ static void synthetic(void) {
     for (uint32_t i = 0; i < a.m.n_ev; i++) names += a.m.ev[i].kind == QS_EV_STRING_ANSI;
     QS_CHECK_EQ_U64(names, 1);
     QS_CHECK_EQ_U64(a.m.n_hyp, 2);
-    QS_CHECK_EQ_U64(ecdh->outcome, QS_OUT_SUPPORTED);   /* MODERATE */
+    QS_CHECK_EQ_U64(ecdh->outcome, QS_OUT_UNRESOLVED); /* SPEC D82: a name that no code refers to */
     QS_CHECK_EQ_U64(rsa_impl->outcome, QS_OUT_UNRESOLVED); /* OIDs: always UNRESOLVED in M1 */
     for (uint32_t i = 0; i < a.m.n_hyp; i++) {
         QS_CHECK_EQ_U64(a.m.hyp[i].reach, QS_REACH_NO_REFERENCE_FOUND);
         QS_CHECK_EQ_U64(a.m.hyp[i].runtime, QS_RT_NOT_TESTED);
         QS_CHECK_EQ_U64(a.m.hyp[i].n_ev, 1);
     }
-    QS_CHECK_EQ_U64(qs_report_exit_class(&a.m, a.result), 1);
+    QS_CHECK_EQ_U64(qs_report_exit_class(&a.m, a.result), 0);
 
     /* the report the controller would receive passes its check with the same exit class */
     qs_report_view v;
     const char *why = NULL;
     QS_CHECK(qs_report_check(js, jl, &v, &why) == 0);
     if (why) fprintf(stdout, "    why: %s\n", why);
-    QS_CHECK_EQ_U64(v.exit_class, 1);
+    QS_CHECK_EQ_U64(v.exit_class, 0);
     qs_report_view_free(&v);
     free(js);
     qs_analysis_free(&a);
@@ -792,7 +792,9 @@ static void check_rejects(void) {
     size_t n;
     uint8_t *p = read_corpus("pk_plain.bin", &n);
     QS_REQUIRE(p);
-    static const uint8_t tail[] = {0, 'E', 0, 'C', 0, 'D', 0, 'H', 0, 0, 0};
+    /* an RSA-2048 key as a CNG blob: a SUPPORTED finding */
+    static uint8_t tail[27 + 256] = {'R', 'S', 'A', '1', 0, 8, 0, 0, 3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1};
+    for (int i = 0; i < 256; i++) tail[27 + i] = (uint8_t)(0xC1 + i * 37) | (i == 0 ? 0x80 : 0) | (i == 255);
     memcpy(p + n, tail, sizeof tail);
     qs_analysis a;
     char *js = NULL;
@@ -894,28 +896,94 @@ static void symbol_names(void) {
     g_run_db = &g_db;
 }
 
-/* SPEC D35: L"DH" alone is a finding only next to a CNG import (tbl_imp32 delay-loads bcrypt.dll) */
+/* SPEC D35, D82: L"DH" alone is a finding only next to a CNG import (tbl_imp32 delay-loads bcrypt.dll) and the name
+ * of a function that agrees on keys */
 static void two_letter_name(void) {
     static const uint8_t tail[] = {0, 0, 'D', 0, 'H', 0, 0, 0};
+    static const struct { const char *file, *fn; uint32_t hyp; } T[] = {
+        {"clr_basic.bin", "BCryptSecretAgreement", 0}, {"tbl_imp32.bin", "x", 0}, {"tbl_imp32.bin", "BCryptSignHash", 0},
+        {"tbl_imp32.bin", "BCryptSecretAgreement", 1}, {"tbl_imp32.bin", "BCryptSecretAgreementX", 0}, {"tbl_imp32.bin", "NCryptImportKey", 1}};
     QS_REQUIRE(setup());
     g_run_db = &g_db_dh;
-    for (int k = 0; k < 2; k++) {
-        size_t n = 0, jl = 0;
-        uint8_t *p = read_corpus(k ? "tbl_imp32.bin" : "clr_basic.bin", &n);
+    for (int k = 0; k < 6; k++) {
+        size_t n = 0, jl = 0, l = strlen(T[k].fn) + 1;
+        uint8_t *p = read_corpus(T[k].file, &n);
         QS_REQUIRE(p != NULL);
         memcpy(p + n, tail, sizeof tail);
+        memcpy(p + n + sizeof tail, T[k].fn, l);
         qs_analysis a;
         char *js = NULL;
-        QS_REQUIRE(run(p, n + sizeof tail, QS_IMPL_AUTO, &a, &js, &jl));
+        QS_REQUIRE(run(p, n + sizeof tail + l, QS_IMPL_AUTO, &a, &js, &jl));
         uint32_t ev = 0;
         for (uint32_t i = 0; i < a.m.n_ev; i++) ev += a.m.ev[i].kind == QS_EV_STRING_UTF16;
         QS_CHECK_EQ_U64(ev, 1);
-        QS_CHECK_EQ_U64(a.m.n_hyp, k);
+        QS_CHECK_EQ_U64(a.m.n_hyp, T[k].hyp);
         free(js);
         qs_analysis_free(&a);
         free(p);
     }
     g_run_db = &g_db;
+}
+
+/* SPEC D82: a name is clear evidence only with a function that uses such keys (clr_defs.bin: .NET, no references) */
+static void names_need_functions(void) {
+    static const uint8_t name[] = {0, 0, 'E', 0, 'C', 0, 'D', 0, 'H', 0, 0, 0};
+    static const struct { const char *fn; uint32_t outcome; } T[] = { /* the last: native code without a reference to the name */
+        {"", QS_OUT_UNRESOLVED}, {"BCryptOpenAlgorithmProvider", QS_OUT_UNRESOLVED}, {"NCryptSignHash", QS_OUT_UNRESOLVED}, {"NCryptDecrypt", QS_OUT_UNRESOLVED},
+        {"NCryptSecretAgreement", QS_OUT_SUPPORTED}, {"BCryptGenerateKeyPair", QS_OUT_SUPPORTED}, {"CryptGenKey", QS_OUT_SUPPORTED},
+        {"GetSecretAgreementInterface", QS_OUT_SUPPORTED}, {"GetSignatureInterface", QS_OUT_UNRESOLVED}, {"NCryptSecretAgreement", QS_OUT_UNRESOLVED}};
+    QS_REQUIRE(setup());
+    for (int k = 0; k < 10; k++) {
+        size_t n = 0, jl = 0, l = strlen(T[k].fn) + 1;
+        uint8_t *p = read_corpus(k == 9 ? "pk_plain.bin" : "clr_defs.bin", &n);
+        QS_REQUIRE(p != NULL);
+        memcpy(p + n, name, sizeof name);
+        memcpy(p + n + sizeof name, T[k].fn, l);
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n + sizeof name + l, QS_IMPL_AUTO, &a, &js, &jl));
+        const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_ECDH, QS_AC_API_DEPENDENCY);
+        QS_REQUIRE(h != NULL);
+        QS_CHECK_EQ_U64(h->outcome, T[k].outcome);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+}
+
+/* SPEC D82: identifiers in a certificate or in the signature of a file carried inside are not code of this program */
+static void ids_in_objects(void) {
+    static const uint8_t sig[] = {0x30, 0x82, 0x01, 0x00, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02, 0xA0, 0x81, 0xF2,
+                                  0x30, 0x81, 0xEF, 0x02, 0x01, 0x01, 0x31, 0x0F, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03,
+                                  0x04, 0x02, 0x01, 0x05, 0x00, 0x30, 0x20, 0x06, 0x0A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x04};
+    QS_REQUIRE(setup());
+    for (int k = 0; k < 4; k++) { /* 0: certificates; 1: and a bare OID; 2: a signature with an OID; 3: an OID right behind it */
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus(k < 2 ? "key_rsa.bin" : "pk_plain.bin", &n);
+        QS_REQUIRE(p != NULL);
+        size_t len = n;
+        memset(p + n, 0, 320); /* read_corpus leaves room */
+        if (k == 1) memcpy(p + n + 8, P_OID, sizeof P_OID), len = n + 64;
+        if (k >= 2) {
+            memcpy(p + n, sig, sizeof sig);
+            memcpy(p + n + (k == 2 ? 200 : 260), P_OID, sizeof P_OID);
+            len = n + 320;
+        }
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, len, QS_IMPL_AUTO, &a, &js, &jl));
+        uint32_t oids = 0, sign = 0;
+        for (uint32_t i = 0; i < a.m.n_ev; i++)
+            if (a.m.ev[i].kind == QS_EV_BYTE_PATTERN) oids++, sign += (a.m.ev[i].flags & QS_EVF_CODE_SIGNING_CONTEXT) != 0;
+        const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION);
+        QS_CHECK(oids > 0); /* the evidence stays */
+        QS_CHECK_EQ_U64(sign, k == 2);
+        if (k == 1 || k == 3) QS_CHECK(h != NULL && h->n_ev == 1);
+        else QS_CHECK(h == NULL);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
 }
 
 /* SPEC D36: key_rsa.bin holds two RSA-2048 certificates, an RSA-2048 CNG public blob, an RSA-2048 private key, an
@@ -1114,7 +1182,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

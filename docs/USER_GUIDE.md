@@ -45,6 +45,9 @@ The HTML page starts with **In short**: what was found, how sure that is, and wh
 | code uses it, no path found | REFERENCED | code that was read refers to the evidence |
 | no code found | NO_REFERENCE_FOUND | no such code was found. This is not proof that it is unused |
 
+The name of an algorithm alone is not clear evidence. The program must also hold a function that can use such keys, and its code
+must refer to the name. Identifiers inside a stored certificate or a digital signature do not count as cryptography of the program.
+
 No finding says that the algorithm really runs: QuantumScan never runs a file.
 
 **Protocols.** The report also names TLS, SSH, QUIC, IKE and WireGuard, and checks of signatures, with what has to be updated: the

@@ -27,6 +27,9 @@ PKCS#12 stores as notes; the crypto functions of Go programs, also stripped ones
 cipher suites (as weak evidence); ML-KEM, ML-DSA and SLH-DSA where they are present, with their keys and
 certificates, and whether a certificate with such a key was still signed with RSA or ECDSA.
 
+**Avoids false alarms:** a name alone is not clear evidence without a function that can use such keys, and the contents of stored
+certificates and of digital signatures are not taken for cryptography of the program.
+
 **Shows** how long each certificate stays valid compared with the NIST dates, and the versions of crypto libraries.
 
 **Reports** in the terminal, HTML, JSON, CycloneDX 1.6 and SARIF 2.1.0: call graph, paths from the entry point,
