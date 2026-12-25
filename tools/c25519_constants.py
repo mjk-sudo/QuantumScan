@@ -81,6 +81,8 @@ def entries():
     out.append((420, "hex", "ED25519", "MODERATE", "-", DOM2.hex().upper(),
                 'RFC 8032 section 2 (lines 228-232): dom2 prefix "SigEd25519 no Ed25519 collisions", 32 ASCII '
                 "octets; stored this way by libsodium 1.0.22 crypto_sign/ed25519/ref10/sign.c:14 DOM2PREFIX"))
+    out.append((421, "hex", "ED448", "MODERATE", "-", b"SigEd448".hex().upper(),
+                'RFC 8032 section 2 (line 240): dom4 prefix "SigEd448", hashed by every Ed448 signature'))
     return out
 
 

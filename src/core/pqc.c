@@ -19,6 +19,8 @@ static const qs_pqc_param P521 = {"P-521", "secp521r1", 256, 0, "SP 800-57 Pt1 r
 static const qs_pqc_param C25519 = {"Curve25519", "curve25519", 128, 1, "RFC 7748 Sec. 4.1 (~128-bit level)", NULL};
 static const qs_pqc_param ED25519P = {"edwards25519", "edwards25519", 128, 1,
                                       "RFC 8032 Sec. 1 (Ed25519: around the 128-bit security level)", NULL};
+static const qs_pqc_param C448 = {"Curve448", "curve448", 224, 1, "RFC 7748 Sec. 4.2 (~224-bit level)", NULL};
+static const qs_pqc_param ED448P = {"edwards448", "edwards448", 224, 1, "RFC 8032 Sec. 1 (Ed448: around the 224-bit security level)", NULL};
 
 /* SPEC D48: curves that only a key stored in the file names (evidence field key_curve) */
 static const qs_pqc_param KEY_CURVES[] = {
@@ -32,6 +34,8 @@ static const qs_pqc_param KEY_CURVES[] = {
     {"brainpoolP512r1", "brainpoolP512r1", 256, 0, "SP 800-57 Pt1 r5 Table 2 (f=512+); RFC 5639 brainpoolP512r1", NULL},
     {"brainpoolP512t1", "brainpoolP512t1", 256, 0, "SP 800-57 Pt1 r5 Table 2 (f=512+); RFC 5639 brainpoolP512t1", NULL},
     {"P-224", "secp224r1", 112, 0, "SP 800-57 Pt1 r5 Table 2 (f=224-255); RFC 5480 secp224r1", NULL},
+    {"P-192", "secp192r1", 80, 0, "SP 800-57 Pt1 r5 Table 2 (f=160-223); RFC 5480 secp192r1", "at most"}, /* SPEC D72 */
+    {"SM2", "curveSM2", 128, 0, "SP 800-57 Pt1 r5 Table 2 (f=256-383); RFC 8998 curveSM2", NULL},
 };
 #define N_KEY_CURVES (sizeof KEY_CURVES / sizeof KEY_CURVES[0])
 
@@ -45,12 +49,20 @@ static const qs_pqc_param *param_of(uint64_t rule) {
             if (strcmp(KEY_CURVES[i].name, want) == 0) return &KEY_CURVES[i];
         return c == 1 ? &P256 : c == 2 ? &P384 : c == 3 ? &P521 : c == 9 ? &C25519 : NULL;
     }
+    if (rule >= 250 && rule < 258) return &KEY_CURVES[1 + rule - 250]; /* SPEC D72: the brainpool OIDs, in the table's order */
+    if (rule >= 2130 && rule < 2150) return &KEY_CURVES[N_KEY_CURVES - (rule < 2140 ? 1 : 2)]; /* SPEC D72: SM2, P-192 */
     switch (rule) {
     case 105: case 108: case 212: case 312: return &P256; /* ECDSA_P256 ECDH_P256 secp256r1 */
     case 106: case 109: case 213: case 313: return &P384;
     case 107: case 110: case 214: case 314: return &P521;
     case 240: case 400: case 401: case 402: case 403: case 404: case 405: case 410: case 411: case 2120: return &C25519;
     case 241: case 420: return &ED25519P;
+    case 215: return &KEY_CURVES[9];  /* secp224r1 */
+    case 216: return &KEY_CURVES[10]; /* secp192r1 */
+    case 217: return &KEY_CURVES[0];  /* secp256k1 */
+    case 218: case 219: return &KEY_CURVES[11]; /* SM2 */
+    case 242: return &C448;
+    case 243: case 421: case 2151: case 2152: case 2153: return &ED448P;
     default: return NULL;
     }
 }
@@ -66,12 +78,15 @@ static unsigned role_of(uint64_t rule) {
     case 220: case 221: case 222: case 320: case 321: case 322: /* ecdsa-with-SHA* */
     case 2110: case 2111: case 2112: case 2113: case 2114: case 2115: /* DigestInfo of RSASSA-PKCS1-v1_5 */
     case 241: case 420:                               /* id-Ed25519, Ed25519 dom2 prefix */
+    case 219:                                         /* SM2-with-SM3 */
+    case 243: case 421: case 2151: case 2152: case 2153: /* id-Ed448, Ed448 dom4 prefix, edwards448 */
     case QS_RULE_PQ_KEY:                              /* SPEC D61: here only for what signed the certificate */
         return R_SIG;
     case 201: case 301:                               /* id-RSAES-OAEP (key transport) */
     case 108: case 109: case 110: case 211: case 311: /* ECDH_P*, id-ecDH */
     case 230: case 330:                               /* dhpublicnumber */
     case 240: case 410: case 411: case 2120:          /* id-X25519, X25519 ladder constant */
+    case 242:                                         /* id-X448 */
         return R_KE;
     default: return 0;
     }
@@ -97,6 +112,9 @@ static const alg_info ALGS[] = {
     {"ED25519", "elliptic-curve discrete logarithm", R_SIG, 1, "Table 2 (EdDSA, FIPS 186; RFC 8032)"},
     {"CURVE25519_UNSPECIFIED", "elliptic-curve discrete logarithm", R_SIG | R_KE, 0,
      "Table 2 (EdDSA) if it is Ed25519; X25519 is not named, but OMB M-26-15 Appendix A counts it as quantum-vulnerable"},
+    {"X448", "elliptic-curve discrete logarithm", R_KE, 0,
+     "not named: Table 4 lists Elliptic Curve DH under SP 800-56A; OMB M-26-15 Appendix A counts the asymmetric algorithms it does not name as quantum-vulnerable"},
+    {"ED448", "elliptic-curve discrete logarithm", R_SIG, 1, "Table 2 (EdDSA, FIPS 186; RFC 8032)"},
 };
 
 static const alg_info *alg_lookup(const qs_jv *d, uint32_t n) {
@@ -137,9 +155,10 @@ static void size_param(const char *alg, uint32_t bits, qs_pqc_param *p) {
 /* walk finding f's evidence: parameters found (deduplicated, table order) and roles named */
 static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_param *out, uint32_t max,
                              uint32_t *counts, unsigned *roles) {
-    const qs_pqc_param *order[5 + N_KEY_CURVES] = {&P256, &P384, &P521, &C25519, &ED25519P};
-    uint32_t seen[5 + N_KEY_CURVES] = {0}, n = 0, n_order = 5 + (uint32_t)N_KEY_CURVES, curves = 0;
-    for (uint32_t k = 5; k < n_order; k++) order[k] = &KEY_CURVES[k - 5];
+    enum { FIRST = 7 };
+    const qs_pqc_param *order[FIRST + N_KEY_CURVES] = {&P256, &P384, &P521, &C25519, &ED25519P, &C448, &ED448P};
+    uint32_t seen[FIRST + N_KEY_CURVES] = {0}, n = 0, n_order = FIRST + (uint32_t)N_KEY_CURVES, curves = 0;
+    for (uint32_t k = FIRST; k < n_order; k++) order[k] = &KEY_CURVES[k - FIRST];
     *roles = 0;
     uint32_t evs = qs_jv_get(d, c, "evidence"), fe = qs_jv_get(d, f, "evidence");
     uint32_t at = 0;
@@ -168,6 +187,8 @@ static uint32_t scan_finding(const qs_jv *d, uint32_t c, uint32_t f, qs_pqc_para
         const char *ff = qs_jv_str_is(d, al, "RSA") ? "RSA" : qs_jv_str_is(d, al, "DSA") ? "DSA" : qs_jv_str_is(d, al, "FFDH") ? "DH" : NULL;
         if (qs_jv_str_is(d, al, "ED25519")) cv = &ED25519P; /* SPEC D43: the size names the curve */
         else if (qs_jv_str_is(d, al, "X25519")) cv = &C25519;
+        else if (qs_jv_str_is(d, al, "ED448")) cv = &ED448P;
+        else if (qs_jv_str_is(d, al, "X448")) cv = &C448;
         else if (!ff && !curves) /* a report from before key_curve; its only curves were these */
             cv = bits == 256 ? &P256 : bits == 384 ? &P384 : bits == 521 ? &P521 : NULL;
         if (ff || cv) {

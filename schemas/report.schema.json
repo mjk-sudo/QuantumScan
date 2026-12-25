@@ -269,7 +269,7 @@
               "type": "object", "additionalProperties": false, "required": ["rva", "calls", "algorithm"],
               "properties": { "rva": { "$ref": "#/$defs/u64" }, "calls": { "type": "string", "pattern": "^[ -~]{1,255}$" },
                 "method": { "type": "string", "pattern": "^[ -~]{1,255}$" },
-                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED", "X25519", "ED25519"] },
+                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED", "X25519", "ED25519", "X448", "ED448"] },
                 "key_bits": { "type": "integer", "minimum": 128, "maximum": 65535 } } } }
           }
         },
@@ -284,7 +284,7 @@
               "type": "object", "additionalProperties": false, "required": ["calls", "algorithm", "count", "first_in"],
               "properties": { "calls": { "type": "string", "pattern": "^[ -~]{1,95}$" }, "first_in": { "type": "string", "pattern": "^[ -~]{1,159}$" },
                 "count": { "type": "integer", "minimum": 1 },
-                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED", "X25519", "ED25519"] },
+                "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "DSA", "EC_UNSPECIFIED", "X25519", "ED25519", "X448", "ED448"] },
                 "key_bits": { "type": "integer", "minimum": 112, "maximum": 65535 } } } }
           }
         },
@@ -373,18 +373,20 @@
         "text": { "type": "string" },
         "key_form": { "enum": ["X509_CERTIFICATE", "SPKI", "PKCS1_PUBLIC", "PKCS1_PRIVATE", "PKCS8_PRIVATE", "SEC1_PRIVATE",
                                "CAPI_PUBLIC", "CAPI_PRIVATE", "CNG_PUBLIC", "CNG_PRIVATE",
-                               "PKCS8_ENCRYPTED", "PEM_ENCRYPTED", "PKCS12", "OPENSSH_PRIVATE", "OPENSSH_ENCRYPTED"] },
-        "key_curve": { "description": "SPEC D48; EC keys only", "enum": ["P-224", "P-256", "P-384", "P-521", "secp256k1", "brainpoolP256r1", "brainpoolP256t1", "brainpoolP320r1",
+                               "PKCS8_ENCRYPTED", "PEM_ENCRYPTED", "PKCS12", "OPENSSH_PRIVATE", "OPENSSH_ENCRYPTED",
+                               "PKCS10_REQUEST", "DH_PARAMETERS", "DSA_PRIVATE", "SSH_PUBLIC", "SSH_CERTIFICATE", "PUTTY_PRIVATE", "PUTTY_ENCRYPTED",
+                               "OPENPGP_PUBLIC", "OPENPGP_PRIVATE", "OPENPGP_ENCRYPTED", "JWK_PUBLIC", "JWK_PRIVATE", "WIREGUARD_PUBLIC", "WIREGUARD_PRIVATE"] },
+        "key_curve": { "description": "SPEC D48, D72; EC keys only", "enum": ["P-192", "SM2", "P-224", "P-256", "P-384", "P-521", "secp256k1", "brainpoolP256r1", "brainpoolP256t1", "brainpoolP320r1",
                                "brainpoolP320t1", "brainpoolP384r1", "brainpoolP384t1", "brainpoolP512r1", "brainpoolP512t1"] },
         "cert_signature": { "enum": ["md2WithRSAEncryption", "md5WithRSAEncryption", "sha1WithRSAEncryption", "RSASSA-PSS", "sha256WithRSAEncryption", "sha384WithRSAEncryption", "sha512WithRSAEncryption", "sha224WithRSAEncryption",
-                               "ecdsa-with-SHA1", "ecdsa-with-SHA224", "ecdsa-with-SHA256", "ecdsa-with-SHA384", "ecdsa-with-SHA512", "Ed25519", "Ed448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
+                               "ecdsa-with-SHA1", "ecdsa-with-SHA224", "ecdsa-with-SHA256", "ecdsa-with-SHA384", "ecdsa-with-SHA512", "Ed25519", "Ed448", "SM2-with-SM3", "dsa-with-SHA1", "dsa-with-SHA256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87",
                                "SLH-DSA-SHA2-128s", "SLH-DSA-SHA2-128f", "SLH-DSA-SHA2-192s", "SLH-DSA-SHA2-192f", "SLH-DSA-SHA2-256s", "SLH-DSA-SHA2-256f", "SLH-DSA-SHAKE-128s", "SLH-DSA-SHAKE-128f", "SLH-DSA-SHAKE-192s", "SLH-DSA-SHAKE-192f", "SLH-DSA-SHAKE-256s", "SLH-DSA-SHAKE-256f", "OTHER"] },
         "cert_not_before": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
         "cert_not_after": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
-        "key_encoding": { "enum": ["DER", "PEM", "BLOB"] },
-        "key_algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "DSA", "ML-KEM", "ML-DSA", "SLH-DSA"] },
+        "key_encoding": { "description": "TEXT: SPEC D71", "enum": ["DER", "PEM", "BLOB", "TEXT"] },
+        "key_algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "X448", "ED448", "DSA", "ML-KEM", "ML-DSA", "SLH-DSA"] },
         "key_parameter_set": { "description": "SPEC D61; post-quantum keys, which have no key_bits", "type": "string", "pattern": "^(ML-KEM-(512|768|1024)|ML-DSA-(44|65|87)|SLH-DSA-(SHA2|SHAKE)-(128|192|256)[sf])$" },
-        "key_bits": { "type": "integer", "minimum": 224, "maximum": 16384 },
+        "key_bits": { "type": "integer", "minimum": 192, "maximum": 16384 },
         "sha256": { "$ref": "#/$defs/sha256" }
       },
       "if": { "properties": { "kind": { "const": "KEY_MATERIAL" } } },
@@ -402,7 +404,7 @@
       "required": ["id", "algorithm", "asset_class", "param", "outcome", "strength", "reachability", "runtime", "rule", "evidence"],
       "properties": {
         "id": { "$ref": "#/$defs/u64" },
-        "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "DSA", "CURVE25519_UNSPECIFIED"] },
+        "algorithm": { "enum": ["RSA", "FFDH", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "DSA", "CURVE25519_UNSPECIFIED", "X448", "ED448"] },
         "asset_class": { "enum": ["IMPLEMENTATION", "API_DEPENDENCY", "KEY_MATERIAL", "CERTIFICATE", "PROTOCOL_CONFIG"] },
         "param": { "$ref": "#/$defs/u64" },
         "outcome": { "enum": ["SUPPORTED", "UNRESOLVED", "CONFLICTED"] },
@@ -576,7 +578,8 @@
         "input_path": { "type": ["string", "null"] }, "started_utc": { "type": ["string", "null"] },
         "finished_utc": { "type": ["string", "null"] }, "host": { "type": ["string", "null"] },
         "scanner_impl": { "type": ["string", "null"] }, "duration_ms": { "$ref": "#/$defs/u64" },
-        "db_expiry_checked_utc": { "type": ["string", "null"] }, "worker_exit_code": { "$ref": "#/$defs/u64" }
+        "db_expiry_checked_utc": { "type": ["string", "null"] }, "worker_exit_code": { "$ref": "#/$defs/u64" },
+        "open_for_writing": { "description": "SPEC D70: another program had the file open for writing while it was read", "const": true }
       }
     }
   }

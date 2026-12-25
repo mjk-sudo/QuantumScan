@@ -10,7 +10,7 @@ def o(*a, data=None):
     r = subprocess.run(["openssl", *a], input=data, capture_output=True)
     if r.returncode: raise SystemExit(" ".join(a) + r.stderr.decode(errors="replace"))
     return r.stdout
-EC = [("P-224", 224), ("P-256", 256), ("P-384", 384), ("P-521", 521), ("secp256k1", 256)] + [(f"brainpoolP{b}{k}", b) for b in (256, 320, 384, 512) for k in ("r1", "t1")]
+EC = [("P-192", 192), ("SM2", 256), ("P-224", 224), ("P-256", 256), ("P-384", 384), ("P-521", 521), ("secp256k1", 256)] + [(f"brainpoolP{b}{k}", b) for b in (256, 320, 384, 512) for k in ("r1", "t1")]
 SIGNED = {}                                     # case name -> algorithm that signed a certificate for a post-quantum key
 SET = {}                                        # case name -> post-quantum parameter set
 CURVE = {}                                      # case name -> curve every key of it must carry
@@ -23,7 +23,8 @@ with tempfile.TemporaryDirectory() as d:
             cases[f"{tag}_{n}_pem"] = (txt, {(alg, bits, form, "PEM")})
             cases[f"{tag}_{n}_der"] = (o("pkey", "-pubin", "-outform", "DER", data=txt) if n == "pub" else o("pkcs8", "-topk8", "-nocrypt", "-outform", "DER", "-in", p), {(alg, bits, form, "DER")} if raw else set())
         return p, pub, priv
-    for c, bits in EC:
+    def curve(cb):
+        c, bits = cb
         p, pub, priv = forms("ec" + c, "EC_UNSPECIFIED", bits, o("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:" + c))
         for enc in ("PEM", "DER"):
             cases[f"ec{c}_sec1_{enc}"] = (o("ec", "-in", p, "-outform", enc), {("EC_UNSPECIFIED", bits, "SEC1_PRIVATE", enc)})
@@ -36,14 +37,28 @@ with tempfile.TemporaryDirectory() as d:
         for enc in ("PEM", "DER"):
             cases[f"ec{c}_encrypted_{enc}"] = (o("pkcs8", "-topk8", "-in", p, "-passout", "pass:test", "-outform", enc), {(None, None, "PKCS8_ENCRYPTED", enc)})
         cases[f"ec{c}_oldpem"] = (o("ec", "-in", p, "-aes256", "-passout", "pass:test"), {("EC_UNSPECIFIED", None, "PEM_ENCRYPTED", "PEM")})
-        for n in cases:
+        q, *_ = forms(f"ec{c}_explicit", "EC_UNSPECIFIED", bits, o("ec", "-in", p, "-param_enc", "explicit"))  # SPEC D72: the curve's numbers instead of its name
+        for enc in ("PEM", "DER"):
+            cases[f"ec{c}_explicit_sec1_{enc}"] = (o("ec", "-in", q, "-param_enc", "explicit", "-outform", enc), {("EC_UNSPECIFIED", bits, "SEC1_PRIVATE", enc)})
+        x = bytearray(o("pkey", "-pubin", "-outform", "DER", data=o("ec", "-in", q, "-pubout", "-param_enc", "explicit"))); at = x.index(b"\x04" + bytes([(bits + 7) // 8]))
+        x[at + 6] ^= 1; cases[f"ec{c}_explicit_other"] = (bytes(x), set())                      # another a: a curve without a name
+        for n in list(cases):
             if n.startswith(f"ec{c}_"): CURVE[n] = c
+    pool = ThreadPoolExecutor(8); list(pool.map(curve, EC))
     p, *_ = forms("ed25519", "ED25519", 255, o("genpkey", "-algorithm", "ED25519"), raw=False)
     cases["ed25519_cert"] = (o("req", "-x509", "-key", p, "-subj", "/CN=t"), {("ED25519", 255, "X509_CERTIFICATE", "PEM")})
     forms("x25519", "X25519", 255, o("genpkey", "-algorithm", "X25519"), raw=False)
+    p, *_ = forms("ed448", "ED448", 448, o("genpkey", "-algorithm", "ED448"), raw=False)
+    for enc in ("PEM", "DER"): cases[f"ed448_cert_{enc}"] = (o("req", "-x509", "-key", p, "-subj", "/CN=t", "-outform", enc), {("ED448", 448, "X509_CERTIFICATE", enc)})
+    forms("x448", "X448", 448, o("genpkey", "-algorithm", "X448"), raw=False)
+    for n, a in (("pss", []), ("pss_sha256", ["-pkeyopt", "rsa_pss_keygen_md:sha256", "-pkeyopt", "rsa_pss_keygen_mgf1_md:sha256", "-pkeyopt", "rsa_pss_keygen_saltlen:32"])):
+        p, *_ = forms(n, "RSA", 2048, o("genpkey", "-algorithm", "RSA-PSS", "-pkeyopt", "rsa_keygen_bits:2048", *a))
+        for enc in ("PEM", "DER"): cases[f"{n}_cert_{enc}"] = (o("req", "-x509", "-key", p, "-subj", "/CN=t", "-outform", enc), {("RSA", 2048, "X509_CERTIFICATE", enc)})
     for bits, q in ((1024, 160), (2048, 256)):
         par = os.path.join(d, "par"); open(par, "wb").write(o("genpkey", "-genparam", "-algorithm", "DSA", "-pkeyopt", f"dsa_paramgen_bits:{bits}", "-pkeyopt", f"dsa_paramgen_q_bits:{q}"))
         p, *_ = forms(f"dsa{bits}", "DSA", bits, o("genpkey", "-paramfile", par))
+        for enc in ("PEM", "DER"): cases[f"dsa{bits}_old_{enc}"] = (o("pkey", "-in", p, "-traditional", "-outform", enc), {("DSA", bits, "DSA_PRIVATE", enc)})
+        x = bytearray(cases[f"dsa{bits}_old_DER"][0]); x[-(q // 8):] = b"\xff" * (q // 8); cases[f"dsa{bits}_old_bad"] = (bytes(x), set())  # x above q
         cases[f"dsa{bits}_cert"] = (o("req", "-x509", "-key", p, "-subj", "/CN=t", "-outform", "DER"), {("DSA", bits, "X509_CERTIFICATE", "DER")})
     forms("dh2048", "FFDH", 2048, o("genpkey", "-algorithm", "DH", "-pkeyopt", "group:ffdhe2048"))
     forms("dhx2048", "FFDH", 2048, o("genpkey", "-algorithm", "DHX", "-pkeyopt", "dh_rfc5114:2"))
@@ -71,7 +86,8 @@ with tempfile.TemporaryDirectory() as d:
     def make(s): return s, o("genpkey", "-algorithm", s)
     def self_signed(s): return s, {enc: o("req", "-x509", "-key", os.path.join(d, s + ".pem"), "-subj", "/CN=t", "-days", "9", "-outform", enc) for enc in ("PEM", "DER")}
     with ThreadPoolExecutor(6) as ex: made = list(ex.map(make, kem + dsa + slh))
-    for s, pem in made:
+    def post_quantum(sp):
+        s, pem = sp
         fam = s[:7] if s.startswith("SLH") else s[:6]
         p, pub, priv = forms(s, fam, None, pem, raw=fam == "ML-KEM")
         for fmt in ("seed-only", "priv-only", "seed-priv") if fam != "SLH-DSA" else ():
@@ -89,6 +105,7 @@ with tempfile.TemporaryDirectory() as d:
             for enc in ("PEM", "DER"):
                 n = f"{s}_by_{alg}_{enc}"
                 cases[n] = (o("x509", "-new", "-force_pubkey", pf, "-subj", "/CN=leaf", "-key", os.path.join(d, ca), "-days", "9", "-outform", enc), {(fam, None, "X509_CERTIFICATE", enc)}); SIGNED[n] = alg
+    list(pool.map(post_quantum, made))
     with ThreadPoolExecutor(6) as ex:
         for s, c2 in ex.map(self_signed, dsa + slh):
             for enc, x in c2.items(): cases[f"{s}_cert_{enc}"] = (x, {(s[:7] if s.startswith("SLH") else s[:6], None, "X509_CERTIFICATE", enc)})

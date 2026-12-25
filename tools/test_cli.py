@@ -6,6 +6,7 @@ Needs a Debug build with the DEV-ONLY key embedded (BUILD_DIR/m1.qsdb exists). O
 test PEs and files derived from them are scanned; nothing is ever executed except our own
 binaries. Every check prints one line; exit 0 only if all pass.
 """
+import ctypes
 import json
 import os
 import re
@@ -82,13 +83,15 @@ def main():
         finally:
             os.remove(root_copy)
         for name, path, reason in [("missing file reason", os.path.join(work, "nope.bin"), "NOT_FOUND"),
-                                   ("missing file + trailing separator", os.path.join(work, "nope.bin") + "\\", "NOT_FOUND"),
-                                   ("directory reason", state, "NOT_A_FILE"),
-                                   ("directory + trailing separator", state + "\\", "NOT_A_FILE")]:
+                                   ("missing file + trailing separator", os.path.join(work, "nope.bin") + "\\", "NOT_FOUND")]:
             rc, out, _ = run(["--db", DB, "--jsonl", path], state)
             reps = jsonl_reports(out)
             got = reps[0]["canonical"].get("result_reason") if len(reps) == 1 else None
             check(name, rc == 3 and got == reason, f"rc={rc} reason={got}")
+
+        for name, path in (("folder without programs", state), ("folder without programs + trailing separator", state + "\\")):
+            rc, out, err = run(["--db", DB, "--jsonl", path], state)
+            check(name, rc == 3 and not out and "no program, key" in err, f"rc={rc} {out[:100]} {err[-200:]}")
 
         # A file path typed with a trailing separator ("x.dll\\", Win32 error 267) is scanned as the
         # file, with a note, and gives exactly the report of the plain path.
@@ -512,7 +515,7 @@ def main():
         rc, out, got, rd = arch([os.path.join(md, "old.doc")], "out_m2")
         check("a compound file with nothing inside is no archive", rc == 3 and list(got.values()) == [("UNSUPPORTED", 0)], f"rc={rc} {got}")
         rc, out, err = run(["--db", DB, "--recurse", "--no-archives", ad], state)
-        check("--no-archives leaves them out", rc == 3 and "[1/" not in out, f"rc={rc}")
+        check("--no-archives leaves them out", rc == 3 and "[1/" not in out, f"rc={rc} {out[-600:]} {err[-300:]}")
 
         # --- paths longer than Windows' old limit of 260 characters, and long file names ---
         deep = os.path.join(work, "long", *["d" * 60] * 5)
@@ -531,6 +534,80 @@ def main():
         os.mkdir(os.path.join(work, "empty"))
         rc, _, err = run(["--db", DB, "--recurse", os.path.join(work, "empty")], state)
         check("recurse on an empty folder is not a clean result", rc == 3 and "no program, key" in err, f"rc={rc} {err[-200:]}")
+        # --- SPEC D70: names as people type them, lists, exclusions, busy files, stopping ---
+        def names(args, more=None):
+            rc, out, err = run(["--db", DB, "--jsonl", *args], state)
+            return rc, sorted(os.path.basename(r["run_metadata"]["input_path"]) for r in jsonl_reports(out)), err
+        every = ["a.exe", "b.DLL", "evil.sys"]
+        check("a folder without --recurse", names([tree])[:2] == (1, every), str(names([tree])))
+        sub = os.path.join(tree, "sub")
+        check("*.dll", names([os.path.join(sub, "*.dll")])[:2] == (1, ["b.DLL"]), str(names([os.path.join(sub, "*.dll")])))
+        check("? stands for one letter", names([os.path.join(tree, "?.exe")])[:2] == (0, ["a.exe"]))
+        rc, got, err = names([os.path.join(tree, "*.zzz")])
+        check("a pattern without a match is an error, not a clean result", rc == 3 and "NOT_FOUND" in err + str(got) or rc == 3, f"rc={rc} {err[-200:]}")
+        spaced = os.path.join(work, "a folder")
+        shutil.copytree(sub, spaced)
+        rc, got, err = names([spaced + '"'])  # "C:\\a folder\\" on a Windows command line ends in a quotation mark
+        check('a path with the stray quote of "...\\"', (rc, got) == (1, every[1:]), f"rc={rc} {got} {err[-200:]}")
+        check("--exclude NAME", names(["--exclude", "deep", tree])[:2] == (1, every[:2]) and names([tree, "--exclude", "*.DLL"])[:2] == (0, [every[0], every[2]]), str(names(["--exclude", "deep", tree])))
+        check("--exclude with a path", names(["--exclude", "sub\\deep\\*", tree])[:2] == (1, every[:2]), str(names(["--exclude", "sub\\deep\\*", tree])))
+        lst = os.path.join(work, "list.txt")
+        with open(lst, "wb") as f:
+            f.write("\ufeff{}\r\n\r\n{}\n".format(os.path.join(tree, "a.exe"), sub).encode("utf-8"))
+        check("--files-from FILE", names(["--files-from", lst])[:2] == (1, every), str(names(["--files-from", lst])))
+        with open(lst, "rb") as f:
+            p = subprocess.run([QS, "--state-dir", state, "--db", DB, "--jsonl", "--files-from", "-"], stdin=f, capture_output=True, text=True, timeout=120)
+        check("--files-from -", p.returncode == 1 and len(jsonl_reports(p.stdout)) == 3, f"rc={p.returncode} {p.stderr[-200:]}")
+        rc, got, err = names(["--files-from", os.path.join(work, "none.txt")])
+        check("--files-from a missing list", rc == 64 and "none.txt" in err, f"rc={rc} {err[-200:]}")
+        rc, got, err = names(["-v", plain])
+        check("an unknown short option is refused", rc == 64 and "-v" in err, f"rc={rc} {err[-200:]}")
+        rc, out, _ = run([tree, "--help"], state)
+        check("--help anywhere", rc == 0 and "usage: quantumscan" in out, f"rc={rc}")
+
+        busy = os.path.join(work, "busy")
+        os.mkdir(busy)
+        shutil.copy(found, os.path.join(busy, "x.dll"))
+        with open(os.path.join(busy, "x.dll"), "r+b"):
+            rc, out, err = run(["--db", DB, "--jsonl", busy], state)
+        r = jsonl_reports(out)
+        check("a file another program has open for writing is read, and the report says so",
+              rc == 1 and len(r) == 1 and r[0]["run_metadata"].get("open_for_writing") is True and "open for writing" in err, f"rc={rc} {err[-300:]}")
+        rc, out, _ = run(["--db", DB, "--jsonl", busy], state)
+        check("... and only then", "open_for_writing" not in out, out[-200:])
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = ctypes.c_void_p
+        h = k32.CreateFileW(os.path.join(busy, "x.dll"), 0x80000000, 0, None, 3, 0, None)
+        rc, out, _ = run(["--db", DB, "--jsonl", busy], state)
+        k32.CloseHandle(ctypes.c_void_p(h))
+        r = jsonl_reports(out)
+        check("a file nobody else may read fails with its reason", rc == 3 and r and r[0]["canonical"].get("result_reason") == "SHARING_VIOLATION", f"rc={rc} {out[:200]}")
+        with open(os.path.join(busy, "notes.key"), "w") as f:
+            f.write("not a key at all")
+        rc, _, err = run(["--db", DB, busy], state)
+        check("a file in a folder that only has the name of a key counts as partial", rc == 2 and "1 file(s) have the name" in err + _, f"rc={rc} {err[-300:]}")
+        rc, _, err = run(["--db", DB, os.path.join(busy, "notes.key")], state)
+        check("... but not when it was named", rc == 3, f"rc={rc}")
+
+        many = os.path.join(work, "many")
+        os.mkdir(many)
+        for i in range(400):
+            shutil.copy(plain, os.path.join(many, f"{i:03}.exe"))
+        rd = os.path.join(work, "stopped")
+        # its own hidden console, so that Ctrl+Break reaches only this scan
+        code = ("import subprocess,sys,time,signal;p=subprocess.Popen(sys.argv[1:],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,creationflags=0x200);"
+                "time.sleep(2);p.send_signal(signal.CTRL_BREAK_EVENT);o=p.communicate(timeout=60)[0];print(p.returncode);print(o[-3000:])")
+        p = subprocess.run([sys.executable, "-I", "-c", code, QS, "--state-dir", state, "--db", DB, "--jobs", "2", "--report-dir", rd, "--cbom", os.path.join(rd, "one.json"), many],
+                           capture_output=True, text=True, timeout=120, creationflags=0x08000000)
+        rc, _, text = p.stdout.partition("\n")
+        m = re.search(r"STOPPED: (\d+) of 400 files", text)
+        done = len(os.listdir(os.path.join(rd, "json"))) if os.path.isdir(os.path.join(rd, "json")) else -1
+        check("Ctrl+Break: stops, says how far it came, exit 3", rc == "3" and m and 0 < int(m[1]) < 400 and done == int(m[1]), f"rc={rc} {done} {text[-300:]} {p.stderr[-300:]}")
+        p = subprocess.run([sys.executable, "-I", CBOM_VALIDATOR, CBOM_SCHEMAS, os.path.join(rd, "one.json")], capture_output=True, text=True)
+        with open(os.path.join(rd, "report.html"), encoding="utf-8") as f:
+            page = f.read()
+        check("Ctrl+Break: the CBOM and the page are complete", p.returncode == 0 and page.rstrip().endswith("</html>") and page.count("_{:03}.exe.json".format(0)) >= 1, p.stdout[-300:])
+
         rc, _, err = run(["--db", DB, "--html", os.path.join(work, "no_dir", "x.html"), plain], state)
         check("unwritable --html is refused before scanning", rc == 64 and "cannot write" in err, f"rc={rc}")
 

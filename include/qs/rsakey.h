@@ -51,10 +51,18 @@ typedef enum qs_key_form {
     QS_KEY_SEC1_PRIVATE, /* RFC 5915 */
     QS_KEY_PKCS8_ENCRYPTED, QS_KEY_PEM_ENCRYPTED, QS_KEY_PKCS12, /* SPEC D48: bits = 0 */
     QS_KEY_OPENSSH_PRIVATE, QS_KEY_OPENSSH_ENCRYPTED,          /* SPEC D51: the public half is readable in both */
+    /* SPEC D71 */
+    QS_KEY_PKCS10_REQUEST, QS_KEY_DH_PARAMETERS,               /* RFC 2986; PEM only, no key yet: the group of a server */
+    QS_KEY_DSA_PRIVATE,                                        /* SPEC D72: { 0, p, q, g, y, x }, older than PKCS #8 */
+    QS_KEY_SSH_PUBLIC, QS_KEY_SSH_CERTIFICATE,                 /* text: "type base64", RFC 4716; from here on not DER */
+    QS_KEY_PUTTY_PRIVATE, QS_KEY_PUTTY_ENCRYPTED,
+    QS_KEY_OPENPGP_PUBLIC, QS_KEY_OPENPGP_PRIVATE, QS_KEY_OPENPGP_ENCRYPTED, /* these and the next ones: keytext.h */
+    QS_KEY_JWK_PUBLIC, QS_KEY_JWK_PRIVATE,
+    QS_KEY_WIREGUARD_PUBLIC, QS_KEY_WIREGUARD_PRIVATE,
     QS_KEY_FORM_COUNT_
 } qs_key_form;
 
-#define QS_KEY_PEM 0x100u /* or-ed into the evidence subtype: the object was PEM text */
+#define QS_KEY_PEM 0x100u /* or-ed into the evidence subtype: the object was PEM or other text */
 #define QS_KEY_FORM_MASK 0xFFu
 #define QS_KEY_ALG_SHIFT 9    /* evidence subtype: qs_algorithm - 1 (0 = RSA) above the PEM bit */
 #define QS_KEY_CURVE_SHIFT 16 /* evidence param: size, and above it the curve */
@@ -89,7 +97,15 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
 int qs_key_is_private(uint32_t form); /* readable private key: not the encrypted forms */
 const char *qs_key_curve_name(uint32_t curve); /* "P-256", "secp256k1", ...; "?" when unknown */
 const char *qs_key_form_name(uint32_t form); /* "?" when unknown */
+uint32_t qs_key_curve_find(const uint8_t *oid, uint32_t n, uint32_t *bits); /* the value bytes of an OID; 0: not in the list */
+uint32_t qs_key_curve_bytes(uint32_t curve);
+uint32_t qs_key_modulus_bits(const uint8_t *v, uint64_t n); /* big-endian, no leading zero byte; 0: not a modulus */
+/* base64 from *pos up to the first other character. spaces: white space in between is skipped, also written out as \n.
+ * The number of bytes in out, or QS_B64_BAD (more than cap, wrong padding) */
+#define QS_B64_BAD 0xFFFFFFFFu
+uint32_t qs_b64_text(qs_buf f, uint64_t *pos, uint8_t *out, uint32_t cap, int spaces);
 uint32_t qs_cert_sig_algorithm(uint32_t sig); /* qs_algorithm of a quantum-vulnerable signature; 0: post-quantum or not known */
+uint32_t qs_cert_sig_find(const uint8_t *oid, uint64_t n); /* 0: not one of them */
 const char *qs_cert_sig_name(uint32_t sig); /* "sha256WithRSAEncryption", ...; "OTHER" when not in the list */
 
 #ifdef __cplusplus

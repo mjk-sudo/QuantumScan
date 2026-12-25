@@ -684,8 +684,8 @@ function scope(c) {
 const keyText = e => e.key_bits || e.key_parameter_set ? (e.key_parameter_set || (e.key_algorithm || "RSA") + " " + (e.key_curve ? e.key_curve : e.key_bits + "-bit")) + " " + e.key_form +
   (e.cert_signature ? ", signed with " + e.cert_signature : "") + (e.cert_not_after ? ", valid " + e.cert_not_before.slice(0, 10) + " to " + e.cert_not_after.slice(0, 10) : "") : (e.key_algorithm ? e.key_algorithm + " " : "") + e.key_form;
 const aKey = f => (/^[AEFRX]/.test(f.algorithm) ? "an " : "a ") + f.algorithm + "-" + f.param;
-const ALG_ORDER = ["RSA", "FFDH", "DSA", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "CURVE25519_UNSPECIFIED"];
-const ALG_SHORT = { EC_UNSPECIFIED: "EC (curve)", CURVE25519_UNSPECIFIED: "Curve25519", ED25519: "Ed25519" };
+const ALG_ORDER = ["RSA", "FFDH", "DSA", "ECDH", "ECDSA", "EC_UNSPECIFIED", "X25519", "ED25519", "CURVE25519_UNSPECIFIED", "X448", "ED448"];
+const ALG_SHORT = { EC_UNSPECIFIED: "EC (curve)", CURVE25519_UNSPECIFIED: "Curve25519", ED25519: "Ed25519", ED448: "Ed448" };
 const tip = el("div", { class: "tip", role: "tooltip" });
 document.body.append(tip);
 function hover(node, lines) {

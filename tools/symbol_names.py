@@ -27,6 +27,8 @@ HEADERS = [
     ("wolfssl/**/wolfcrypt/dh.h", "FFDH", r"wc_Dh(Agree|GenerateKeyPair)"),
     ("wolfssl/**/wolfcrypt/curve25519.h", "X25519", r"wc_curve25519_(make_key|shared_secret)"),
     ("wolfssl/**/wolfcrypt/ed25519.h", "ED25519", r"wc_ed25519_(make_key|sign_msg|verify_msg)"),
+    ("wolfssl/**/wolfcrypt/curve448.h", "X448", r"wc_curve448_(make_key|shared_secret)"),
+    ("wolfssl/**/wolfcrypt/ed448.h", "ED448", r"wc_ed448_(make_key|sign_msg|verify_msg)"),
     ("libsodium/**/sodium/crypto_scalarmult_curve25519.h", "X25519", r"crypto_scalarmult_curve25519(_base)?"),
     ("libsodium/**/sodium/crypto_sign_ed25519.h", "ED25519",
      r"crypto_sign_ed25519(_detached|_open|_verify_detached|_keypair|_seed_keypair)?"),
@@ -46,6 +48,8 @@ EXPORTS = [
     ("libhogweed6t64", "ECDSA", r"nettle_(ecc_)?ecdsa_(sign|verify|generate_keypair)"),
     ("libhogweed6t64", "X25519", r"nettle_curve25519_mul(_g)?"),
     ("libhogweed6t64", "ED25519", r"nettle_ed25519_sha512_(sign|verify|public_key)"),
+    ("libhogweed6t64", "X448", r"nettle_curve448_mul(_g)?"),
+    ("libhogweed6t64", "ED448", r"nettle_ed448_shake256_(sign|verify|public_key)"),
     ("libgnutls30t64", "RSA", r"gnutls_(privkey|pubkey|x509_privkey)_(import|export)_rsa_raw2?"),
     ("libgnutls30t64", "DSA", r"gnutls_(privkey|pubkey|x509_privkey)_(import|export)_dsa_raw2?"),
     ("libgnutls30t64", "EC_UNSPECIFIED", r"gnutls_(privkey|pubkey|x509_privkey)_(import|export)_ecc_(raw2?|x962)"),
@@ -65,7 +69,7 @@ CLASSES = [
     ("ECDH", "CryptoPP", "DL_SimpleKeyAgreementDomainBase", ("U", "ECPPoint")), ("FFDH", "CryptoPP", "DL_SimpleKeyAgreementDomainBase", ("V", "Integer")),
     ("X25519", "CryptoPP", "x25519", None), ("ED25519", "CryptoPP", "ed25519PrivateKey", None), ("ED25519", "CryptoPP", "ed25519PublicKey", None),
 ] + [(a, "Botan", f"{c}_{k}Key", None) for a, c in (("RSA", "RSA"), ("DSA", "DSA"), ("FFDH", "DH"), ("ECDH", "ECDH"), ("ECDSA", "ECDSA"),
-                                                     ("X25519", "X25519"), ("ED25519", "Ed25519")) for k in ("Public", "Private")]
+                                                     ("X25519", "X25519"), ("ED25519", "Ed25519"), ("X448", "X448"), ("ED448", "Ed448")) for k in ("Public", "Private")]
 
 
 def exports(root, pkg):
@@ -140,7 +144,7 @@ def main():
     types = {v: w for (k, v), w in cls.items() if k == "ansi"}
     if sys.argv[1] == "add":  # what the DB lacks, with free ids
         have = {p[5] for p in (l.rstrip("\r\n").split("\t") for l in open(sys.argv[3], encoding="utf-8")) if len(p) > 5}
-        i = 3000
+        i = 1 + max(int(l.split("\t")[0]) for l in open(sys.argv[3], encoding="utf-8") if re.match(r"3\d\d\d\t", l))
         for kind, d in (("symbol", want), ("ansi", types)):
             for n in sorted(set(d) - have):
                 print("\t".join([str(i), kind, d[n][0], "MODERATE", "-" if kind == "symbol" else "whole", n, d[n][1]])); i += 1

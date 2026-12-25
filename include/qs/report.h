@@ -46,6 +46,7 @@ typedef struct qs_report_run {   /* run_metadata: never part of canonical */
     const char *db_expiry_checked_utc;
     uint32_t worker_exit_code;
     int has_worker_exit_code;
+    int open_for_writing; /* another program had the input open for writing (SPEC D70) */
 } qs_report_run;
 
 typedef struct qs_report_unpacked { /* SPEC D38: written as canonical "unpacked" when present */

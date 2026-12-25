@@ -76,6 +76,7 @@ add_library(qs_core STATIC
   src/core/zip.c             # members of ZIP archives (SPEC D58)
   src/core/libver.c
   src/core/rsakey.c
+  src/core/keytext.c
   src/core/dataflow.c        # constant arguments of Windows crypto calls (SPEC D42)
   src/core/numscan.c         # numbers of standard curves and groups in every layout (SPEC D62)
   src/core/pqscan.c          # evidence of ML-KEM, ML-DSA, SLH-DSA (SPEC D44)
@@ -179,6 +180,7 @@ qs_add_unit_test(test_scan tests/unit/test_scan.c)
 qs_add_unit_test(test_kernels tests/unit/test_kernels.c)
 qs_add_unit_test(test_der tests/unit/test_der.c)
 qs_add_unit_test(test_rsakey tests/unit/test_rsakey.c)
+qs_add_unit_test(test_keytext tests/unit/test_keytext.c)
 qs_add_unit_test(test_other_files tests/unit/test_other_files.c)
 qs_add_unit_test(test_zip tests/unit/test_zip.c)
 qs_add_unit_test(test_tar tests/unit/test_tar.c)
@@ -273,7 +275,7 @@ target_link_libraries(qs-worker-faulty PRIVATE qs_core)
 file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}/tools/viewer/report-viewer.html" QS_VIEWER_HTML)
 configure_file(src/app/quantumscan.rc.in "${CMAKE_BINARY_DIR}/generated/quantumscan.rc" @ONLY)
 set_property(SOURCE "${CMAKE_BINARY_DIR}/generated/quantumscan.rc" PROPERTY OBJECT_DEPENDS "${QS_VIEWER_HTML}")
-add_executable(quantumscan src/app/controller.c "${CMAKE_BINARY_DIR}/generated/quantumscan.rc")
+add_executable(quantumscan src/app/controller.c src/app/files.c "${CMAKE_BINARY_DIR}/generated/quantumscan.rc")
 target_link_libraries(quantumscan PRIVATE qs_core shell32 ole32 advapi32 bcrypt)
 
 # Release builds (docs/RELEASE.md): the owner's PUBLIC key; the private key is never needed to build.
@@ -349,6 +351,14 @@ if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
       add_test(NAME test_key_forms COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_key_forms.py"
                "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb")
       set_tests_properties(test_key_forms PROPERTIES TIMEOUT 900)
+      # SPEC D71: whole key files as openssl, ssh-keygen and gpg write them
+      find_program(QS_SSH_KEYGEN ssh-keygen)
+      find_program(QS_GPG gpg)
+      if(QS_SSH_KEYGEN AND QS_GPG)
+        add_test(NAME test_key_files COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_key_files.py"
+                 "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb")
+        set_tests_properties(test_key_files PROPERTIES TIMEOUT 600)
+      endif()
     endif()
     # SPEC D50: patterns appended to a program can neither hide its findings nor break the report
     add_test(NAME test_flood COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_flood.py"

@@ -52,7 +52,8 @@ static const struct { const char *cls; uint8_t use, alg; } WATCH[] = {
     {"agreement/DHAgreement", BC, QS_ALG_FFDH}, {"agreement/DHBasicAgreement", BC, QS_ALG_FFDH},
     {"agreement/DHUnifiedAgreement", BC, QS_ALG_FFDH}, {"agreement/ECDHBasicAgreement", BC, QS_ALG_ECDH},
     {"agreement/ECDHCBasicAgreement", BC, QS_ALG_ECDH}, {"agreement/ECDHCUnifiedAgreement", BC, QS_ALG_ECDH},
-    {"agreement/ECDHCStagedAgreement", BC, QS_ALG_ECDH}, {"agreement/X25519Agreement", BC, QS_ALG_X25519},
+    {"agreement/ECDHCStagedAgreement", BC, QS_ALG_ECDH}, {"agreement/X25519Agreement", BC, QS_ALG_X25519}, {"agreement/X448Agreement", BC, QS_ALG_X448}, {"signers/Ed448Signer", BC, QS_ALG_ED448},
+    {"signers/Ed448phSigner", BC, QS_ALG_ED448}, {"generators/Ed448KeyPairGenerator", BC, QS_ALG_ED448}, {"generators/X448KeyPairGenerator", BC, QS_ALG_X448},
     {"generators/RSAKeyPairGenerator", BC, QS_ALG_RSA}, {"generators/DSAKeyPairGenerator", BC, QS_ALG_DSA},
     {"generators/DHKeyPairGenerator", BC, QS_ALG_FFDH}, {"generators/DHBasicKeyPairGenerator", BC, QS_ALG_FFDH},
     {"generators/ECKeyPairGenerator", BC, QS_ALG_EC_UNSPECIFIED}, {"generators/Ed25519KeyPairGenerator", BC, QS_ALG_ED25519},
@@ -66,8 +67,8 @@ uint32_t qs_java_algorithm(const char *sv, const char *name) {
     static const struct { const char *n; uint8_t alg; } KEY[] = {
         {"RSA", QS_ALG_RSA}, {"RSASSA-PSS", QS_ALG_RSA}, {"DSA", QS_ALG_DSA}, {"DiffieHellman", QS_ALG_FFDH}, {"DH", QS_ALG_FFDH},
         {"EC", QS_ALG_EC_UNSPECIFIED}, {"X25519", QS_ALG_X25519}, {"Ed25519", QS_ALG_ED25519},
-        /* two curves, or one that has no name of its own in reports */
-        {"XDH", QS_ALG_EC_UNSPECIFIED}, {"EdDSA", QS_ALG_EC_UNSPECIFIED}, {"X448", QS_ALG_EC_UNSPECIFIED}, {"Ed448", QS_ALG_EC_UNSPECIFIED}};
+        /* two curves */
+        {"XDH", QS_ALG_EC_UNSPECIFIED}, {"EdDSA", QS_ALG_EC_UNSPECIFIED}, {"X448", QS_ALG_X448}, {"Ed448", QS_ALG_ED448}};
     if (strcmp(sv, "Cipher") == 0) {
         size_t n = strcspn(name, "/");
         return n == 3 && _strnicmp(name, "RSA", 3) == 0 ? QS_ALG_RSA : n == 5 && _strnicmp(name, "ECIES", 5) == 0 ? QS_ALG_EC_UNSPECIFIED : 0;

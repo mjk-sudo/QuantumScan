@@ -571,7 +571,8 @@ static void more_curves(void) {
     mk_pub(&o, 2048); /* the curve of one key does not stay for the next */
     QS_REQUIRE(scan(o.b, o.n, k, 4) == 2);
     QS_CHECK(strcmp(qs_key_curve_name(k[0].curve), "P-384") == 0 && k[1].curve == 0 && k[1].alg == QS_ALG_RSA);
-    QS_CHECK(strcmp(qs_key_curve_name(0), "?") == 0 && strcmp(qs_key_curve_name(12), "brainpoolP512t1") == 0 && strcmp(qs_key_curve_name(13), "P-224") == 0 && strcmp(qs_key_curve_name(14), "?") == 0);
+    QS_CHECK(strcmp(qs_key_curve_name(0), "?") == 0 && strcmp(qs_key_curve_name(12), "brainpoolP512t1") == 0 && strcmp(qs_key_curve_name(13), "P-224") == 0 && strcmp(qs_key_curve_name(14), "P-192") == 0 &&
+             strcmp(qs_key_curve_name(15), "SM2") == 0 && strcmp(qs_key_curve_name(16), "?") == 0);
 }
 
 /* arc: after 1.2.840.113549.1; kind 0 = salt + iterations, 1 = PBES2 parameters. The "ciphertext" is filler. */
@@ -910,6 +911,120 @@ static void post_quantum(void) {
     QS_CHECK(scan(x.b, x.n, k, 4) == 1);
 }
 
+/* SPEC D72 */
+static void hex(buf *w, const char *s) {
+    for (; *s; s += 2) {
+        unsigned v = 0;
+        (void)sscanf_s(s, "%2x", &v);
+        w->b[w->n++] = (uint8_t)v;
+    }
+}
+static void hexint(buf *w, const char *s) { /* INTEGER of a number whose top bit is set */
+    static buf v;
+    v.n = 0, put(&v, "\0", 1), hex(&v, s), wrap(w, 0x02, &v);
+}
+static const struct { const char *name; uint32_t bits; const char *oid, *p, *a, *b, *x, *y, *n; } CV[] = {
+        {"P-256", 256, "2A8648CE3D030107",
+         "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFC", "5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B",
+         "6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296", "4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5", "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551"},
+        {"P-192", 192, "2A8648CE3D030101",
+         "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFFFFFFFFFF", "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFFFFFFFFFC", "64210519E59C80E70FA7E9AB72243049FEB8DEECC146B9B1",
+         "188DA80EB03090F67CBF20EB43A18800F4FF0AFD82FF1012", "07192B95FFC8DA78631011ED6B24CDD573F977A11E794811", "FFFFFFFFFFFFFFFFFFFFFFFF99DEF836146BC9B1B4D22831"},
+        {"SM2", 256, "2A811CCF5501822D",
+         "FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFF", "FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFC", "28E9FA9E9D9F5E344D5A9E4BCF6509A7F39789F515AB8F92DDBCBD414D940E93",
+         "32C4AE2C1F1981195F9904466A39C9948FE30BBFF2660BE1715A4589334C74C7", "BC3736A2F4F6779C59BDCEE36B692153D0A9877CC62A474002DF32E52139F0A0", "FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFF7203DF6B21C6052B53BBF40939D54123"}};
+/* RFC 3279 Sec. 2.3.5 ECParameters; bad: which part is changed */
+static void written_out(buf *w, int c, int bad) {
+    static buf t, u, v;
+    t.n = u.n = v.n = 0, put(&t, "\x02\x01\x01", 3);
+    hex(&u, bad == 1 ? "06072A8648CE3D0102" : "06072A8648CE3D0101"), hexint(&u, CV[c].p), wrap(&t, 0x30, &u);
+    u.n = 0, v.n = 0, hex(&v, CV[c].a), v.b[9] ^= bad == 2, wrap(&u, 0x04, &v), v.n = 0, hex(&v, CV[c].b), v.b[9] ^= bad == 3, wrap(&u, 0x04, &v), wrap(&t, 0x30, &u);
+    v.n = 0, put(&v, "\4", 1), hex(&v, CV[c].x), hex(&v, CV[c].y), wrap(&t, 0x04, &v), hexint(&t, CV[c].n), put(&t, "\x02\x01\x01", 3);
+    wrap(w, 0x30, &t);
+}
+static void ec_spki(buf *w, int c, int how, int bad) { /* how 0: the curve's name; 1: written out; 2: SM2 as the algorithm */
+    static buf t, u, v;
+    t.n = u.n = v.n = 0;
+    if (how == 2) v.n = 0, hex(&v, CV[c].oid), wrap(&u, 0x06, &v);
+    else hex(&u, "06072A8648CE3D0201");
+    if (how == 1) written_out(&u, c, bad);
+    else v.n = 0, hex(&v, CV[c].oid), wrap(&u, 0x06, &v);
+    wrap(&t, 0x30, &u), v.n = 0, put(&v, "\0\4", 2), hex(&v, CV[c].x), hex(&v, CV[c].y), wrap(&t, 0x03, &v), wrap(w, 0x30, &t);
+}
+static void written_curves(void) {
+    for (int c = 0; c < 3; c++)
+        for (int how = 0; how < (c == 2 ? 3 : 2); how++) {
+            o.n = 0, ec_spki(&o, c, how, 0), ONE(QS_KEY_SPKI, CV[c].bits, 0, 0, 0, o.n);
+            QS_CHECK(strcmp(qs_key_curve_name(k[0].curve), CV[c].name) == 0 && k[0].alg == QS_ALG_EC_UNSPECIFIED);
+            size_t n = o.n;
+            for (size_t cut = 0; cut < n; cut += 3) QS_CHECK(scan(o.b, cut, k, 4) == 0);
+            for (size_t i = 0; i < n; i++) { /* no changed byte may read outside, or name another curve */
+                o.b[i] ^= 0x21;
+                int q = scan(o.b, n, k, 4);
+                QS_CHECK(q == 0 || k[0].bits == CV[c].bits);
+                o.b[i] ^= 0x21;
+            }
+        }
+    for (int bad = 1; bad < 4; bad++) o.n = 0, ec_spki(&o, 0, 1, bad), NONE();
+}
+static void dsa_old(buf *w, int bad) { /* { 0, p, q, g, y, x } */
+    static buf t;
+    t.n = 0, put(&t, bad == 1 ? "\x02\x01\x01" : "\x02\x01\x00", 3);
+    integer(&t, 2048, 1), integer(&t, bad == 2 ? 152 : 256, 2), integer(&t, bad == 3 ? 2056 : 2040, 3), integer(&t, bad == 4 ? 2056 : 2047, 4), integer(&t, bad == 5 ? 264 : 248, 5);
+    if (bad == 6) put(&t, "\x02\x01\x05", 3);
+    wrap(w, 0x30, &t);
+}
+static void older_forms(void) {
+    o.n = 0, dsa_old(&o, 0), ONE(QS_KEY_DSA_PRIVATE, 2048, 0, 0, 0, o.n);
+    QS_CHECK(k[0].alg == QS_ALG_DSA && qs_key_is_private(k[0].form));
+    d.n = o.n = 0, dsa_old(&d, 0), pem(&o, "DSA PRIVATE KEY", &d, "\n"), ONE(QS_KEY_DSA_PRIVATE, 2048, 1, 0, 0, o.n);
+    for (int bad = 1; bad < 7; bad++) o.n = 0, dsa_old(&o, bad), NONE();
+    /* RSASSA-PSS and RSAES-OAEP keys: the parameters may be there or not; other PKCS #1 algorithms are no keys */
+    for (int alg = 0; alg < 6; alg++) {
+        static const char *const A[] = {"300B06092A864886F70D01010A", "300B06092A864886F70D010107", "300D06092A864886F70D01010A3000", "300B06092A864886F70D01010B", "300D06092A864886F70D01010A0500", "300D06092A864886F70D01010A3001"};
+        static buf t, u;
+        t.n = u.n = o.n = 0, hex(&t, A[alg]), put(&u, "\0", 1), mk_pub(&u, 2048), wrap(&t, 0x03, &u), wrap(&o, 0x30, &t);
+        QS_CHECK(has(QS_KEY_SPKI) == (alg < 3));
+        t.n = u.n = o.n = 0, put(&t, "\x02\x01\x00", 3), hex(&t, A[alg]), mk_priv(&u, 2048), wrap(&t, 0x04, &u), wrap(&o, 0x30, &t);
+        QS_CHECK(has(QS_KEY_PKCS8_PRIVATE) == (alg < 3));
+    }
+    /* a DER file of Diffie-Hellman parameters; not inside other data, not { p, q, g }, not { n, e } */
+    for (int c = 0; c < 6; c++) {
+        d.n = o.n = 0, integer(&d, 2048, 1);
+        if (c == 0 || c == 5) put(&d, "\x02\x01\x02", 3);
+        if (c == 1) integer(&d, 2040, 3), integer(&d, 256, 2);
+        if (c == 2) integer(&d, 256, 2), integer(&d, 2040, 3);
+        if (c == 3) put(&d, "\x02\x02\x01\x02", 4);
+        if (c == 4) put(&d, "\x02\x01\x01", 3);
+        if (c == 5) put(&o, "\0", 1);
+        wrap(&o, 0x30, &d);
+        QS_CHECK(has(QS_KEY_DH_PARAMETERS) == (c < 2));
+    }
+    d.n = o.n = 0, integer(&d, 2048, 1), integer(&d, 256, 2), integer(&d, 2040, 3), x.n = 0, wrap(&x, 0x30, &d), pem(&o, "DH PARAMETERS", &x, "\n"), NONE();
+    /* labels of the other form of the same kind */
+    d.n = o.n = 0, mk_pub(&d, 2048), pem(&o, "PUBLIC KEY", &d, "\n"), ONE(QS_KEY_PKCS1_PUBLIC, 2048, 1, 0, 0, o.n);
+    d.n = o.n = 0, mk_priv(&d, 2048), pem(&o, "PRIVATE KEY", &d, "\n"), ONE(QS_KEY_PKCS1_PRIVATE, 2048, 1, 0, 0, o.n);
+    d.n = o.n = 0, mk_priv(&d, 2048), pem(&o, "PUBLIC KEY", &d, "\n"), NONE();
+    d.n = o.n = 0, mk_pub(&d, 2048), pem(&o, "PRIVATE KEY", &d, "\n"), NONE();
+}
+/* RFC 8410: X448 and Ed448 have keys of 56 and 57 bytes */
+static void curve448(void) {
+    for (int c = 0; c < 4; c++) {
+        static const struct { const char *alg; uint32_t len, bits; uint8_t a; } T[] = {{"300506032B656F", 56, 448, QS_ALG_X448}, {"300506032B6571", 57, 448, QS_ALG_ED448}, {"300506032B656E", 32, 255, QS_ALG_X25519}, {"300506032B6570", 32, 255, QS_ALG_ED25519}};
+        for (int off = -1; off < 2; off++) {
+            static buf t, u;
+            t.n = u.n = d.n = o.n = 0, hex(&t, T[c].alg), put(&u, "\0", 1);
+            for (uint32_t i = 0; i < T[c].len + (uint32_t)off; i++) u.b[u.n++] = (uint8_t)(i + 7);
+            wrap(&t, 0x03, &u), wrap(&d, 0x30, &t), pem(&o, "PUBLIC KEY", &d, "\n");
+            if (off) { NONE(); continue; }
+            ONE(QS_KEY_SPKI, T[c].bits, 1, 0, 0, o.n);
+            QS_CHECK(k[0].alg == T[c].a);
+        }
+    }
+    QS_CHECK(qs_cert_sig_algorithm(qs_cert_sig_find((const uint8_t *)"\x2B\x65\x71", 3)) == QS_ALG_ED448 && qs_cert_sig_find((const uint8_t *)"\x2B\x65\x72", 3) == 0);
+    QS_CHECK(strcmp(qs_cert_sig_name(qs_cert_sig_find((const uint8_t *)"\x2A\x81\x1C\xCF\x55\x01\x83\x75", 8)), "SM2-with-SM3") == 0);
+}
+
 static void names(void) {
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_CNG_PRIVATE), "CNG_PRIVATE") == 0 && strcmp(qs_key_form_name(99), "?") == 0);
     QS_CHECK(strcmp(qs_key_form_name(QS_KEY_X509_CERTIFICATE), "X509_CERTIFICATE") == 0);
@@ -917,4 +1032,4 @@ static void names(void) {
     for (uint32_t i = 0; i < 16; i++) QS_CHECK(qs_key_is_private(i) == priv[i]);
 }
 
-QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(blobs), QS_T(dh_blob), QS_T(ec_der), QS_T(point_limit), QS_T(more_curves), QS_T(encrypted), QS_T(openssh), QS_T(post_quantum), QS_T(names))
+QS_TEST_MAIN(QS_T(forms), QS_T(pem_text), QS_T(signing), QS_T(damaged), QS_T(strict), QS_T(blobs), QS_T(dh_blob), QS_T(ec_der), QS_T(point_limit), QS_T(more_curves), QS_T(encrypted), QS_T(openssh), QS_T(post_quantum), QS_T(written_curves), QS_T(older_forms), QS_T(curve448), QS_T(names))

@@ -227,18 +227,19 @@ static uint16_t bc_named(char *s, int how) {
     static const struct { const char *s; uint16_t alg; } pair[] = {
         {"RSA", QS_ALG_RSA}, {"RSASSA-PSS", QS_ALG_RSA}, {"DSA", QS_ALG_DSA}, {"DH", QS_ALG_FFDH}, {"DIFFIEHELLMAN", QS_ALG_FFDH},
         {"EC", QS_ALG_EC_UNSPECIFIED}, {"ECDH", QS_ALG_ECDH}, {"ECDHC", QS_ALG_ECDH}, {"ECDSA", QS_ALG_ECDSA},
-        {"ED25519", QS_ALG_ED25519}, {"X25519", QS_ALG_X25519}};
+        {"ED25519", QS_ALG_ED25519}, {"X25519", QS_ALG_X25519}, {"ED448", QS_ALG_ED448}, {"X448", QS_ALG_X448}};
     for (char *c = s; *c; c++)
         if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
     if (how == ARG_BC_CIPHER) return strcmp(s, "RSA") == 0 || strncmp(s, "RSA/", 4) == 0 ? QS_ALG_RSA : 0;
     if (how == ARG_BC_SIGNER) {
         if (strcmp(s, "ED25519") == 0 || strcmp(s, "ED25519CTX") == 0 || strcmp(s, "ED25519PH") == 0) return QS_ALG_ED25519;
+        if (strcmp(s, "ED448") == 0 || strcmp(s, "ED448PH") == 0) return QS_ALG_ED448;
         if (strstr(s, "ML-DSA") || strstr(s, "SLH-DSA") || strstr(s, "MLDSA") || strstr(s, "EDDSA")) return 0;
         return strstr(s, "ECDSA") ? QS_ALG_ECDSA : strstr(s, "RSA") ? QS_ALG_RSA : strstr(s, "DSA") ? QS_ALG_DSA : 0;
     }
     for (uint32_t i = 0; i < COUNT(pair); i++)
         if (strcmp(s, pair[i].s) == 0)
-            return how == ARG_BC_PAIR || pair[i].alg == QS_ALG_FFDH || pair[i].alg == QS_ALG_ECDH || pair[i].alg == QS_ALG_X25519 ? pair[i].alg : 0;
+            return how == ARG_BC_PAIR || pair[i].alg == QS_ALG_FFDH || pair[i].alg == QS_ALG_ECDH || pair[i].alg == QS_ALG_X25519 || pair[i].alg == QS_ALG_X448 ? pair[i].alg : 0;
     return 0;
 }
 

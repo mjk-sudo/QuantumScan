@@ -232,7 +232,7 @@ static void canonical(qs_json *j, const qs_model *m, const qs_report_info *in) {
             if (set) qs_json_kstr(j, "key_algorithm", set->algorithm), qs_json_kstr(j, "key_parameter_set", set->set);
             else if (e->param || form == QS_KEY_PEM_ENCRYPTED) qs_json_kstr(j, "key_algorithm", qs_algorithm_name((e->subtype >> QS_KEY_ALG_SHIFT) + 1u));
             qs_json_kstr(j, "key_form", qs_key_form_name(form));
-            qs_json_kstr(j, "key_encoding", e->subtype & QS_KEY_PEM ? "PEM" : form >= QS_KEY_CAPI_PUBLIC && form <= QS_KEY_CNG_PRIVATE ? "BLOB" : "DER");
+            qs_json_kstr(j, "key_encoding", form >= QS_KEY_SSH_PUBLIC ? (e->subtype & QS_KEY_PEM ? "TEXT" : "BLOB") : e->subtype & QS_KEY_PEM ? "PEM" : form >= QS_KEY_CAPI_PUBLIC && form <= QS_KEY_CNG_PRIVATE ? "BLOB" : "DER");
             if (e->param & 0xFFFFu) qs_json_ku64(j, "key_bits", e->param & 0xFFFFu);
             if (curve) qs_json_kstr(j, "key_curve", qs_key_curve_name(curve));
             if (e->cert_sig) qs_json_kstr(j, "cert_signature", qs_cert_sig_name(e->cert_sig));
@@ -345,6 +345,7 @@ void qs_report_write_run_metadata(qs_json *j, const qs_report_run *r) {
     qs_json_ku64(j, "duration_ms", r->duration_ms);
     qs_json_kstr(j, "db_expiry_checked_utc", r->db_expiry_checked_utc);
     if (r->has_worker_exit_code) qs_json_ku64(j, "worker_exit_code", r->worker_exit_code);
+    if (r->open_for_writing) qs_json_kbool(j, "open_for_writing", 1);
     qs_json_obj_end(j);
 }
 

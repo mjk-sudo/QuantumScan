@@ -5,9 +5,11 @@
                                         G on the curve, n * G = infinity, p and n prime, the Montgomery forms
 
 Sources: SP 800-186 (P-224, P-256, P-384, P-521), SEC 2 v2 (secp256k1), RFC 5639 (brainpool), RFC 8032 (edwards25519),
-RFC 3526 and RFC 7919 (DH groups: their common leading bytes), RFC 8017 Sec. 9.2 note 1 (DigestInfo), RFC 7748."""
+RFC 3526 and RFC 7919 (DH groups: their common leading bytes), RFC 8017 Sec. 9.2 note 1 (DigestInfo), RFC 7748;
+SPEC D72: RFC 8998 (curveSM2), SEC 2 v2 (P-192), RFC 8032 (edwards448)."""
 import re, sys
 CURVES = ["P-224", "P-256", "P-384", "P-521", "secp256k1", "brainpoolP256r1", "brainpoolP320r1", "brainpoolP384r1", "brainpoolP512r1"]
+LATER = {"curveSM2": 2130, "P-192": 2140}                         # the first number of their rules
 FIELDS = ["p", "n", "b", "Gx", "Gy", "b*R mod p", "Gx*R mod p", "Gy*R mod p"]
 P25519 = 2**255 - 19
 def prime(n):
@@ -52,6 +54,19 @@ def ed25519():
     if x & 1: x = P25519 - x
     assert (x * x - x2) % P25519 == 0
     return {2091: 2**252 + 27742317777372353535851937790883648493, 2092: d, 2093: x, 2094: 2 * d % P25519, 2095: s}
+def ed448(L=None, x=None, y=None):
+    """The base point and its order (RFC 8032 Sec. 5.2) prove each other: B is on x^2 + y^2 = 1 + d x^2 y^2, d = -39081, and L * B = (0, 1)."""
+    p, d = 2**448 - 2**224 - 1, -39081
+    def plus(P, Q):
+        (a, b), (c, e) = P, Q; t = d * a * c * b * e
+        return (a * e + b * c) * pow(1 + t, -1, p) % p, (b * e - a * c) * pow(1 - t, -1, p) % p
+    assert (x * x + y * y - 1 - d * x * x * y * y) % p == 0 and prime(L) and x and L.bit_length() == 446
+    S, P, k = (0, 1), (x, y), L
+    while k:
+        if k & 1: S = plus(S, P)
+        P = plus(P, P); k >>= 1
+    assert S == (0, 1)
+    return {2151: L, 2152: x, 2153: y}
 def read(dl):
     T = lambda f: open(f"{dl}/{f}", encoding="utf-8", errors="replace").read()
     out = {}
@@ -74,6 +89,16 @@ def read(dl):
         t = bp[bp.index("Curve-ID: " + c):][:2600]
         f = lambda k: h(re.search(r"(?m)^\s+" + k + r"\s*=\s*((?:\s*[0-9A-F]{8,}\s*\n)+)", t)[1])
         out[c] = [f("p"), f("q"), f("B"), f("x"), f("y")]
+    t = T("rfc8998/rfc8998.txt"); t = t[t.index("curveSM2:  A prime field"):]
+    out["curveSM2"] = [h(re.search(r"(?m)^ +" + k + r" +=((?:\s+[0-9A-F]{8})+)$", t)[1]) for k in ("p", "n", "b", "Gx", "Gy")]
+    t = s2[s2.rindex("Recommended Parameters secp192r1"):][:2200]
+    g = w(r"uncompressed form is:\s*G\s*=\s*04", 96)
+    out["P-192"] = [w("p = ", 48), w(r"\bn\s*=\s*", 48), w(r"\bb = ", 48), g >> 192, g % 2**192]
+    t = re.sub(r"\n+[^\n]*\[Page \d+\]\n\f?[^\n]*\n+", "\n", T("rfc8032/rfc8032.txt")); t = t[t.index("p of edwards448 in [RFC7748]"):]
+    t = re.sub(r"\s", "", "".join(m[1] for m in re.finditer(r"(?m)^ *\|[^|\n]*\| ([^|\n]*?) *\|$", t[:2500])))  # the second column, joined
+    b = re.search(r"\(X\(P\),Y\(P\)\)ofedwards448in\[RFC7748\]\(i\.e\.,\((\d+),(\d+)\)\)", t)
+    num448 = (2**446 - int(re.search(r"orderofedwards448in\[RFC7748\]\(i\.e\.,2\^446-(\d+)\)", t)[1]), int(b[1]), int(b[2]))
+    out["ed448"] = num448
     return out, T
 SRC = {**{c: "NIST SP 800-186 Sec. 3.2.1" for c in CURVES[:4]}, "secp256k1": "SEC 2 v2 Sec. 2.4.1", **{c: "RFC 5639 Sec. 3" for c in CURVES[5:]}}
 def runs(v):  # only 32-bit words 0, 1, FFFFFFFE, FFFFFFFF below the top one: also found in tables that are not crypto
@@ -85,6 +110,12 @@ def rows(num):
             if c == "secp256k1" and k in (2, 5): continue            # b = 7 says nothing
             if runs(v): continue                                    # P-224, P-256, P-384, P-521: p looks like a bitmap
             yield 2000 + 10 * i + k, "EC_UNSPECIFIED", v, f"{SRC[c]}: {c} {FIELDS[k]}" + (f", R = 2^{R(p).bit_length() - 1}" if k > 4 else "")
+    for c, at in LATER.items():
+        p, n, b, x, y = num[c]; verify(c, p, n, b, x, y)
+        for k, v in enumerate([p, n, b, x, y] + [q * R(p) % p for q in (b, x, y)]):
+            if not runs(v): yield at + k, "EC_UNSPECIFIED", v, f"{'RFC 8998 Sec. 3.2.1' if at == 2130 else 'SEC 2 v2 Sec. 2.2.2'}: {c} {FIELDS[k]}" + (f", R = 2^{R(p).bit_length() - 1}" if k > 4 else "")
+    for k, v in ed448(*num["ed448"]).items():
+        yield k, "ED448", v, "RFC 8032 Sec. 5.2: edwards448 " + {2151: "L", 2152: "base point x", 2153: "base point y"}[k]
     for k, v in ed25519().items():
         yield k, "CURVE25519_UNSPECIFIED", v, "RFC 8032 Sec. 5.1: edwards25519 " + {2091: "L", 2092: "d", 2093: "base point x", 2094: "2d", 2095: "sqrt(-1)"}[k]
 def main():
@@ -112,10 +143,14 @@ def main():
         num[c] = [g(0) or {"P-224": 2**224 - 2**96 + 1, "P-256": 2**256 - 2**224 + 2**192 + 2**96 - 1,
                            "P-384": 2**384 - 2**128 - 2**96 + 2**32 - 1, "P-521": 2**521 - 1}[c],  # not in the DB: runs()
                   g(1), g(2) or 7, g(3), g(4)]
+    for c, at in LATER.items():
+        g = lambda k: db.get(at + k)
+        num[c] = [g(0) or {"curveSM2": 2**256 - 2**224 - 2**96 + 2**64 - 1, "P-192": 2**192 - 2**64 - 1}[c], g(1), g(2), g(3), g(4)]
+    num["ed448"] = (db.get(2151), db.get(2152), db.get(2153))
     want = {i: v for i, _, v, _ in rows(num)}
-    have = {k: v for k, v in db.items() if k < 2100}
+    have = {k: v for k, v in db.items() if k not in (2100, 2101)}
     assert want == have, sorted(set(want) ^ set(have))
     assert {2100, 2101} <= set(db)
-    print(f"curve_numbers: {len(have)} numbers of {len(CURVES) + 1} curves verified")
+    print(f"curve_numbers: {len(have)} numbers of {len(CURVES) + len(LATER) + 2} curves verified")
     return 0
 if __name__ == "__main__": sys.exit(main())

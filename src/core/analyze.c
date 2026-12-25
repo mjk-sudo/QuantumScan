@@ -17,6 +17,7 @@
 #include "qs/elf_code.h"
 #include "qs/zip.h"
 #include "qs/keystore.h"
+#include "qs/keytext.h"
 #include "qs/rsakey.h"
 #include "qs/pe_tables.h"
 
@@ -289,81 +290,92 @@ static qs_rc elf_symbols(qs_analysis *a, qs_buf f, const qs_elf *elf, const qs_s
 /* SPEC D36, D43: keys and certificates in the file. One finding per (algorithm, kind of asset, private or not,
  * size). Keys that only serve code signing stay evidence (principle 8). */
 typedef struct key_group { uint32_t bits; uint8_t alg, cert, priv; group g; } key_group;
+typedef struct key_groups { key_group *v; uint32_t n, keys; } key_groups;
 
-static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const qs_pe_security *sec, const qs_code_result *code,
-                       int *budget_hit) {
+/* evidence for one key; an addition to its group. *stop: a budget is used up */
+static qs_rc add_key(qs_analysis *a, const qs_pe_security *sec, qs_rsa_key k, key_groups *kg, int *stop) {
     qs_model *m = &a->m;
-    int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0;
-    key_group *kg = NULL;
-    uint32_t n_kg = 0, n_keys = 0;
+    if (++kg->keys > QS_ANALYZE_MAX_KEYS) { *stop = 1; return QS_RC_OK; }
+    qs_evidence ev;
+    memset(&ev, 0, sizeof ev);
+    if (qs_pe_off_to_loc(&a->pe, k.off, &ev.loc) != QS_RC_OK) {
+        ev.loc.file_offset = k.off;
+        ev.loc.validity = QS_LOC_HAS_FILE_OFFSET;
+        ev.loc.section_id = QS_SECTION_NONE;
+    }
+    for (uint32_t c = 0; c < sec->n; c++)
+        if (k.off >= sec->v[c].file_offset && k.off - sec->v[c].file_offset < sec->v[c].length) k.signing = 1;
+    uint8_t priv = (uint8_t)qs_key_is_private(k.form), cert = k.form == QS_KEY_X509_CERTIFICATE;
+    ev.kind = QS_EV_KEY_MATERIAL;
+    ev.subtype = (uint16_t)(k.form | (k.pem ? QS_KEY_PEM : 0) | (k.alg ? k.alg - 1u : 0u) << QS_KEY_ALG_SHIFT);
+    ev.strength = QS_STR_STRONG;
+    ev.rule_id = k.pq ? QS_RULE_PQ_KEY : !k.bits ? QS_RULE_ENCRYPTED_KEY : priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
+    ev.rule_version = 1;
+    ev.length = k.len;
+    ev.param = k.bits | (uint32_t)k.curve << QS_KEY_CURVE_SHIFT | (uint32_t)k.pq << QS_KEY_PQ_SHIFT;
+    ev.has_sha256 = 1;
+    memcpy(ev.sha256, k.sha256, 32);
+    ev.cert_sig = k.sig, ev.not_before = k.not_before, ev.not_after = k.not_after;
+    if (k.signing) ev.flags |= QS_EVF_CODE_SIGNING_CONTEXT;
+    uint32_t idx;
+    qs_rc rc = qs_model_add_evidence(m, &ev, NULL, &idx);
+    if (rc == QS_RC_TOO_LARGE) { *stop = 1; return QS_RC_OK; }
+    if (rc == QS_RC_OK && k.pq && !k.signing) { /* D61: no finding, unless what signed the certificate can be forged */
+        uint32_t it = qs_pq_key_item(k.pq);
+        if (!a->pq.count[it]++) a->pq.first[it] = k.off;
+        k.alg = (uint8_t)qs_cert_sig_algorithm(k.sig);
+    }
+    if (rc != QS_RC_OK || k.signing || (!k.bits && !(k.pq && k.alg))) return rc; /* D48: an encrypted key shows no algorithm and size */
+    uint32_t i = 0;
+    while (i < kg->n && !(kg->v[i].alg == k.alg && kg->v[i].bits == k.bits && kg->v[i].cert == cert && kg->v[i].priv == priv)) i++;
+    if (i == kg->n) {
+        key_group *q = (key_group *)realloc(kg->v, ((size_t)kg->n + 1) * sizeof *q);
+        if (!q) return QS_RC_NO_MEMORY;
+        kg->v = q;
+        memset(&q[i], 0, sizeof q[0]);
+        q[i].alg = k.alg, q[i].bits = k.bits, q[i].cert = cert, q[i].priv = priv;
+        kg->n++;
+    }
+    return group_add(&kg->v[i].g, idx, QS_STR_STRONG) != 0 ? QS_RC_NO_MEMORY : QS_RC_OK;
+}
+
+/* kt: the text formats of the file (SPEC D71), the caller frees them; whole: it is neither a program nor an archive */
+static qs_rc find_keys(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const qs_pe_security *sec, const qs_code_result *code,
+                       int whole, qs_keytext *kt, int *budget_hit) {
+    qs_model *m = &a->m;
+    int use_asm = strcmp(qs_impl_name(impl), "scalar-masm") == 0, stop = 0;
+    key_groups kg = {0};
     qs_rsa_cursor cur = {0};
-    qs_rc rc = QS_RC_OK;
-    while (rc == QS_RC_OK) {
+    qs_rc rc = qs_keytext_scan(f, use_asm, whole, kt);
+    for (uint32_t i = 0; i < kt->n && rc == QS_RC_OK && !stop; i++) rc = add_key(a, sec, kt->k[i], &kg, &stop);
+    if (kt->limited) stop = 1;
+    while (rc == QS_RC_OK && !stop) {
         qs_rsa_key k;
         int found = 0;
         rc = qs_rsa_next(f, use_asm, &cur, &k, &found);
         if (rc != QS_RC_OK || !found) break;
-        if (++n_keys > QS_ANALYZE_MAX_KEYS) { *budget_hit = 1; break; }
-        qs_evidence ev;
-        memset(&ev, 0, sizeof ev);
-        if (qs_pe_off_to_loc(&a->pe, k.off, &ev.loc) != QS_RC_OK) {
-            ev.loc.file_offset = k.off;
-            ev.loc.validity = QS_LOC_HAS_FILE_OFFSET;
-            ev.loc.section_id = QS_SECTION_NONE;
-        }
-        for (uint32_t c = 0; c < sec->n; c++)
-            if (k.off >= sec->v[c].file_offset && k.off - sec->v[c].file_offset < sec->v[c].length) k.signing = 1;
-        uint8_t priv = (uint8_t)qs_key_is_private(k.form), cert = k.form == QS_KEY_X509_CERTIFICATE;
-        ev.kind = QS_EV_KEY_MATERIAL;
-        ev.subtype = (uint16_t)(k.form | (k.pem ? QS_KEY_PEM : 0) | (k.alg ? k.alg - 1u : 0u) << QS_KEY_ALG_SHIFT);
-        ev.strength = QS_STR_STRONG;
-        ev.rule_id = k.pq ? QS_RULE_PQ_KEY : !k.bits ? QS_RULE_ENCRYPTED_KEY : priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
-        ev.rule_version = 1;
-        ev.length = k.len;
-        ev.param = k.bits | (uint32_t)k.curve << QS_KEY_CURVE_SHIFT | (uint32_t)k.pq << QS_KEY_PQ_SHIFT;
-        ev.has_sha256 = 1;
-        memcpy(ev.sha256, k.sha256, 32);
-        ev.cert_sig = k.sig, ev.not_before = k.not_before, ev.not_after = k.not_after;
-        if (k.signing) ev.flags |= QS_EVF_CODE_SIGNING_CONTEXT;
-        uint32_t idx;
-        rc = qs_model_add_evidence(m, &ev, NULL, &idx);
-        if (rc == QS_RC_TOO_LARGE) { *budget_hit = 1; rc = QS_RC_OK; break; }
-        if (rc == QS_RC_OK && k.pq && !k.signing) { /* D61: no finding, unless what signed the certificate can be forged */
-            uint32_t it = qs_pq_key_item(k.pq);
-            if (!a->pq.count[it]++) a->pq.first[it] = k.off;
-            k.alg = (uint8_t)qs_cert_sig_algorithm(k.sig);
-        }
-        if (rc != QS_RC_OK || k.signing || (!k.bits && !(k.pq && k.alg))) continue; /* D48: an encrypted key shows no algorithm and size */
-        uint32_t i = 0;
-        while (i < n_kg && !(kg[i].alg == k.alg && kg[i].bits == k.bits && kg[i].cert == cert && kg[i].priv == priv)) i++;
-        if (i == n_kg) {
-            key_group *q = (key_group *)realloc(kg, ((size_t)n_kg + 1) * sizeof *q);
-            if (!q) { rc = QS_RC_NO_MEMORY; break; }
-            kg = q;
-            memset(&kg[n_kg], 0, sizeof kg[0]);
-            kg[n_kg].alg = k.alg, kg[n_kg].bits = k.bits, kg[n_kg].cert = cert, kg[n_kg++].priv = priv;
-        }
-        if (group_add(&kg[i].g, idx, QS_STR_STRONG) != 0) rc = QS_RC_NO_MEMORY;
+        rc = add_key(a, sec, k, &kg, &stop);
     }
+    if (stop) *budget_hit = 1;
     if (cur.limited) *budget_hit = 1;
-    for (uint32_t i = 0; i < n_kg && rc == QS_RC_OK; i++) {
+    for (uint32_t i = 0; i < kg.n && rc == QS_RC_OK; i++) {
         qs_hypothesis h;
         memset(&h, 0, sizeof h);
-        h.algorithm = kg[i].alg;
-        h.asset_class = (uint16_t)(kg[i].cert ? QS_AC_CERTIFICATE : QS_AC_KEY_MATERIAL);
-        h.param = kg[i].bits;
+        h.algorithm = kg.v[i].alg;
+        h.asset_class = (uint16_t)(kg.v[i].cert ? QS_AC_CERTIFICATE : QS_AC_KEY_MATERIAL);
+        h.param = kg.v[i].bits;
         h.strength = QS_STR_STRONG;
         h.outcome = QS_OUT_SUPPORTED; /* the claim: the file holds a key of this size, not that it is used */
-        rc = reach_of(a, code, kg[i].g.ev, kg[i].g.n, &h.reach);
+        rc = reach_of(a, code, kg.v[i].g.ev, kg.v[i].g.n, &h.reach);
         if (rc != QS_RC_OK) break;
         h.runtime = QS_RT_NOT_TESTED;
-        h.rule_id = !kg[i].bits ? QS_RULE_CERT_SIGNATURE : kg[i].priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
+        h.rule_id = !kg.v[i].bits ? QS_RULE_CERT_SIGNATURE : kg.v[i].priv ? QS_RULE_PRIVATE_KEY : QS_RULE_KEY;
         h.rule_version = 1;
-        rc = qs_model_add_hypothesis(m, &h, kg[i].g.ev, kg[i].g.n, NULL);
+        rc = qs_model_add_hypothesis(m, &h, kg.v[i].g.ev, kg.v[i].g.n, NULL);
         if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
     }
-    for (uint32_t i = 0; i < n_kg; i++) free(kg[i].g.ev);
-    free(kg);
+    for (uint32_t i = 0; i < kg.n; i++) free(kg.v[i].g.ev);
+    free(kg.v);
     return rc;
 }
 
@@ -665,7 +677,12 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         a->have_pq = rc == QS_RC_OK;
         qs_libver_scan(f, &a->libs);
     }
-    if (rc == QS_RC_OK) rc = find_keys(a, f, impl, sec, code, &budget_hit);
+    if (rc == QS_RC_OK) {
+        qs_keytext kt;
+        memset(&kt, 0, sizeof kt);
+        rc = find_keys(a, f, impl, sec, code, 0, &kt, &budget_hit);
+        qs_keytext_free(&kt);
+    }
 
     /* Byte patterns last (SPEC D50): anyone can append any number of them to a file, so they must not use up
      * the budget that calls, imports, metadata and keys need. */
@@ -1048,6 +1065,78 @@ static qs_rc elf_machine_code(qs_analysis *a, qs_buf f, const qs_elf *elf, const
     return rc;
 }
 
+static int cmp_span(const void *a, const void *b) {
+    const qs_keyspan *x = (const qs_keyspan *)a, *y = (const qs_keyspan *)b;
+    return x->off < y->off ? -1 : x->off > y->off;
+}
+
+/* SPEC D56, D64, D71: keys, certificates and key stores. *done = 0: the file is none of these */
+static qs_rc key_file(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const qs_pe_security *sec, int *done) {
+    qs_model *m = &a->m;
+    int limited = 0, binary = 0;
+    qs_keytext kt;
+    memset(&kt, 0, sizeof kt);
+    qs_rc rc = find_keys(a, f, impl, sec, NULL, 1, &kt, &limited);
+    /* what lies outside the objects read: PEM blocks that could not be read, or bytes that are not text */
+    uint32_t blocks = 0, locked = 0, certs = 0, n_span = 0;
+    qs_keyspan *span = rc == QS_RC_OK ? (qs_keyspan *)malloc(((size_t)m->n_ev + kt.n_span + 1) * sizeof *span) : NULL;
+    if (span == NULL) { qs_keytext_free(&kt); return rc == QS_RC_OK ? QS_RC_NO_MEMORY : rc; }
+    for (uint32_t i = 0; i < m->n_ev; i++) {
+        span[n_span].off = m->ev[i].loc.file_offset, span[n_span].end = span[n_span].off + m->ev[i].length, n_span++;
+        locked += m->ev[i].rule_id == QS_RULE_ENCRYPTED_KEY;
+        certs += (m->ev[i].subtype & QS_KEY_FORM_MASK) == QS_KEY_X509_CERTIFICATE;
+    }
+    for (uint32_t i = 0; i < kt.n_span; i++) span[n_span++] = kt.span[i];
+    qsort(span, n_span, sizeof *span, cmp_span);
+    span[n_span].off = span[n_span].end = f.len;
+    uint64_t pos = 0;
+    for (uint32_t i = 0; i <= n_span; i++) {
+        for (; pos < span[i].off; pos++) {
+            uint8_t c = f.ptr[pos];
+            if (c == '-' && span[i].off - pos >= 11 && memcmp(f.ptr + pos, "-----BEGIN ", 11) == 0) blocks++;
+            if ((c < 0x20 && c != '\t' && c != '\r' && c != '\n') || c == 0x7F) binary = 1; /* UTF-8 text is text */
+        }
+        if (span[i].end > pos) pos = span[i].end; /* what a PKCS#12 store holds lies inside it */
+    }
+    free(span);
+    char text[500] = "";
+    int n = 0;
+    const char *what = kt.what;
+    if (kt.bundle) { /* one PKCS #7 structure fills the file: what is not read are its content and certificates of other kinds */
+        if (certs < kt.certs) kt.unread += kt.certs - certs;
+        binary = kt.bundle == 2, what = "PKCS#7 bundle";
+        if (!kt.certs && binary) what = NULL, kt.unread = 0; /* signed data of some other program */
+    }
+    uint32_t unread = kt.unread, no_key = kt.no_key, symmetric = kt.symmetric;
+    qs_keytext_free(&kt);
+    qs_keystore ks;
+    if (!qs_keystore_jks(f, &ks) && m->n_ev == 0 && !what && (blocks + no_key + unread == 0 || binary)) { *done = 0; return QS_RC_OK; }
+    a->format = "KEY_FILE";
+    a->have_pq = 1;
+    if (what) n += snprintf(text + n, sizeof text - (size_t)n, "%s; ", what);
+    if (symmetric) n += snprintf(text + n, sizeof text - (size_t)n, "%u symmetric key(s), which are not public-key cryptography; ", symmetric);
+    if (no_key) n += snprintf(text + n, sizeof text - (size_t)n, "%u block(s) that hold no public key; ", no_key);
+    if (unread) n += snprintf(text + n, sizeof text - (size_t)n, "%u key(s) or part(s) of a kind that is not read; ", unread);
+    if (blocks) n += snprintf(text + n, sizeof text - (size_t)n, "%u PEM block(s) of a kind that is not read; ", blocks);
+    if (locked) n += snprintf(text + n, sizeof text - (size_t)n, "%u encrypted object(s); ", locked);
+    if (binary) n += snprintf(text + n, sizeof text - (size_t)n, "other data in the file was only searched for keys; ");
+    if (n >= 2) text[n - 2] = 0;
+    /* SPEC D64: a key store is described by its own structure. The same certificate can be there twice, so evidence counts them all. */
+    if (ks.kind || (m->n_ev && m->ev[0].loc.file_offset == 0 && (m->ev[0].subtype & QS_KEY_FORM_MASK) == QS_KEY_PKCS12 && !(m->ev[0].subtype & QS_KEY_PEM))) {
+        if (!ks.kind) qs_keystore_pkcs12(f, 0, &ks);
+        n = snprintf(text, sizeof text, "%s key store: %u certificate(s), %u encrypted and %u open private key(s), %u secret key(s)", ks.kind == QS_KS_JKS ? "JKS" : ks.kind == QS_KS_JCEKS ? "JCEKS" : "PKCS#12",
+                     ks.certs, ks.keys, ks.open_keys, ks.secrets);
+        if (ks.locked) n += snprintf(text + n, sizeof text - (size_t)n, ", %u part(s) not read", ks.locked);
+        if (!ks.complete) n += snprintf(text + n, sizeof text - (size_t)n, "; not read to its end");
+        if (certs < ks.certs) n += snprintf(text + n, sizeof text - (size_t)n, "; %u certificate(s) of a kind that is not read", ks.certs - certs);
+        blocks = 0, unread = 0, binary = !ks.complete || certs < ks.certs, locked = ks.keys + ks.secrets + ks.locked;
+    }
+    int partial = blocks || unread || locked || binary || limited || m->truncated;
+    rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
+                               limited || m->truncated ? QS_CR_BUDGET_EXHAUSTED : partial ? QS_CR_OPAQUE : QS_CR_NONE, 0, 0, n ? text : NULL);
+    return rc == QS_RC_OK ? finish(a) : rc;
+}
+
 static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl, int *done) {
     qs_model *m = &a->m;
     qs_pe_security sec;
@@ -1111,51 +1200,7 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const q
         }
         qs_zip_free(&z);
     }
-    int limited = 0, binary = 0;
-    rc = find_keys(a, f, impl, &sec, NULL, &limited);
-    if (rc != QS_RC_OK) return rc;
-    /* what lies outside the objects read: PEM blocks that could not be read, or bytes that are not text */
-    uint32_t blocks = 0, locked = 0;
-    uint64_t pos = 0;
-    for (uint32_t i = 0; i <= m->n_ev; i++) {
-        uint64_t to = i < m->n_ev ? m->ev[i].loc.file_offset : f.len;
-        for (; pos < to; pos++) {
-            uint8_t c = f.ptr[pos];
-            if (c == '-' && to - pos >= 11 && memcmp(f.ptr + pos, "-----BEGIN ", 11) == 0) blocks++;
-            if ((c < 0x20 && c != '\t' && c != '\r' && c != '\n') || c == 0x7F) binary = 1; /* UTF-8 text is text */
-        }
-        if (i < m->n_ev) {
-            uint64_t past = m->ev[i].loc.file_offset + m->ev[i].length;
-            if (past > pos) pos = past; /* what a PKCS#12 store holds lies inside it */
-            locked += m->ev[i].rule_id == QS_RULE_ENCRYPTED_KEY;
-        }
-    }
-    qs_keystore ks;
-    if (!qs_keystore_jks(f, &ks) && m->n_ev == 0 && (blocks == 0 || binary)) { *done = 0; return QS_RC_OK; }
-    a->format = "KEY_FILE";
-    a->have_pq = 1;
-    char text[500] = "";
-    int n = 0;
-    if (blocks) n += snprintf(text, sizeof text, "%u PEM block(s) of a kind that is not read; ", blocks);
-    if (locked) n += snprintf(text + n, sizeof text - (size_t)n, "%u encrypted object(s); ", locked);
-    if (binary) n += snprintf(text + n, sizeof text - (size_t)n, "other data in the file was only searched for keys; ");
-    if (n >= 2) text[n - 2] = 0;
-    /* SPEC D64: a key store is described by its own structure. The same certificate can be there twice, so evidence counts them all. */
-    if (ks.kind || (m->n_ev && m->ev[0].loc.file_offset == 0 && (m->ev[0].subtype & QS_KEY_FORM_MASK) == QS_KEY_PKCS12 && !(m->ev[0].subtype & QS_KEY_PEM))) {
-        if (!ks.kind) qs_keystore_pkcs12(f, 0, &ks);
-        uint32_t read = 0;
-        for (uint32_t i = 0; i < m->n_ev; i++) read += (m->ev[i].subtype & QS_KEY_FORM_MASK) == QS_KEY_X509_CERTIFICATE;
-        n = snprintf(text, sizeof text, "%s key store: %u certificate(s), %u encrypted and %u open private key(s), %u secret key(s)", ks.kind == QS_KS_JKS ? "JKS" : ks.kind == QS_KS_JCEKS ? "JCEKS" : "PKCS#12",
-                     ks.certs, ks.keys, ks.open_keys, ks.secrets);
-        if (ks.locked) n += snprintf(text + n, sizeof text - (size_t)n, ", %u part(s) not read", ks.locked);
-        if (!ks.complete) n += snprintf(text + n, sizeof text - (size_t)n, "; not read to its end");
-        if (read < ks.certs) n += snprintf(text + n, sizeof text - (size_t)n, "; %u certificate(s) of a kind that is not read", ks.certs - read);
-        blocks = 0, binary = !ks.complete || read < ks.certs, locked = ks.keys + ks.secrets + ks.locked;
-    }
-    int partial = blocks || locked || binary || limited || m->truncated;
-    rc = qs_model_add_coverage(m, QS_STAGE_BYTE_SCAN, partial ? QS_COV_PARTIAL : QS_COV_ANALYZED,
-                               limited || m->truncated ? QS_CR_BUDGET_EXHAUSTED : partial ? QS_CR_OPAQUE : QS_CR_NONE, 0, 0, n ? text : NULL);
-    return rc == QS_RC_OK ? finish(a) : rc;
+    return key_file(a, f, impl, &sec, done);
 }
 
 static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, const qs_sigdb *db,

@@ -111,15 +111,21 @@ static uint32_t pkcs1_private(const rd *r, uint64_t pos, uint64_t end, uint64_t 
 /* AlgorithmIdentifier { rsaEncryption, NULL } (RFC 8017 App. A.1) */
 static const uint8_t RSA_ALG[] = {0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x05, 0x00};
 
-static int rsa_alg(const rd *r, uint64_t pos, uint64_t end) {
-    return pos <= end && end - pos >= sizeof RSA_ALG && memcmp(r->p + pos, RSA_ALG, sizeof RSA_ALG) == 0;
+/* the end of an AlgorithmIdentifier of an RSA key, or 0: rsaEncryption, or (RFC 4055 Sec. 1.2, 3.1, 4.1) id-RSASSA-PSS and id-RSAES-OAEP,
+ * whose parameters are a SEQUENCE or absent */
+static uint64_t rsa_alg(const rd *r, uint64_t pos, uint64_t end) {
+    static const uint8_t PKCS1[] = {0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01};
+    tlv s, q;
+    if (pos <= end && end - pos >= sizeof RSA_ALG && memcmp(r->p + pos, RSA_ALG, sizeof RSA_ALG) == 0) return pos + sizeof RSA_ALG;
+    if (!elem(r, pos, end, 0x30, &s) || s.end - s.val < 11 || memcmp(r->p + s.val, PKCS1, sizeof PKCS1) != 0 || (r->p[s.val + 10] != 10 && r->p[s.val + 10] != 7)) return 0;
+    return s.end - s.val == 11 || (elem(r, s.val + 11, s.end, 0x30, &q) && q.end == s.end) ? s.end : 0;
 }
 
 static uint32_t spki(const rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
     tlv s, b;
-    uint64_t e;
-    if (!elem(r, pos, end, 0x30, &s) || !rsa_alg(r, s.val, s.end) ||
-        !elem(r, s.val + sizeof RSA_ALG, s.end, 0x03, &b) || b.end != s.end || b.end == b.val || r->p[b.val] != 0)
+    uint64_t e, at;
+    if (!elem(r, pos, end, 0x30, &s) || (at = rsa_alg(r, s.val, s.end)) == 0 ||
+        !elem(r, at, s.end, 0x03, &b) || b.end != s.end || b.end == b.val || r->p[b.val] != 0)
         return 0;
     uint32_t bits = pkcs1_public(r, b.val + 1, b.end, &e);
     *obj_end = s.end;
@@ -128,9 +134,9 @@ static uint32_t spki(const rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end)
 
 static uint32_t pkcs8_private(const rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
     tlv s, o, a;
-    uint64_t e;
-    if (!elem(r, pos, end, 0x30, &s) || !is_zero_int(r, s.val, s.end) || !rsa_alg(r, s.val + 3, s.end) ||
-        !elem(r, s.val + 3 + sizeof RSA_ALG, s.end, 0x04, &o))
+    uint64_t e, at;
+    if (!elem(r, pos, end, 0x30, &s) || !is_zero_int(r, s.val, s.end) || (at = rsa_alg(r, s.val + 3, s.end)) == 0 ||
+        !elem(r, at, s.end, 0x04, &o))
         return 0;
     if (o.end != s.end && !(elem(r, o.end, s.end, 0xA0, &a) && a.end == s.end)) return 0; /* attributes */
     uint32_t bits = pkcs1_private(r, o.val, o.end, &e);
@@ -201,6 +207,13 @@ static const curve CURVES[] = {
     {224, 28, 5, {0x2B, 0x81, 0x04, 0x00, 0x21}, "P-224",
      {0x00000001u, 0x00000000u, 0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}, {0},
      {0x2355FFB4u, 0x270B3943u, 0xD7BFD8BAu, 0x5044B0B7u, 0xF5413256u, 0x0C04B3ABu, 0xB4050A85u}, 1},
+    /* SPEC D72: P-192 (SEC 2 v2 Sec. 2.2.2; OID: RFC 5480 secp192r1) and curveSM2 (RFC 8998 Sec. 3.2.1; OID: OpenSSL objects.txt) */
+    {192, 24, 8, {0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x01}, "P-192",
+     {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu}, {0},
+     {0xC146B9B1u, 0xFEB8DEECu, 0x72243049u, 0x0FA7E9ABu, 0xE59C80E7u, 0x64210519u}, 1},
+    {256, 32, 8, {0x2A, 0x81, 0x1C, 0xCF, 0x55, 0x01, 0x82, 0x2D}, "SM2",
+     {0xFFFFFFFFu, 0xFFFFFFFFu, 0x00000000u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFEu}, {0},
+     {0x4D940E93u, 0xDDBCBD41u, 0x15AB8F92u, 0xF39789F5u, 0xCF6509A7u, 0x4D5A9E4Bu, 0x9D9F5E34u, 0x28E9FA9Eu}, 1},
 };
 #define N_CURVES (sizeof CURVES / sizeof CURVES[0])
 
@@ -258,8 +271,42 @@ static int ec_point(rd *r, uint64_t at, uint64_t end, const curve *c) {
     return r->whole && end - at == 1ull + c->bytes && (v[0] == 2 || v[0] == 3) && fe_read(x, v + 1, c);
 }
 
+/* RFC 3279 Sec. 2.3.5 ECParameters written out: { 1, { prime-field, p }, { a, b, ... }, G, n, ... }. Passports and some Java software do this.
+ * Only the curves known by name are recognised. */
+static const curve *curve_written_out(const rd *r, uint64_t pos, uint64_t end) {
+    static const uint8_t PRIME_FIELD[] = {0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x01, 0x01};
+    tlv s, f, c, a, b, t;
+    const uint8_t *p;
+    uint64_t n;
+    if (!elem(r, pos, end, 0x30, &s) || s.end != end || !elem(r, s.val, s.end, 0x02, &t) || !elem(r, t.end, s.end, 0x30, &f) || f.end - f.val < sizeof PRIME_FIELD ||
+        memcmp(r->p + f.val, PRIME_FIELD, sizeof PRIME_FIELD) != 0 || !uint_elem(r, f.val + sizeof PRIME_FIELD, f.end, &t, &p, &n) || !elem(r, f.end, s.end, 0x30, &c) ||
+        !elem(r, c.val, c.end, 0x04, &a) || !elem(r, a.end, c.end, 0x04, &b))
+        return NULL;
+    for (size_t i = 0; i < N_CURVES; i++) {
+        const curve *k = &CURVES[i];
+        uint8_t w[3][66] = {{0}}; /* p, a, b */
+        uint32_t bn = k->bytes, borrow = k->minus3 ? 3 : 0;
+        for (uint32_t j = 0; j < bn; j++) {
+            uint32_t at = bn - 1 - j, sh = 8 * (j % 4), v = (k->p[j / 4] >> sh & 255);
+            w[0][at] = (uint8_t)v, w[2][at] = (uint8_t)(k->b[j / 4] >> sh);
+            if (k->minus3) w[1][at] = (uint8_t)(v - borrow), borrow = v < borrow;
+            else w[1][at] = (uint8_t)(k->a[j / 4] >> sh);
+        }
+        int same = n == bn && memcmp(p, w[0], bn) == 0;
+        for (int x = 1; x < 3 && same; x++) { /* field elements; some writers drop leading zeros */
+            const tlv *q = x == 1 ? &a : &b;
+            uint64_t len = q->end - q->val, lead = bn - len;
+            same = len <= bn && memcmp(r->p + q->val, w[x] + lead, (size_t)len) == 0;
+            for (uint64_t z = 0; z < lead && same; z++) same = w[x][z] == 0;
+        }
+        if (same) return k;
+    }
+    return NULL;
+}
+
 static const curve *curve_oid(const rd *r, uint64_t pos, uint64_t end) {
     tlv o;
+    if (pos < end && r->p[pos] == 0x30) return curve_written_out(r, pos, end);
     if (!elem(r, pos, end, 0x06, &o) || o.end != end) return NULL;
     for (size_t i = 0; i < N_CURVES; i++)
         if (o.end - o.val == CURVES[i].oid_len && memcmp(r->p + o.val, CURVES[i].oid, CURVES[i].oid_len) == 0) return &CURVES[i];
@@ -292,7 +339,7 @@ static uint32_t sec1_private(rd *r, uint64_t pos, uint64_t end, const curve *c, 
 }
 
 /* ---- AlgorithmIdentifier of the other key types ---- */
-typedef struct alg_id { uint8_t alg; uint32_t bits; const curve *c; const uint8_t *p; uint64_t n; } alg_id;
+typedef struct alg_id { uint8_t alg, raw; /* raw: length of the key itself */ uint32_t bits; const curve *c; const uint8_t *p; uint64_t n; } alg_id;
 
 /* 1 < v < p, both big-endian without leading zeros */
 static int below(const uint8_t *v, uint64_t n, const uint8_t *p, uint64_t pn) {
@@ -310,14 +357,19 @@ static int other_alg(const rd *r, uint64_t pos, uint64_t end, alg_id *a, uint64_
     const uint8_t *id = r->p + o.val;
     uint64_t n = o.end - o.val;
     *after = s.end;
-    if (n == 3 && id[0] == 0x2B && id[1] == 0x65 && (id[2] == 0x6E || id[2] == 0x70)) { /* RFC 8410 */
-        a->alg = id[2] == 0x6E ? QS_ALG_X25519 : QS_ALG_ED25519, a->bits = 255;
+    if (n == 3 && id[0] == 0x2B && id[1] == 0x65 && id[2] >= 0x6E && id[2] <= 0x71) { /* RFC 8410 Sec. 3 */
+        static const uint8_t A[4] = {QS_ALG_X25519, QS_ALG_X448, QS_ALG_ED25519, QS_ALG_ED448}, LEN[4] = {32, 56, 32, 57}; /* RFC 7748, RFC 8032 */
+        a->alg = A[id[2] - 0x6E], a->raw = LEN[id[2] - 0x6E], a->bits = a->raw == 32 ? 255 : 448;
         return o.end == s.end;
     }
     if (n == sizeof EC && memcmp(id, EC, n) == 0) {
         a->alg = QS_ALG_EC_UNSPECIFIED, a->c = curve_oid(r, o.end, s.end);
         if (a->c) a->bits = a->c->bits;
         return a->c != NULL;
+    }
+    if (n == CURVES[N_CURVES - 1].oid_len && memcmp(id, CURVES[N_CURVES - 1].oid, n) == 0) { /* SM2 as the algorithm, not only as the curve (GmSSL, wolfSSL) */
+        a->alg = QS_ALG_EC_UNSPECIFIED, a->c = &CURVES[N_CURVES - 1], a->bits = a->c->bits;
+        return 1;
     }
     int dsa = n == sizeof DSA && memcmp(id, DSA, n) == 0, dhx = n == sizeof DHX && memcmp(id, DHX, n) == 0;
     if (!dsa && !dhx && !(n == sizeof DH3 && memcmp(id, DH3, n) == 0)) return 0;
@@ -340,7 +392,7 @@ static uint32_t spki_other(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end)
         return 0;
     int ok = a.c ? ec_point(r, b.val + 1, b.end, a.c)
              : a.p ? uint_elem(r, b.val + 1, b.end, &t, &y, &n) && t.end == b.end && below(y, n, a.p, a.n)
-                   : r->whole && b.end - b.val == 33;
+                   : (r->whole || r->in_cert) && b.end - b.val == 1u + a.raw;
     r->alg = a.alg, r->curve = (uint8_t)(a.c ? a.c - CURVES + 1 : 0), *obj_end = s.end;
     return ok ? a.bits : 0;
 }
@@ -355,7 +407,7 @@ static uint32_t pkcs8_other(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end
         return 0;
     int ok = a.c ? sec1_private(r, o.val, o.end, a.c, &e) && e == o.end
              : a.p ? uint_elem(r, o.val, o.end, &t, &x, &n) && t.end == o.end && below(x, n, a.p, a.n)
-                   : r->whole && elem(r, o.val, o.end, 0x04, &t) && t.end == o.end && t.end - t.val == 32;
+                   : r->whole && elem(r, o.val, o.end, 0x04, &t) && t.end == o.end && t.end - t.val == a.raw;
     r->alg = a.alg, *obj_end = s.end;
     return ok ? a.bits : 0;
 }
@@ -451,12 +503,15 @@ static uint32_t pkcs8_pq(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
         return 0;
     uint32_t full = PQ[k - 1].priv, seed = PQ[k - 1].seed;
     const uint8_t *dk = NULL;
+    uint64_t bare = o.end - o.val;
     if (!seed) { /* SLH-DSA: the key itself */
-        if (o.end - o.val != full) return 0;
+        if (bare != full) return 0;
+    } else if (bare == seed || bare == full || bare == full + PQ[k - 1].pub) { /* SPEC D72: the drafts before RFC 9881 and 9935 had no inner structure */
+        dk = bare == seed ? NULL : r->p + o.val;
     } else if (elem(r, o.val, o.end, 0x80, &t)) { /* [0] seed */
         if (t.end != o.end || t.end - t.val != seed) return 0;
     } else if (elem(r, o.val, o.end, 0x04, &t)) {
-        if (t.end != o.end || t.end - t.val != full) return 0;
+        if (t.end != o.end || (t.end - t.val != full && t.end - t.val != full + PQ[k - 1].pub)) return 0; /* the OQS provider: the public key follows */
         dk = r->p + t.val;
     } else {
         if (!elem(r, o.val, o.end, 0x30, &t) || t.end != o.end || !elem(r, t.val, t.end, 0x04, &x) || x.end - x.val != seed ||
@@ -512,8 +567,16 @@ static const struct { uint8_t n; uint8_t oid[9]; const char *name; } SIGS[] = {
     {9, {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 28}, "SLH-DSA-SHAKE-192s"},
     {9, {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 29}, "SLH-DSA-SHAKE-192f"},
     {9, {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 30}, "SLH-DSA-SHAKE-256s"},
-    {9, {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 31}, "SLH-DSA-SHAKE-256f"}};
+    {9, {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 31}, "SLH-DSA-SHAKE-256f"},
+    /* SPEC D72: OpenSSL objects.txt (sm-scheme 501), RFC 3279 Sec. 2.2.2, RFC 5758 Sec. 3.1 */
+    {8, {0x2A, 0x81, 0x1C, 0xCF, 0x55, 1, 0x83, 0x75}, "SM2-with-SM3"}, {7, {0x2A, 0x86, 0x48, 0xCE, 0x38, 4, 3}, "dsa-with-SHA1"},
+    {9, {0x60, 0x86, 0x48, 1, 0x65, 3, 4, 3, 2}, "dsa-with-SHA256"}};
 #define N_SIGS (sizeof SIGS / sizeof SIGS[0])
+uint32_t qs_cert_sig_find(const uint8_t *oid, uint64_t n) {
+    for (uint32_t i = 0; i < N_SIGS; i++)
+        if (n == SIGS[i].n && memcmp(oid, SIGS[i].oid, SIGS[i].n) == 0) return i + 1;
+    return 0;
+}
 
 /* RFC 5280 Sec. 4.1.2.5: UTCTime YYMMDDHHMMSSZ (YY >= 50 is 19YY) or GeneralizedTime YYYYMMDDHHMMSSZ. 0 = not such a time. */
 static uint64_t cert_time(const rd *r, uint64_t pos, uint64_t end, uint64_t *next) {
@@ -554,11 +617,66 @@ static uint32_t certificate(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end
     r->in_cert = 0;
     if (!bits || !elem(r, tbs.end, s.end, 0x30, &t) || !elem(r, t.end, s.end, 0x03, &t) || t.end != s.end) return 0;
     r->sig = (uint8_t)(N_SIGS + 1), r->from = from, r->to = to;
-    if (elem(r, tbs.end, s.end, 0x30, &t) && elem(r, t.val, t.end, 0x06, &t))
-        for (uint32_t i = 0; i < N_SIGS; i++)
-            if (t.end - t.val == SIGS[i].n && memcmp(r->p + t.val, SIGS[i].oid, SIGS[i].n) == 0) r->sig = (uint8_t)(i + 1);
+    if (elem(r, tbs.end, s.end, 0x30, &t) && elem(r, t.val, t.end, 0x06, &t)) {
+        uint32_t i = qs_cert_sig_find(r->p + t.val, t.end - t.val);
+        if (i) r->sig = (uint8_t)i;
+    }
     *obj_end = s.end;
     return bits;
+}
+
+/* RFC 2986 Sec. 4 CertificationRequest { { 0, subject, subjectPKInfo, [0] attributes }, AlgorithmIdentifier, BIT STRING } */
+static uint32_t request(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
+    tlv s, q, t;
+    uint64_t e;
+    if (!elem(r, pos, end, 0x30, &s) || !elem(r, s.val, s.end, 0x30, &q) || !elem(r, q.val, q.end, 0x02, &t) || t.end - t.val != 1 ||
+        !elem(r, t.end, q.end, 0x30, &t))
+        return 0;
+    r->in_cert = 1;
+    uint32_t bits = spki_any(r, t.end, q.end, &e);
+    r->in_cert = 0;
+    if (!bits || (e != q.end && !(elem(r, e, q.end, 0xA0, &t) && t.end == q.end))) return 0;
+    if (!elem(r, q.end, s.end, 0x30, &t) || !elem(r, t.end, s.end, 0x03, &t) || t.end != s.end) return 0;
+    *obj_end = s.end;
+    return bits;
+}
+
+/* The form before PKCS #8 (OpenSSL crypto/dsa/dsa_asn1.c, DSAPrivateKey): { 0, p, q, g, y, x } */
+static uint32_t dsa_private(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
+    tlv s, t;
+    const uint8_t *v[5];
+    uint64_t n[5];
+    if (!elem(r, pos, end, 0x30, &s) || !is_zero_int(r, s.val, s.end)) return 0;
+    uint64_t at = s.val + 3;
+    for (int i = 0; i < 5; i++, at = t.end)
+        if (!uint_elem(r, at, s.end, &t, &v[i], &n[i])) return 0;
+    uint32_t bits = modulus_bits(v[0], n[0]);
+    if (!bits || at != s.end || n[1] < 20 || n[1] > 64 || !(v[1][n[1] - 1] & 1) || !below(v[1], n[1], v[0], n[0]) || /* FIPS 186: q is a prime of 160 to 256 bits */
+        !below(v[2], n[2], v[0], n[0]) || !below(v[3], n[3], v[0], n[0]) || n[4] == 0 || !below(v[4], n[4], v[1], n[1]))
+        return 0;
+    r->alg = QS_ALG_DSA, r->curve = 0, *obj_end = s.end;
+    return bits;
+}
+
+/* PKCS #3 DHParameter { p, g, privateValueLength OPTIONAL } or RFC 3279 Sec. 2.3.3 DomainParameters { p, g, q, ... } */
+static uint32_t dh_parameters(rd *r, uint64_t end) {
+    tlv s, t;
+    const uint8_t *p, *g;
+    uint64_t pn, gn;
+    if (!elem(r, 0, end, 0x30, &s) || s.end != end || !uint_elem(r, s.val, s.end, &t, &p, &pn) || !uint_elem(r, t.end, s.end, &t, &g, &gn) || !below(g, gn, p, pn)) return 0;
+    if (gn >= 20 && gn <= 32 && elem(r, t.end, s.end, 0x02, &t) && t.end == s.end && t.end - t.val > 64) return 0; /* DSA parameters { p, q, g } */
+    while (t.end < s.end)
+        if (!elem(r, t.end, s.end, 0x02, &t) && !elem(r, t.end, s.end, 0x30, &t)) return 0;
+    r->alg = QS_ALG_FFDH, r->curve = 0;
+    return modulus_bits(p, pn);
+}
+
+/* ... as a DER file of its own; inside a program two numbers say too little */
+static uint32_t dh_file(rd *r, uint64_t pos, uint64_t end, uint64_t *obj_end) {
+    *obj_end = end;
+    tlv s, p, g;
+    if (!r->whole || pos || !elem(r, 0, end, 0x30, &s) || !elem(r, s.val, s.end, 0x02, &p) || !elem(r, p.end, s.end, 0x02, &g)) return 0;
+    return g.end - g.val == 1 || g.end - g.val > 64 ? dh_parameters(r, end) : 0; /* 2 or 5; or a number as long as p */
 }
 
 /* RFC 5958 Sec. 3 EncryptedPrivateKeyInfo { AlgorithmIdentifier, OCTET STRING }, with a password-based scheme of
@@ -618,9 +736,9 @@ static uint32_t pkcs1_priv(rd *r, uint64_t pos, uint64_t end, uint64_t *e) { ret
 /* Any of the DER forms at pos; outer forms first, since each contains the inner ones. */
 static uint32_t der_key(rd *r, uint64_t pos, uint64_t end, uint8_t *form, uint64_t *obj_end) {
     static const struct { uint8_t form; uint32_t (*fn)(rd *, uint64_t, uint64_t, uint64_t *); } F[] = {
-        {QS_KEY_X509_CERTIFICATE, certificate}, {QS_KEY_SPKI, spki_any},      {QS_KEY_PKCS1_PUBLIC, pkcs1_pub},
-        {QS_KEY_PKCS8_PRIVATE, pkcs8_any},      {QS_KEY_PKCS1_PRIVATE, pkcs1_priv}, {QS_KEY_SEC1_PRIVATE, sec1_any},
-        {QS_KEY_PKCS8_ENCRYPTED, pkcs8_encrypted}, {QS_KEY_PKCS12, pkcs12}};
+        {QS_KEY_X509_CERTIFICATE, certificate}, {QS_KEY_PKCS10_REQUEST, request}, {QS_KEY_SPKI, spki_any}, {QS_KEY_PKCS1_PUBLIC, pkcs1_pub},
+        {QS_KEY_PKCS8_PRIVATE, pkcs8_any},      {QS_KEY_PKCS1_PRIVATE, pkcs1_priv}, {QS_KEY_SEC1_PRIVATE, sec1_any}, {QS_KEY_DSA_PRIVATE, dsa_private},
+        {QS_KEY_PKCS8_ENCRYPTED, pkcs8_encrypted}, {QS_KEY_PKCS12, pkcs12}, {QS_KEY_DH_PARAMETERS, dh_file}};
     for (size_t i = 0; i < sizeof F / sizeof F[0]; i++) {
         r->alg = QS_ALG_RSA;
         uint32_t bits = F[i].fn(r, pos, end, obj_end);
@@ -705,36 +823,81 @@ static int ssh_uint(sshs v, sshs *u) {
     return 1;
 }
 
+static const char *const SSH_EC[3] = {"nistp256", "nistp384", "nistp521"}; /* the order of CURVES */
+
+/* The key types of RFC 4253 Sec. 6.6, RFC 5656 Sec. 3.1, RFC 8709 Sec. 4 and OpenSSH PROTOCOL.u2f (sk-: the private key is in a
+ * security key). The number of fields after the type; 0: another type. *hw: an sk- type, whose last field is the application. */
+static uint32_t ssh_kind(const sshs *t, uint32_t *ec, int *hw) {
+    static const char SK[] = "@openssh.com";
+    sshs b = *t;
+    *hw = b.n > 3 && memcmp(b.p, "sk-", 3) == 0;
+    if (*hw) {
+        b.p += 3, b.n -= 3;
+        if (b.n > sizeof SK - 1 && memcmp(b.p + b.n - (sizeof SK - 1), SK, sizeof SK - 1) == 0) b.n -= sizeof SK - 1;
+    }
+    *ec = 0;
+    if (ssh_eq(&b, "ssh-ed25519")) return *hw ? 2 : 1;
+    for (uint32_t i = 0; i < 3; i++)
+        if (b.n == 19 && memcmp(b.p, "ecdsa-sha2-", 11) == 0 && memcmp(b.p + 11, SSH_EC[i], 8) == 0) return *ec = i + 1, *hw ? 3 : 2;
+    return *hw ? 0 : ssh_eq(&b, "ssh-rsa") ? 2 : ssh_eq(&b, "ssh-dss") ? 4 : 0;
+}
+
+/* the size of a key of this type with these fields, or 0 */
+static uint32_t ssh_fields(rd *r, const sshs *type, const sshs *f, uint32_t n) {
+    sshs a, b;
+    uint32_t ec;
+    int hw;
+    r->curve = 0, r->pq = 0;
+    if (!n || ssh_kind(type, &ec, &hw) != n) return 0;
+    if (hw && f[n - 1].n == 0) return 0;
+    if (ssh_eq(type, "ssh-rsa")) {
+        r->alg = QS_ALG_RSA;
+        return ssh_uint(f[0], &a) && ssh_uint(f[1], &b) && exponent_ok(a.p, a.n) ? modulus_bits(b.p, b.n) : 0;
+    }
+    if (ssh_eq(type, "ssh-dss")) { /* p, q, g, y */
+        r->alg = QS_ALG_DSA;
+        if (!ssh_uint(f[0], &a)) return 0;
+        for (int i = 1; i < 4; i++)
+            if (!ssh_uint(f[i], &b) || !below(b.p, b.n, a.p, a.n)) return 0;
+        return modulus_bits(a.p, a.n);
+    }
+    if (!ec) {
+        r->alg = QS_ALG_ED25519;
+        return f[0].n == 32 ? 255 : 0;
+    }
+    const curve *c = &CURVES[ec - 1];
+    r->alg = QS_ALG_ECDSA, r->curve = (uint8_t)ec;
+    return ssh_eq(&f[0], SSH_EC[ec - 1]) && f[1].n == 1 + 2 * c->bytes && f[1].p[0] == 4 && on_curve(r, f[1].p + 1, c) ? c->bits : 0;
+}
+
 /* the public key blob: its type, its fields after the type (*n of them), the size */
 static uint32_t ssh_public(rd *r, const sshs *blob, sshs *type, sshs *f, uint32_t *n) {
     uint64_t at = 0;
     if (!ssh_str(blob->p, &at, blob->n, type)) return 0;
     for (*n = 0; at < blob->n; ++*n)
         if (*n == 4 || !ssh_str(blob->p, &at, blob->n, &f[*n])) return 0;
-    sshs a, b;
-    r->curve = 0;
-    if (ssh_eq(type, "ssh-rsa")) {
-        r->alg = QS_ALG_RSA;
-        return *n == 2 && ssh_uint(f[0], &a) && ssh_uint(f[1], &b) && exponent_ok(a.p, a.n) ? modulus_bits(b.p, b.n) : 0;
+    return ssh_fields(r, type, f, *n);
+}
+
+/* OpenSSH PROTOCOL.certkeys: type, nonce, the key's fields, serial, kind, id, principals, validity, options, CA key, signature */
+static uint32_t ssh_certificate(rd *r, const sshs *blob, sshs *type) {
+    static const char SUF[] = "-cert-v01@openssh.com";
+    uint64_t at = 0;
+    sshs x, f[4], base;
+    uint32_t ec, n;
+    int hw;
+    if (!ssh_str(blob->p, &at, blob->n, type) || type->n < sizeof SUF || memcmp(type->p + type->n - (sizeof SUF - 1), SUF, sizeof SUF - 1) != 0) return 0;
+    base = *type, base.n -= (uint32_t)(sizeof SUF - 1);
+    if (!(n = ssh_kind(&base, &ec, &hw)) || !ssh_str(blob->p, &at, blob->n, &x)) return 0;
+    for (uint32_t i = 0; i < n; i++)
+        if (!ssh_str(blob->p, &at, blob->n, &f[i])) return 0;
+    for (uint32_t i = 0; i < 2; i++) { /* a number block, then strings: 12 bytes and 2, 16 bytes and 5 */
+        if (blob->n - at < (i ? 16u : 12u)) return 0;
+        at += i ? 16 : 12;
+        for (uint32_t k = 0; k < (i ? 5u : 2u); k++)
+            if (!ssh_str(blob->p, &at, blob->n, &x)) return 0;
     }
-    if (ssh_eq(type, "ssh-dss")) { /* p, q, g, y */
-        r->alg = QS_ALG_DSA;
-        if (*n != 4 || !ssh_uint(f[0], &a)) return 0;
-        for (int i = 1; i < 4; i++)
-            if (!ssh_uint(f[i], &b) || !below(b.p, b.n, a.p, a.n)) return 0;
-        return modulus_bits(a.p, a.n);
-    }
-    if (ssh_eq(type, "ssh-ed25519")) {
-        r->alg = QS_ALG_ED25519;
-        return *n == 1 && f[0].n == 32 ? 255 : 0;
-    }
-    static const char *const EC[3] = {"nistp256", "nistp384", "nistp521"}; /* the order of CURVES */
-    for (uint32_t i = 0; i < 3; i++) {
-        if (*n != 2 || type->n != 19 || memcmp(type->p, "ecdsa-sha2-", 11) != 0 || memcmp(type->p + 11, EC[i], 8) != 0 || !ssh_eq(&f[0], EC[i])) continue;
-        r->alg = QS_ALG_ECDSA, r->curve = (uint8_t)(i + 1);
-        return f[1].n == 1 + 2 * CURVES[i].bytes && f[1].p[0] == 4 && on_curve(r, f[1].p + 1, &CURVES[i]) ? CURVES[i].bits : 0;
-    }
-    return 0; /* hardware-backed (sk-) and other types */
+    return at == blob->n ? ssh_fields(r, &base, f, n) : 0;
 }
 
 /* PROTOCOL.key; one key, which is all that ssh-keygen writes */
@@ -755,6 +918,9 @@ static uint32_t openssh_key(rd *r, uint64_t len, uint8_t *form) {
         *form = QS_KEY_OPENSSH_ENCRYPTED;
         return cipher.n && ssh_eq(&kdf, "bcrypt") && opt.n >= 8 && len - at <= 16 ? bits : 0;
     }
+    uint32_t ec;
+    int hw;
+    if (ssh_kind(&type, &ec, &hw) && hw) { *form = QS_KEY_SSH_PUBLIC; return bits; } /* the private key is in the security key, only a handle is here */
     *form = QS_KEY_OPENSSH_PRIVATE;
     if (!ssh_eq(&kdf, "none") || opt.n || at != len || memcmp(priv.p, priv.p + 4, 4) != 0) return 0;
     at = 8;
@@ -792,6 +958,134 @@ static int skip_space(qs_buf f, uint64_t *pos) { /* one character of white space
     return 0;
 }
 
+uint32_t qs_b64_text(qs_buf f, uint64_t *pos, uint8_t *out, uint32_t cap, int spaces) {
+    uint32_t acc = 0, nb = 0, n = 0, pad = 0, chars = 0;
+    while (*pos < f.len) {
+        if (spaces && skip_space(f, pos)) continue;
+        uint8_t c = f.ptr[*pos];
+        int v = b64(c);
+        if (v < 0 && c != '=') break;
+        ++*pos, chars++;
+        if (c == '=') { pad++; continue; }
+        if (pad) return QS_B64_BAD;
+        acc = acc << 6 | (uint32_t)v, nb += 6;
+        if (nb >= 8) {
+            if (n == cap) return QS_B64_BAD;
+            nb -= 8;
+            out[n++] = (uint8_t)(acc >> nb);
+        }
+    }
+    return chars % 4 || pad > 2 ? QS_B64_BAD : n;
+}
+
+static uint32_t ssh_blob(const rd *in, const uint8_t *der, uint32_t n, uint8_t *form, sshs *type, rd *r) {
+    sshs blob = {der, n}, f[4];
+    uint32_t cnt;
+    *r = *in, r->p = der, r->whole = 1;
+    if (n == QS_B64_BAD) return 0;
+    *form = QS_KEY_SSH_PUBLIC;
+    uint32_t bits = ssh_public(r, &blob, type, f, &cnt);
+    if (!bits && (bits = ssh_certificate(r, &blob, type)) != 0) *form = QS_KEY_SSH_CERTIFICATE;
+    return bits;
+}
+
+/* "type base64" of .pub, authorized_keys and known_hosts files; pos is the base64 text, which repeats the type */
+static uint32_t ssh_line(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *form, uint64_t *n, uint64_t *start, uint64_t *obj_end) {
+    uint64_t t = pos, te;
+    while (t > 0 && pos - t < 8 && (f.ptr[t - 1] == ' ' || f.ptr[t - 1] == '\t')) t--;
+    te = t;
+    while (t > 0 && te - t < 64) {
+        uint8_t c = f.ptr[t - 1];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '@' || c == '.')) break;
+        t--;
+    }
+    if (te == pos || te - t < 7) return 0;
+    rd r;
+    sshs type;
+    uint32_t len = qs_b64_text(f, &pos, der, PEM_MAX_DER, 0), bits = ssh_blob(in, der, len, form, &type, &r);
+    if (!bits || type.n != te - t || memcmp(type.p, f.ptr + t, type.n) != 0) return 0;
+    in->alg = r.alg, in->curve = r.curve, in->pq = 0;
+    *n = len, *start = t, *obj_end = pos;
+    return bits;
+}
+
+static uint64_t line_end(qs_buf f, uint64_t pos) {
+    while (pos < f.len && f.ptr[pos] != '\n' && f.ptr[pos] != '\r') pos++;
+    return pos;
+}
+static int next_line(qs_buf f, uint64_t *pos) {
+    if (*pos < f.len && f.ptr[*pos] == '\r') ++*pos, *pos += *pos < f.len && f.ptr[*pos] == '\n';
+    else if (*pos < f.len && f.ptr[*pos] == '\n') ++*pos;
+    else return 0;
+    return 1;
+}
+
+/* RFC 4716 Sec. 3: headers "Tag: value", continued after a backslash, then base64 */
+static uint32_t ssh2_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *form, uint64_t *n, uint64_t *obj_end) {
+    if (!lit(f, &pos, "---- BEGIN SSH2 PUBLIC KEY ----") || !next_line(f, &pos)) return 0;
+    for (int h = 0; h < 64; h++) {
+        uint64_t e = line_end(f, pos);
+        if (!memchr(f.ptr + pos, ':', (size_t)(e - pos))) break;
+        while (e > pos && f.ptr[e - 1] == '\\' && next_line(f, &e)) e = line_end(f, e);
+        pos = e;
+        if (!next_line(f, &pos)) return 0;
+    }
+    rd r;
+    sshs type;
+    uint32_t len = qs_b64_text(f, &pos, der, PEM_MAX_DER, 1), bits = ssh_blob(in, der, len, form, &type, &r);
+    if (!bits || !lit(f, &pos, "---- END SSH2 PUBLIC KEY ----")) return 0;
+    in->alg = r.alg, in->curve = r.curve, in->pq = 0;
+    *n = len, *obj_end = pos;
+    return bits;
+}
+
+static uint32_t lines_of(qs_buf f, uint64_t *pos) { /* a decimal number that ends its line; 0: none */
+    uint32_t v = 0;
+    while (*pos < f.len && f.ptr[*pos] >= '0' && f.ptr[*pos] <= '9' && v < 10000) v = v * 10 + (uint32_t)(f.ptr[(*pos)++] - '0');
+    return v < 10000 && next_line(f, pos) ? v : 0;
+}
+
+/* PuTTY manual App. C (PPK): the public blob is that of SSH; the private one may be encrypted */
+static uint32_t putty_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *form, uint64_t *n, uint64_t *obj_end) {
+    if (!lit(f, &pos, "PuTTY-User-Key-File-") || f.len - pos < 3 || (f.ptr[pos] != '2' && f.ptr[pos] != '3')) return 0;
+    pos++;
+    if (!lit(f, &pos, ": ")) return 0;
+    uint64_t ts = pos, te = line_end(f, pos);
+    pos = te;
+    if (!next_line(f, &pos) || !lit(f, &pos, "Encryption: ")) return 0;
+    int open = lit(f, &pos, "none");
+    pos = line_end(f, pos);
+    if (!next_line(f, &pos) || !lit(f, &pos, "Comment: ")) return 0;
+    pos = line_end(f, pos);
+    if (!next_line(f, &pos) || !lit(f, &pos, "Public-Lines: ")) return 0;
+    uint32_t len = 0;
+    for (uint32_t k = lines_of(f, &pos); k; k--) {
+        uint32_t m = qs_b64_text(f, &pos, der + len, PEM_MAX_DER - len, 0);
+        if (m == QS_B64_BAD || !m || !next_line(f, &pos)) return 0;
+        len += m;
+    }
+    rd r;
+    sshs type;
+    uint8_t what;
+    uint32_t bits = ssh_blob(in, der, len, &what, &type, &r);
+    if (!bits || type.n != te - ts || memcmp(type.p, f.ptr + ts, type.n) != 0) return 0;
+    for (int h = 0; h < 8 && !lit(f, &pos, "Private-Lines: "); h++) { /* how the password is used */
+        pos = line_end(f, pos);
+        if (!next_line(f, &pos)) return 0;
+    }
+    uint32_t k = lines_of(f, &pos);
+    if (!k) return 0;
+    for (; k; k--) {
+        uint64_t e = line_end(f, pos);
+        if (e == pos || !next_line(f, &e)) return 0;
+        pos = e;
+    }
+    if (!lit(f, &pos, "Private-MAC: ")) return 0;
+    in->alg = r.alg, in->curve = r.curve, in->pq = 0;
+    *form = open ? QS_KEY_PUTTY_PRIVATE : QS_KEY_PUTTY_ENCRYPTED, *n = len, *obj_end = line_end(f, pos);
+    return bits;
+}
+
 /* RFC 1421 Sec. 4.6.1.1, 4.6.1.3 header of an encrypted OpenSSL key: "Proc-Type: 4,ENCRYPTED", "DEK-Info: cipher,IV".
  * 1 = there is one, 0 = none, -1 = damaged */
 static int dek_info(qs_buf f, uint64_t *pos) {
@@ -812,6 +1106,12 @@ static int dek_info(qs_buf f, uint64_t *pos) {
     return iv >= 16 && skip_space(f, pos) ? 1 : -1;
 }
 
+/* Programs mix up the labels of the forms of a private key, and of a public key; OpenSSL reads such files too */
+static int same_side(uint32_t a, uint32_t b) {
+    int pub_a = a == QS_KEY_SPKI || a == QS_KEY_PKCS1_PUBLIC, pub_b = b == QS_KEY_SPKI || b == QS_KEY_PKCS1_PUBLIC;
+    return a == b || (qs_key_is_private(a) && qs_key_is_private(b)) || (pub_a && pub_b);
+}
+
 /* -----BEGIN label----- base64 -----END label-----. Line breaks may be written as the two characters
  * \n or \r (text inside a script or JSON string). */
 static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *form,
@@ -820,31 +1120,21 @@ static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *f
         {"CERTIFICATE-----", QS_KEY_X509_CERTIFICATE}, {"PUBLIC KEY-----", QS_KEY_SPKI},
         {"RSA PUBLIC KEY-----", QS_KEY_PKCS1_PUBLIC},  {"RSA PRIVATE KEY-----", QS_KEY_PKCS1_PRIVATE, QS_ALG_RSA},
         {"PRIVATE KEY-----", QS_KEY_PKCS8_PRIVATE},    {"EC PRIVATE KEY-----", QS_KEY_SEC1_PRIVATE, QS_ALG_EC_UNSPECIFIED},
-        {"DSA PRIVATE KEY-----", 0, QS_ALG_DSA},       {"ENCRYPTED PRIVATE KEY-----", QS_KEY_PKCS8_ENCRYPTED},
-        {"OPENSSH PRIVATE KEY-----", QS_KEY_OPENSSH_PRIVATE},
-        {"TRUSTED CERTIFICATE-----", QS_KEY_X509_CERTIFICATE}}; /* OpenSSL: the certificate, then its trust settings */
+        {"SM2 PRIVATE KEY-----", QS_KEY_SEC1_PRIVATE, QS_ALG_EC_UNSPECIFIED}, /* OpenSSL */
+        {"DSA PRIVATE KEY-----", QS_KEY_DSA_PRIVATE, QS_ALG_DSA},       {"ENCRYPTED PRIVATE KEY-----", QS_KEY_PKCS8_ENCRYPTED},
+        {"OPENSSH PRIVATE KEY-----", QS_KEY_OPENSSH_PRIVATE}, {"EDDSA PRIVATE KEY-----", QS_KEY_PKCS8_PRIVATE}, /* wolfSSL */
+        {"TRUSTED CERTIFICATE-----", QS_KEY_X509_CERTIFICATE}, /* OpenSSL: the certificate, then its trust settings */
+        {"CERTIFICATE REQUEST-----", QS_KEY_PKCS10_REQUEST}, {"NEW CERTIFICATE REQUEST-----", QS_KEY_PKCS10_REQUEST}, /* RFC 7468 Sec. 7 */
+        {"X509 CERTIFICATE-----", QS_KEY_X509_CERTIFICATE}, {"X.509 CERTIFICATE-----", QS_KEY_X509_CERTIFICATE}, /* RFC 7468 Sec. 5.1 */
+        {"DH PARAMETERS-----", QS_KEY_DH_PARAMETERS}, {"X9.42 DH PARAMETERS-----", QS_KEY_DH_PARAMETERS}};
     if (!lit(f, &pos, "-----BEGIN ")) return 0;
     size_t l = 0;
     while (l < sizeof L / sizeof L[0] && !lit(f, &pos, L[l].label)) l++;
     if (l == sizeof L / sizeof L[0]) return 0;
     int enc = L[l].enc_alg ? dek_info(f, &pos) : 0;
     if (enc < 0) return 0;
-    uint32_t acc = 0, nb = 0, n = 0, pad = 0, chars = 0;
-    for (; pos < f.len && f.ptr[pos] != '-'; pos++) {
-        if (skip_space(f, &pos)) { pos--; continue; }
-        uint8_t c = f.ptr[pos];
-        chars++;
-        if (c == '=') { pad++; continue; }
-        int v = b64(c);
-        if (v < 0 || pad) return 0;
-        acc = acc << 6 | (uint32_t)v, nb += 6;
-        if (nb >= 8) {
-            if (n == PEM_MAX_DER) return 0;
-            nb -= 8;
-            der[n++] = (uint8_t)(acc >> nb);
-        }
-    }
-    if (chars % 4 || pad > 2 || !lit(f, &pos, "-----END ") || !lit(f, &pos, L[l].label)) return 0;
+    uint32_t n = qs_b64_text(f, &pos, der, PEM_MAX_DER, 1);
+    if (n == QS_B64_BAD || !lit(f, &pos, "-----END ") || !lit(f, &pos, L[l].label)) return 0;
     if (enc) { /* the label names the algorithm; block ciphers of 8 or 16 bytes */
         if (n < 32 || n % 8) return 0;
         in->alg = L[l].enc_alg, in->curve = 0;
@@ -855,12 +1145,14 @@ static uint32_t pem_key(qs_buf f, uint64_t pos, rd *in, uint8_t *der, uint8_t *f
     r.p = der, r.whole = 1;
     uint64_t e = n;
     int ssh = L[l].form == QS_KEY_OPENSSH_PRIVATE;
-    uint32_t bits = ssh ? openssh_key(&r, n, form) : der_key(&r, 0, n, form, &e);
+    uint32_t bits = ssh ? openssh_key(&r, n, form) : 0;
+    if (L[l].form == QS_KEY_DH_PARAMETERS) bits = dh_parameters(&r, n), *form = QS_KEY_DH_PARAMETERS;
+    else if (!ssh) bits = der_key(&r, 0, n, form, &e);
     if (bits && e < n && L[l].label[0] == 'T') {
         tlv aux;
         if (elem(&r, e, n, 0x30, &aux) && aux.end == n) n = (uint32_t)e; /* the hash is of the certificate alone */
     }
-    if (!bits || e != n || (!ssh && *form != L[l].form)) return 0;
+    if (!bits || e != n || (!ssh && !same_side(*form, L[l].form))) return 0;
     in->alg = r.alg, in->curve = r.curve, in->pq = r.pq, in->sig = r.sig, in->from = r.from, in->to = r.to;
     *der_len = n, *obj_end = pos;
     return bits;
@@ -873,7 +1165,7 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
     *found = 0;
     for (uint64_t i = c->pos; i < f.len; i++) {
         uint8_t b = f.ptr[i];
-        if (b != 0x30 && b != 'R' && b != '-' && b != 'E' && b != 'D') continue;
+        if (b != 0x30 && b != 'R' && b != '-' && b != 'E' && b != 'D' && b != 'A' && b != 'P') continue;
         uint64_t end = 0, start = i, dn = 0;
         uint32_t bits = 0;
         int sn = 0;
@@ -904,8 +1196,18 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
             bits = f.ptr[i + 3] == '3' ? 0 : capi_blob(f, i, &k->form, &end, &sn);
             if (bits) start = i - 8;
             else bits = cng_blob(f, i, &k->form, &end);
+        } else if (b == 'A') {
+            if (f.len - i < 40 || f.ptr[i + 1] != 'A' || f.ptr[i + 2] != 'A' || f.ptr[i + 3] != 'A') continue; /* the blob starts with a length below 256 */
+            bits = ssh_line(f, i, &r, der, &k->form, &dn, &start, &end);
+            k->pem = bits != 0;
+        } else if (b == 'P') {
+            if (f.len - i < 100 || f.ptr[i + 1] != 'u' || f.ptr[i + 2] != 'T') continue;
+            bits = putty_key(f, i, &r, der, &k->form, &dn, &end);
+            k->pem = bits != 0;
         } else {
+            if (f.len - i < 40 || f.ptr[i + 1] != '-') continue;
             bits = pem_key(f, i, &r, der, &k->form, &dn, &end);
+            if (!bits) bits = ssh2_key(f, i, &r, der, &k->form, &dn, &end);
             k->pem = bits != 0;
         }
     accepted:
@@ -923,21 +1225,32 @@ qs_rc qs_rsa_next(qs_buf f, int use_asm, qs_rsa_cursor *c, qs_rsa_key *k, int *f
 
 int qs_key_is_private(uint32_t form) {
     return form == QS_KEY_PKCS1_PRIVATE || form == QS_KEY_PKCS8_PRIVATE || form == QS_KEY_CAPI_PRIVATE || form == QS_KEY_CNG_PRIVATE ||
-           form == QS_KEY_SEC1_PRIVATE || form == QS_KEY_OPENSSH_PRIVATE;
+           form == QS_KEY_SEC1_PRIVATE || form == QS_KEY_DSA_PRIVATE || form == QS_KEY_OPENSSH_PRIVATE || form == QS_KEY_PUTTY_PRIVATE || form == QS_KEY_OPENPGP_PRIVATE ||
+           form == QS_KEY_JWK_PRIVATE || form == QS_KEY_WIREGUARD_PRIVATE;
 }
 
 uint32_t qs_cert_sig_algorithm(uint32_t sig) {
     const char *s = qs_cert_sig_name(sig);
-    return strstr(s, "RSA") ? QS_ALG_RSA : strncmp(s, "ecdsa", 5) == 0 ? QS_ALG_ECDSA : strcmp(s, "Ed25519") == 0 ? QS_ALG_ED25519 : 0;
+    return strstr(s, "RSA") ? QS_ALG_RSA : strncmp(s, "ecdsa", 5) == 0 ? QS_ALG_ECDSA : strncmp(s, "dsa", 3) == 0 ? QS_ALG_DSA : strncmp(s, "SM2", 3) == 0 ? QS_ALG_EC_UNSPECIFIED : strcmp(s, "Ed25519") == 0 ? QS_ALG_ED25519 : strcmp(s, "Ed448") == 0 ? QS_ALG_ED448 : 0;
 }
 
 const char *qs_cert_sig_name(uint32_t sig) { return sig && sig <= N_SIGS ? SIGS[sig - 1].name : "OTHER"; }
+
+uint32_t qs_key_curve_find(const uint8_t *oid, uint32_t n, uint32_t *bits) {
+    for (uint32_t i = 0; i < N_CURVES; i++)
+        if (n == CURVES[i].oid_len && memcmp(oid, CURVES[i].oid, n) == 0) return *bits = CURVES[i].bits, i + 1;
+    return 0;
+}
+uint32_t qs_key_curve_bytes(uint32_t curve) { return curve && curve <= N_CURVES ? CURVES[curve - 1].bytes : 0; }
+uint32_t qs_key_modulus_bits(const uint8_t *v, uint64_t n) { return modulus_bits(v, n); }
 
 const char *qs_key_curve_name(uint32_t curve) { return curve && curve <= N_CURVES ? CURVES[curve - 1].name : "?"; }
 
 const char *qs_key_form_name(uint32_t form) {
     static const char *const N[] = {"?",           "X509_CERTIFICATE", "SPKI",         "PKCS1_PUBLIC", "PKCS1_PRIVATE",
                                     "PKCS8_PRIVATE", "CAPI_PUBLIC",      "CAPI_PRIVATE", "CNG_PUBLIC",   "CNG_PRIVATE", "SEC1_PRIVATE",
-                                    "PKCS8_ENCRYPTED", "PEM_ENCRYPTED", "PKCS12", "OPENSSH_PRIVATE", "OPENSSH_ENCRYPTED"};
+                                    "PKCS8_ENCRYPTED", "PEM_ENCRYPTED", "PKCS12", "OPENSSH_PRIVATE", "OPENSSH_ENCRYPTED",
+                                    "PKCS10_REQUEST", "DH_PARAMETERS", "DSA_PRIVATE", "SSH_PUBLIC", "SSH_CERTIFICATE", "PUTTY_PRIVATE", "PUTTY_ENCRYPTED",
+                                    "OPENPGP_PUBLIC", "OPENPGP_PRIVATE", "OPENPGP_ENCRYPTED", "JWK_PUBLIC", "JWK_PRIVATE", "WIREGUARD_PUBLIC", "WIREGUARD_PRIVATE"};
     return form < QS_KEY_FORM_COUNT_ ? N[form] : N[0];
 }

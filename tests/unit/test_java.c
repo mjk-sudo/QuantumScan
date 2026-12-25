@@ -52,7 +52,7 @@ static void algorithm_names(void) {
         {"Signature", "SHA256withRSA", QS_ALG_RSA}, {"Signature", "SHA256withRSA/PSS", 0}, {"Signature", "NONEwithDSA", QS_ALG_DSA},
         {"Signature", "SHA3-256withECDSAinP1363Format", QS_ALG_ECDSA}, {"Signature", "MD5andSHA1withRSA", QS_ALG_RSA},
         {"Signature", "SHA256withRSAandMGF1", QS_ALG_RSA}, {"Signature", "SHA256withPLAIN-ECDSA", 0}, {"Signature", "RSA", 0}, {"Signature", "EC", 0},
-        {"Signature", "RSASSA-PSS", QS_ALG_RSA}, {"Signature", "Ed448", QS_ALG_EC_UNSPECIFIED}, {"Signature", "ML-DSA", 0}, {"Signature", "with", 0},
+        {"Signature", "RSASSA-PSS", QS_ALG_RSA}, {"Signature", "Ed448", QS_ALG_ED448}, {"KeyAgreement", "X448", QS_ALG_X448}, {"Signature", "ML-DSA", 0}, {"Signature", "with", 0},
         {"Cipher", "RSA", QS_ALG_RSA}, {"Cipher", "rsa/ECB/OAEPPadding", QS_ALG_RSA}, {"Cipher", "RSAX/ECB", 0}, {"Cipher", "ECIES", QS_ALG_EC_UNSPECIFIED},
         {"Cipher", "AES", 0}, {"Cipher", "EC", 0}, {"KeyAgreement", "DiffieHellman", QS_ALG_FFDH}, {"KeyAgreement", "ECDH", QS_ALG_ECDH},
         {"KeyAgreement", "ECMQV", QS_ALG_EC_UNSPECIFIED}, {"KeyAgreement", "RSA", 0}, {"KeyAgreement", "XDH", QS_ALG_EC_UNSPECIFIED},

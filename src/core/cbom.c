@@ -26,6 +26,8 @@ static const struct alg_map {
     {"ED25519", "signature", "NIST IR 8547 (Oct 2026) Table 2 (EdDSA; Sec. 2.1.1: FIPS 186 adopts RFC 8032 EdDSA, of which Ed25519 is the edwards25519 instance)"},
     {"DSA", "signature", "OMB M-26-15 (June 2026) Appendix A Sec. 2 (DSA); not named in NIST IR 8547"},
     {"CURVE25519_UNSPECIFIED", "unknown", "OMB M-26-15 (June 2026) Appendix A Sec. 2 (X25519 or Ed25519: both are asymmetric and not resistant)"},
+    {"X448", "key-agree", "OMB M-26-15 (June 2026) Appendix A Sec. 2 (asymmetric algorithms not named there or known to be resistant); not named in NIST IR 8547"},
+    {"ED448", "signature", "NIST IR 8547 (Oct 2026) Table 2 (EdDSA; Sec. 2.1.1: FIPS 186 adopts RFC 8032 EdDSA, of which Ed448 is the edwards448 instance)"},
 };
 
 static const char *const OUTCOME_TEXT[][2] = {

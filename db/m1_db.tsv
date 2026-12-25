@@ -40,12 +40,27 @@
 212	oid	EC_UNSPECIFIED	MODERATE	-	1.2.840.10045.3.1.7	RFC 5480 2.1.1.1: secp256r1
 213	oid	EC_UNSPECIFIED	MODERATE	-	1.3.132.0.34	RFC 5480 2.1.1.1: secp384r1
 214	oid	EC_UNSPECIFIED	MODERATE	-	1.3.132.0.35	RFC 5480 2.1.1.1: secp521r1
+215	oid	EC_UNSPECIFIED	MODERATE	-	1.3.132.0.33	RFC 5480 2.1.1.1: secp224r1
+216	oid	EC_UNSPECIFIED	MODERATE	-	1.2.840.10045.3.1.1	RFC 5480 2.1.1.1: secp192r1
+217	oid	EC_UNSPECIFIED	MODERATE	-	1.3.132.0.10	SEC 2 v2 App. A.2.1: secp256k1
+218	oid	EC_UNSPECIFIED	MODERATE	-	1.2.156.10197.1.301	OpenSSL 3.5.4 crypto/objects/objects.txt: sm-scheme 301, SM2 (curve: RFC 8998 3.2.1)
+219	oid	EC_UNSPECIFIED	MODERATE	-	1.2.156.10197.1.501	OpenSSL 3.5.4 crypto/objects/objects.txt: sm-scheme 501, SM2-with-SM3 (signature)
 220	oid	ECDSA	MODERATE	-	1.2.840.10045.4.3.2	RFC 5758 3.2: ecdsa-with-SHA256
 221	oid	ECDSA	MODERATE	-	1.2.840.10045.4.3.3	RFC 5758 3.2: ecdsa-with-SHA384
 222	oid	ECDSA	MODERATE	-	1.2.840.10045.4.3.4	RFC 5758 3.2: ecdsa-with-SHA512
 230	oid	FFDH	MODERATE	-	1.2.840.10046.2.1	RFC 3279 2.3.3: dhpublicnumber
 240	oid	X25519	WEAK	-	1.3.101.110	RFC 8410 3: id-X25519
 241	oid	ED25519	WEAK	-	1.3.101.112	RFC 8410 3: id-Ed25519
+242	oid	X448	WEAK	-	1.3.101.111	RFC 8410 3: id-X448
+243	oid	ED448	WEAK	-	1.3.101.113	RFC 8410 3: id-Ed448
+250	oid	EC_UNSPECIFIED	MODERATE	-	1.3.36.3.3.2.8.1.1.7	RFC 5639 4.1: brainpoolP256r1
+251	oid	EC_UNSPECIFIED	MODERATE	-	1.3.36.3.3.2.8.1.1.8	RFC 5639 4.1: brainpoolP256t1
+252	oid	EC_UNSPECIFIED	MODERATE	-	1.3.36.3.3.2.8.1.1.9	RFC 5639 4.1: brainpoolP320r1
+253	oid	EC_UNSPECIFIED	MODERATE	-	1.3.36.3.3.2.8.1.1.10	RFC 5639 4.1: brainpoolP320t1
+254	oid	EC_UNSPECIFIED	MODERATE	-	1.3.36.3.3.2.8.1.1.11	RFC 5639 4.1: brainpoolP384r1
+255	oid	EC_UNSPECIFIED	MODERATE	-	1.3.36.3.3.2.8.1.1.12	RFC 5639 4.1: brainpoolP384t1
+256	oid	EC_UNSPECIFIED	MODERATE	-	1.3.36.3.3.2.8.1.1.13	RFC 5639 4.1: brainpoolP512r1
+257	oid	EC_UNSPECIFIED	MODERATE	-	1.3.36.3.3.2.8.1.1.14	RFC 5639 4.1: brainpoolP512t1
 #
 # --- Bare OID values (QS_PK_OID_VALUE): the content bytes of the OIDs above, without the 06/length header.
 # Derived by qsdb-tool from the same dotted forms and sources; this is how C libraries such as mbedTLS and
@@ -82,6 +97,7 @@
 #
 # --- Ed25519 domain-separation prefix dom2 (Ed25519ctx / Ed25519ph), as raw bytes ---
 420	hex	ED25519	MODERATE	-	53696745643235353139206E6F204564323535313920636F6C6C6973696F6E73	RFC 8032 section 2 (lines 228-232): dom2 prefix "SigEd25519 no Ed25519 collisions", 32 ASCII octets; stored this way by libsodium 1.0.22 crypto_sign/ed25519/ref10/sign.c:14 DOM2PREFIX
+421	hex	ED448	MODERATE	-	5369674564343438	RFC 8032 section 2 (line 240): dom4 prefix "SigEd448", hashed by every Ed448 signature
 #
 # --- .NET types (SPEC D33): "Namespace.Name", compared with the TypeRef table only, never with raw bytes ---
 500	clrtype	RSA	MODERATE	-	System.Security.Cryptography.RSA	.NET Framework 4.x reference: public type in mscorlib.dll (v4.0.30319, read 2026-12-23)
@@ -403,6 +419,19 @@
 956	clrtype	ED25519	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.Ed25519PrivateKeyParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
 957	clrtype	ED25519	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.Ed25519PublicKeyParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
 958	clrtype	ED25519	MODERATE	-	Org.BouncyCastle.Math.EC.Rfc8032.Ed25519	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+959	clrtype	X448	MODERATE	-	Org.BouncyCastle.Crypto.Agreement.X448Agreement	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+960	clrtype	X448	MODERATE	-	Org.BouncyCastle.Crypto.Generators.X448KeyPairGenerator	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+961	clrtype	X448	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.X448KeyGenerationParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+962	clrtype	X448	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.X448PrivateKeyParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+963	clrtype	X448	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.X448PublicKeyParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+964	clrtype	X448	MODERATE	-	Org.BouncyCastle.Math.EC.Rfc7748.X448	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+965	clrtype	ED448	MODERATE	-	Org.BouncyCastle.Crypto.Signers.Ed448Signer	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+966	clrtype	ED448	MODERATE	-	Org.BouncyCastle.Crypto.Signers.Ed448phSigner	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+967	clrtype	ED448	MODERATE	-	Org.BouncyCastle.Crypto.Generators.Ed448KeyPairGenerator	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+968	clrtype	ED448	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.Ed448KeyGenerationParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+969	clrtype	ED448	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.Ed448PrivateKeyParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+970	clrtype	ED448	MODERATE	-	Org.BouncyCastle.Crypto.Parameters.Ed448PublicKeyParameters	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
+971	clrtype	ED448	MODERATE	-	Org.BouncyCastle.Math.EC.Rfc8032.Ed448	public type of BouncyCastle.Cryptography 2.7.0 (nuget.org, sha256 f091ffccab4d0399...)
 #
 # --- functions of Go programs, by their name in the Go function table (SPEC D54; tools/go_names.py) ---
 1100	symbol	DSA	MODERATE	-	crypto/dsa.GenerateKey	declared in go1.27.5 src/crypto/dsa
@@ -463,6 +492,8 @@
 1214	ansi	RSA	WEAK	-	-RSA-AES	OpenSSL 1.0.2u ssl/tls1.h line 583: name of a TLS cipher suite
 1215	ansi	ECDSA	WEAK	-	ECDHE-ECDSA-AES	OpenSSL 1.0.2u ssl/tls1.h line 605: name of a TLS cipher suite
 1216	ansi	FFDH	WEAK	-	DHE-DSS-AES	OpenSSL 1.0.2u ssl/tls1.h line 584: name of a TLS cipher suite
+1217	ansi	ED448	WEAK	-	ssh-ed448	RFC 8709 line 81: name in the SSH or TLS registry
+1218	ansi	X448	WEAK	-	curve448-sha512	RFC 8731 line 104: name in the SSH or TLS registry
 #
 # --- Numbers of standard curves and groups (SPEC D62): tools/curve_numbers.py reads them from the standards ---
 2001	num	EC_UNSPECIFIED	MODERATE	whole	FFFFFFFFFFFFFFFFFFFFFFFFFFFF16A2E0B8F03E13DD29455C5C2A3D	NIST SP 800-186 Sec. 3.2.1: P-224 n
@@ -545,6 +576,24 @@
 2114	hex	RSA	WEAK	-	3051300D060960864801650304020305000440	RFC 8017 Sec. 9.2 note 1: DigestInfo of SHA-512, the prefix of an RSASSA-PKCS1-v1_5 signature block
 2115	hex	RSA	WEAK	-	3020300C06082A864886F70D020505000410	RFC 8017 Sec. 9.2 note 1: DigestInfo of MD5, the prefix of an RSASSA-PKCS1-v1_5 signature block
 2120	hex	X25519	WEAK	-	41DB000000000000010000000000000000000000000000000000000000000000	RFC 7748 Sec. 5: a24 = 121665 as 16-bit limbs in 64-bit words
+# SPEC D72: numbers of curveSM2, P-192 and edwards448 (tools/curve_numbers.py)
+2131	num	EC_UNSPECIFIED	MODERATE	whole	FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFF7203DF6B21C6052B53BBF40939D54123	RFC 8998 Sec. 3.2.1: curveSM2 n
+2132	num	EC_UNSPECIFIED	MODERATE	whole	28E9FA9E9D9F5E344D5A9E4BCF6509A7F39789F515AB8F92DDBCBD414D940E93	RFC 8998 Sec. 3.2.1: curveSM2 b
+2133	num	EC_UNSPECIFIED	MODERATE	whole	32C4AE2C1F1981195F9904466A39C9948FE30BBFF2660BE1715A4589334C74C7	RFC 8998 Sec. 3.2.1: curveSM2 Gx
+2134	num	EC_UNSPECIFIED	MODERATE	whole	BC3736A2F4F6779C59BDCEE36B692153D0A9877CC62A474002DF32E52139F0A0	RFC 8998 Sec. 3.2.1: curveSM2 Gy
+2135	num	EC_UNSPECIFIED	MODERATE	whole	240FE188BA20E2C8527981505EA51C3C71CF379AE9B537AB90D230632BC0DD42	RFC 8998 Sec. 3.2.1: curveSM2 b*R mod p, R = 2^256
+2136	num	EC_UNSPECIFIED	MODERATE	whole	91167A5EE1C13B05D6A1ED99AC24C3C33E7981EDDCA6C05061328990F418029E	RFC 8998 Sec. 3.2.1: curveSM2 Gx*R mod p, R = 2^256
+2137	num	EC_UNSPECIFIED	MODERATE	whole	63CD65D481D735BD8D4CFB066E2A48F8C1F5E5788D3295FAC1354E593C2D0DDD	RFC 8998 Sec. 3.2.1: curveSM2 Gy*R mod p, R = 2^256
+2141	num	EC_UNSPECIFIED	MODERATE	whole	FFFFFFFFFFFFFFFFFFFFFFFF99DEF836146BC9B1B4D22831	SEC 2 v2 Sec. 2.2.2: P-192 n
+2142	num	EC_UNSPECIFIED	MODERATE	whole	64210519E59C80E70FA7E9AB72243049FEB8DEECC146B9B1	SEC 2 v2 Sec. 2.2.2: P-192 b
+2143	num	EC_UNSPECIFIED	MODERATE	whole	188DA80EB03090F67CBF20EB43A18800F4FF0AFD82FF1012	SEC 2 v2 Sec. 2.2.2: P-192 Gx
+2144	num	EC_UNSPECIFIED	MODERATE	whole	07192B95FFC8DA78631011ED6B24CDD573F977A11E794811	SEC 2 v2 Sec. 2.2.2: P-192 Gy
+2145	num	EC_UNSPECIFIED	MODERATE	whole	73C8EEC557C0B1317281CDB219076AE262D9E406A6E33A98	SEC 2 v2 Sec. 2.2.2: P-192 b*R mod p, R = 2^192
+2146	num	EC_UNSPECIFIED	MODERATE	whole	954CC8F9F3D218F78A4BD3F776D129090D8CB30C332FA108	SEC 2 v2 Sec. 2.2.2: P-192 Gx*R mod p, R = 2^192
+2147	num	EC_UNSPECIFIED	MODERATE	whole	6A293D836AEDA84DDE22B5248966F05E7B12A3371E422289	SEC 2 v2 Sec. 2.2.2: P-192 Gy*R mod p, R = 2^192
+2151	num	ED448	MODERATE	whole	3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7CCA23E9C44EDB49AED63690216CC2728DC58F552378C292AB5844F3	RFC 8032 Sec. 5.2: edwards448 L
+2152	num	ED448	MODERATE	whole	4F1970C66BED0DED221D15A622BF36DA9E146570470F1767EA6DE324A3D3A46412AE1AF72AB66511433B80E18B00938E2626A82BC70CC05E	RFC 8032 Sec. 5.2: edwards448 base point x
+2153	num	ED448	MODERATE	whole	693F46716EB6BC248876203756C9C7624BEA73736CA3984087789C1E05A0C2D73AD3FF1CE67C39C4FDBD132C4ED7C8AD9808795BF230FA14	RFC 8032 Sec. 5.2: edwards448 base point y
 3000	symbol	FFDH	MODERATE	-	SECKEY_CreateDHPrivateKey	exported by libnss3 of Debian 13
 3001	symbol	EC_UNSPECIFIED	MODERATE	-	SECKEY_CreateECPrivateKey	exported by libnss3 of Debian 13
 3002	symbol	RSA	MODERATE	-	SECKEY_CreateRSAPrivateKey	exported by libnss3 of Debian 13
@@ -754,3 +803,21 @@
 3206	ansi	FFDH	MODERATE	whole	N8CryptoPP31DL_SimpleKeyAgreementDomainBaseINS_7IntegerEEE	type name of CryptoPP::DL_SimpleKeyAgreementDomainBase (Itanium C++ ABI)
 3207	ansi	EC_UNSPECIFIED	MODERATE	whole	N8CryptoPP3ECPE	type name of CryptoPP::ECP (Itanium C++ ABI)
 3208	ansi	X25519	MODERATE	whole	N8CryptoPP6x25519E	type name of CryptoPP::x25519 (Itanium C++ ABI)
+3209	symbol	X448	MODERATE	-	_ZTIN5Botan14X448_PublicKeyE	type information of Botan::X448_PublicKey in Debian 13's library
+3210	symbol	ED448	MODERATE	-	_ZTIN5Botan15Ed448_PublicKeyE	type information of Botan::Ed448_PublicKey in Debian 13's library
+3211	symbol	X448	MODERATE	-	_ZTIN5Botan15X448_PrivateKeyE	type information of Botan::X448_PrivateKey in Debian 13's library
+3212	symbol	ED448	MODERATE	-	_ZTIN5Botan16Ed448_PrivateKeyE	type information of Botan::Ed448_PrivateKey in Debian 13's library
+3213	symbol	X448	MODERATE	-	nettle_curve448_mul	exported by libhogweed6t64 of Debian 13
+3214	symbol	X448	MODERATE	-	nettle_curve448_mul_g	exported by libhogweed6t64 of Debian 13
+3215	symbol	ED448	MODERATE	-	nettle_ed448_shake256_public_key	exported by libhogweed6t64 of Debian 13
+3216	symbol	ED448	MODERATE	-	nettle_ed448_shake256_sign	exported by libhogweed6t64 of Debian 13
+3217	symbol	ED448	MODERATE	-	nettle_ed448_shake256_verify	exported by libhogweed6t64 of Debian 13
+3218	symbol	X448	MODERATE	-	wc_curve448_make_key	declared in wolfssl/src/wolfssl-5.9.4/wolfssl/wolfcrypt/curve448.h
+3219	symbol	X448	MODERATE	-	wc_curve448_shared_secret	declared in wolfssl/src/wolfssl-5.9.4/wolfssl/wolfcrypt/curve448.h
+3220	symbol	ED448	MODERATE	-	wc_ed448_make_key	declared in wolfssl/src/wolfssl-5.9.4/wolfssl/wolfcrypt/ed448.h
+3221	symbol	ED448	MODERATE	-	wc_ed448_sign_msg	declared in wolfssl/src/wolfssl-5.9.4/wolfssl/wolfcrypt/ed448.h
+3222	symbol	ED448	MODERATE	-	wc_ed448_verify_msg	declared in wolfssl/src/wolfssl-5.9.4/wolfssl/wolfcrypt/ed448.h
+3223	ansi	X448	MODERATE	whole	N5Botan14X448_PublicKeyE	type name of Botan::X448_PublicKey (Itanium C++ ABI)
+3224	ansi	ED448	MODERATE	whole	N5Botan15Ed448_PublicKeyE	type name of Botan::Ed448_PublicKey (Itanium C++ ABI)
+3225	ansi	X448	MODERATE	whole	N5Botan15X448_PrivateKeyE	type name of Botan::X448_PrivateKey (Itanium C++ ABI)
+3226	ansi	ED448	MODERATE	whole	N5Botan16Ed448_PrivateKeyE	type name of Botan::Ed448_PrivateKey (Itanium C++ ABI)
