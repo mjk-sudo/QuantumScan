@@ -454,7 +454,7 @@ static void damaged_compound_files(void) {
 
 static void kinds(void) {
     static const uint8_t cfb[8] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
-#define KIND(b, n, name) qs_zip_kind_of((const uint8_t *)(b), n, (const uint8_t *)(name), (uint32_t)strlen(name))
+#define KIND(b, n, name) qs_zip_kind_of((const uint8_t *)(b), n, n, (const uint8_t *)(name), (uint32_t)strlen(name))
     QS_CHECK(KIND(cfb, 8, "x.msi") == QS_ZK_ARCHIVE && KIND(cfb, 8, "x.MSP") == QS_ZK_ARCHIVE && KIND(cfb, 8, "x.msm") == QS_ZK_ARCHIVE);
     QS_CHECK(KIND(cfb, 8, "x.doc") == QS_ZK_OTHER && KIND(cfb, 7, "x.msi") == QS_ZK_OTHER);
     QS_CHECK(KIND("MSCF\0\0\0\0", 8, "x") == QS_ZK_ARCHIVE && KIND("MSCF\0\0\0\1", 8, "x") == QS_ZK_OTHER);

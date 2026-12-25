@@ -28,7 +28,7 @@ static void die(const char *what) {
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (size >= 4 && memcmp(data, QS_PROTO_LIST_MAGIC, 4) == 0) { /* the member list of an archive (SPEC D58) */
         int64_t n = qs_proto_check_list_frame(data, size);
-        uint32_t at = 0, sum = 0;
+        uint32_t at = QS_PROTO_LIST_HEAD, sum = 0;
         for (int64_t i = 0; i < n; i++) {
             qs_proto_member m = qs_proto_next_member(data, &at);
             for (uint32_t k = 0; k < m.name_len; k++) sum += m.name[k]; /* ASan: inside the frame */

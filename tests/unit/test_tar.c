@@ -5,6 +5,7 @@
 
 #include "guardpage.h"
 #include "qs/keystore.h"
+#include "qs/streams.h"
 #include "qs/tar.h"
 #include "qs_test.h"
 
@@ -130,8 +131,9 @@ static void hostile(void) {
         for (int fl = 0; fl < 32; fl++) {
             memcpy(p, G, n);
             if (n > 3) p[3] = (uint8_t)fl;
-            QS_CHECK(!qs_gz_is(f) || n >= 18);
-            QS_CHECK(qs_gz_open(f, &z) == QS_RC_OK);
+            QS_CHECK((qs_stream_of(f) == QS_ST_GZIP) == (n >= 18));
+            if (n < 18) continue;
+            QS_CHECK(qs_stream_open(f, NULL, 0, &z) == QS_RC_OK);
             qs_zip_free(&z);
         }
     }
@@ -156,6 +158,7 @@ static void gz(void) {
     free(b), qs_zip_free(&z);
     g[sizeof g - 8] ^= 1; /* CRC */
     QS_REQUIRE(qs_zip_open(f, &z) == QS_RC_OK);
+    QS_CHECK(z.unreadable == 1);
     QS_CHECK(qs_zip_extract(f, &z, 0, &b, &n) == QS_RC_BAD_ARG);
     qs_zip_free(&z);
     g[sizeof g - 8] ^= 1, g[sizeof g - 1] = 0x10; /* 256 MB out of 20 bytes */
@@ -164,7 +167,7 @@ static void gz(void) {
     qs_zip_free(&z);
     g[3] = 0x28; /* a reserved flag */
     QS_REQUIRE(qs_zip_open(f, &z) == QS_RC_OK);
-    QS_CHECK(z.n == 0 && z.damaged);
+    QS_CHECK(z.n == 1 && z.unreadable == 1);
     qs_zip_free(&z);
 }
 
@@ -182,11 +185,12 @@ static void layer(void) {
         if (fl & 2) o += 2;
         g[o] = 1, g[o + 1] = (uint8_t)n, g[o + 2] = (uint8_t)(n >> 8), g[o + 3] = (uint8_t)~n, g[o + 4] = (uint8_t)(~n >> 8);
         memcpy(g + o + 5, T, n);
-        QS_CHECK(qs_gz_holds_tar((qs_buf){g, o + 5 + n + 8}) == 1);
-        QS_CHECK(qs_gz_holds_tar((qs_buf){g, o + 5 + 511}) == 0); /* not even one header */
-        QS_CHECK(qs_gz_holds_tar((qs_buf){g, o}) == 0);
+        #define K(len) qs_zip_kind_of(g, len, len, (const uint8_t *)"layer", 5)
+        QS_CHECK(K(o + 5 + n + 8) == QS_ZK_ARCHIVE);
+        QS_CHECK(K(o + 5 + 511) == QS_ZK_UNREADABLE); /* not even one header */
         g[o + 5 + 257] = 'x'; /* no tar */
-        QS_CHECK(qs_gz_holds_tar((qs_buf){g, o + 5 + n + 8}) == 0);
+        QS_CHECK(K(o + 5 + n + 8) == QS_ZK_OTHER);
+        #undef K
     }
 }
 

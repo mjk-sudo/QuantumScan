@@ -19,13 +19,13 @@ static uint32_t dir_at(const uint8_t *z, uint32_t n, uint32_t k) {
 }
 
 static void members(void) {
-    static const uint8_t want[10] = {QS_ZK_FOLDER, QS_ZK_FILE, QS_ZK_FILE, QS_ZK_FILE, QS_ZK_JAVA, QS_ZK_ARCHIVE, QS_ZK_FILE, QS_ZK_OTHER, QS_ZK_UNREADABLE, QS_ZK_OTHER};
+    static const uint8_t want[10] = {QS_ZK_FOLDER, QS_ZK_FILE, QS_ZK_FILE, QS_ZK_FILE, QS_ZK_JAVA, QS_ZK_ARCHIVE, QS_ZK_FILE, QS_ZK_OTHER, QS_ZK_FILE /* bzip2, SPEC D73 */, QS_ZK_OTHER};
     qs_zip z;
     qs_buf f = buf(ZIP, sizeof ZIP);
     QS_CHECK(qs_zip_is(f));
     QS_REQUIRE(qs_zip_open(f, &z) == QS_RC_OK && z.n == 10);
     for (int i = 0; i < 10; i++) QS_CHECK(z.e[i].kind == want[i]);
-    QS_CHECK(!z.damaged && z.files == 4 && z.archives == 1 && z.java == 1 && z.unreadable == 1);
+    QS_CHECK(!z.damaged && z.files == 5 && z.archives == 1 && z.java == 1 && z.unreadable == 0);
     uint8_t *b;
     uint64_t n;
     QS_REQUIRE(qs_zip_extract(f, &z, 1, &b, &n) == QS_RC_OK);
@@ -35,7 +35,9 @@ static void members(void) {
     free(b);
     QS_REQUIRE(qs_zip_extract(f, &z, 3, &b, &n) == QS_RC_OK && n == 11 && memcmp(b, "\x7f" "ELF stored", 11) == 0);
     free(b);
-    QS_CHECK(qs_zip_extract(f, &z, 8, &b, &n) == QS_RC_BAD_ARG && qs_zip_extract(f, &z, 10, &b, &n) == QS_RC_BAD_ARG && b == NULL);
+    QS_REQUIRE(qs_zip_extract(f, &z, 8, &b, &n) == QS_RC_OK && n == z.e[8].usize && memcmp(b, "MZ", 2) == 0);
+    free(b);
+    QS_CHECK(qs_zip_extract(f, &z, 9, &b, &n) == QS_RC_BAD_ARG && qs_zip_extract(f, &z, 10, &b, &n) == QS_RC_BAD_ARG && b == NULL);
     QS_REQUIRE(qs_zip_extract(f, &z, 5, &b, &n) == QS_RC_OK);
     qs_zip in;
     QS_REQUIRE(qs_zip_open(buf(b, n), &in) == QS_RC_OK && in.n == 2);
@@ -63,7 +65,10 @@ static void changed(void) { /* one field wrong at a time */
         qs_zip_free(&z);
     }
     FRESH(), c[p + 8] |= 1; OPEN(); /* encrypted */
-    QS_CHECK(z.e[1].kind == QS_ZK_UNREADABLE && z.unreadable == 2);
+    QS_CHECK(z.e[1].kind == QS_ZK_UNREADABLE && z.unreadable == 1 && z.encrypted == 1);
+    qs_zip_free(&z);
+    FRESH(), c[p + 10] = 9; OPEN(); /* Deflate64 */
+    QS_CHECK(z.e[1].kind == QS_ZK_UNREADABLE && z.unreadable == 1 && z.encrypted == 0);
     qs_zip_free(&z);
     FRESH(), wr32(c + p + 24, (512u << 20) + 1); OPEN(); /* over the member limit */
     QS_CHECK(z.e[1].kind == QS_ZK_UNREADABLE);
@@ -100,7 +105,7 @@ static void changed(void) { /* one field wrong at a time */
     QS_CHECK(z.n == 10 && z.damaged);
     qs_zip_free(&z);
     memset(c, 'x', 100), memcpy(c + 100, ZIP, n); /* bytes in front of the archive */
-    QS_REQUIRE(qs_zip_open(buf(c, n + 100), &z) == QS_RC_OK && z.n == 10 && !z.damaged && z.files == 4);
+    QS_REQUIRE(qs_zip_open(buf(c, n + 100), &z) == QS_RC_OK && z.n == 10 && !z.damaged && z.files == 5);
     qs_zip_free(&z);
     memcpy(c, ZIP, n), memset(c + n, 'c', 100), c[n - 2] = 100; /* a comment behind it */
     QS_REQUIRE(qs_zip_open(buf(c, n + 100), &z) == QS_RC_OK && z.n == 10 && !z.damaged);

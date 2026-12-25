@@ -79,8 +79,18 @@ def main():
         open(os.path.join(out, "zip", "java"), "wb").write(b"\x7F" + java)
         with zipfile.ZipFile(os.path.join(out, "pe", "java.jar"), "w", 8) as z:
             z.writestr("Calls.class", java)
-        rec = b"\3\0\0\0\1\5\0a.exe" + b"\4\0\0\0\2\5\0b.zip"
-        open(os.path.join(out, "proto", "members"), "wb").write(b"QSA1" + len(rec).to_bytes(4, "little") + rec + b"QEND")
+        rec = bytes(9) + b"".join(i.to_bytes(4, "little") + k + (5000).to_bytes(8, "little") + bytes(8) + b"\5\0" + n for i, k, n in ((3, b"\1", b"a.exe"), (4, b"\2", b"b.zip")))
+        open(os.path.join(out, "proto", "members"), "wb").write(b"QSA2" + len(rec).to_bytes(4, "little") + rec + b"QEND")
+        h = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "unit", "archive_data.h"), encoding="ascii").read()  # SPEC D73
+        blob = {k: bytes(int(x) for x in v.split(",")) for k, v in re.findall(r"(B\d+)\[\] = \{([^}]*)\}", h)}
+        for nm, b, f in re.findall(r'\{"(\w+)", (B\d+), \d+, QS_AF_(\w+)', h):
+            open(os.path.join(out, "zip", "a_" + nm), "wb").write(b"\0" + blob[b])
+            kind = {"GZ": 1, "XZ": 2, "ZSTD": 3, "BZIP2": 4, "LZMA": 5}.get(f)
+            if kind:
+                open(os.path.join(out, "zip", "s_" + nm), "wb").write(bytes([126, 0x90 + kind]) + blob[b])
+        for i in (3, 4, 5, 7, 8, 9, 10):
+            open(os.path.join(out, "zip", f"filter{i}"), "wb").write(bytes([126, i * 16 + 9, 1, 0, 0, 0]) + blob["B0"][:300])
+        open(os.path.join(out, "zip", "bcj2"), "wb").write(bytes([126, 0x48]) + blob["B0"][:800])
 
     for f in glob.glob(os.path.join(dbg, "test_out", "upx_*.bin")):  # selector byte, then the input (fuzz_upx.c)
         data = open(f, "rb").read()

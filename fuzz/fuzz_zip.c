@@ -1,5 +1,5 @@
-/* Fuzz harness for the ZIP, cabinet and compound file readers and the DEFLATE decoder (SPEC D58, D60).
- * First byte 0..127: the rest is an archive; 128..255: the rest is a DEFLATE stream, decoded into a buffer of a small exact size.
+/* Fuzz harness for the archive readers and decompressors (SPEC D58, D60, D64, D73).
+ * First byte 0..125: the rest is an archive; 126: the second byte chooses a stream format or a filter; 128..255: the rest is a DEFLATE stream, decoded into a buffer of a small exact size.
  * First byte 127: the rest is a Java class file (SPEC D59).
  * Invariants: only documented return values; an extracted member has the length and CRC-32 that the directory states; a smaller buffer
  * gets a prefix of what a larger one gets. */
@@ -10,6 +10,7 @@
 
 #include "qs/cab.h"
 #include "qs/java.h"
+#include "qs/streams.h"
 #include "qs/zip.h"
 
 static void die(const char *what) {
@@ -30,6 +31,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             if (gb > half || memcmp(a, b, (size_t)gb) != 0 || (ra != rb && !(rb == 2 && gb == half))) die("smaller buffer");
         }
         free(in), free(a), free(b);
+        return 0;
+    }
+    if (data[0] == 126) {
+        qs_buf in = {data + 2, size - 2};
+        uint32_t cap = 64u << (data[1] >> 4), kind = data[1] & 15;
+        qs_sink a = {0}, b = {0};
+        a.max = 1u << 20, b.max = cap;
+        if (kind <= QS_ST_LZMA) {
+            qs_up ra = qs_unstream((qs_stream)kind, in, &a), rb = qs_unstream((qs_stream)kind, in, &b);
+            if (a.n > a.max || b.n > b.max || a.n < b.n || (b.n && memcmp(a.p, b.p, (size_t)b.n) != 0)) die("stream: a smaller limit gives other bytes");
+            if (ra == QS_UP_DONE && a.n <= b.max && (rb != QS_UP_DONE || a.n != b.n)) die("stream: limit not reached");
+            if (ra == QS_UP_DONE && a.n > b.max && rb != QS_UP_FULL) die("stream: limit not told");
+        } else if (kind == 8 && size > 20) {
+            uint64_t q = (size - 2) / 4;
+            qs_buf four[4] = {{in.ptr, q}, {in.ptr + q, q}, {in.ptr + 2 * q, q}, {in.ptr + 3 * q, q}};
+            qs_unbcj2(four, cap * 4ull, &a);
+        } else if (size > 6 && (a.p = (uint8_t *)malloc(size - 6)) != NULL) { /* exact size */
+            uint32_t arg;
+            memcpy(&arg, data + 2, 4), memcpy(a.p, data + 6, size - 6);
+            qs_unfilter(data[1] >> 4, arg, a.p, size - 6);
+        }
+        free(a.p), free(b.p);
         return 0;
     }
     if (data[0] == 127) {
@@ -64,20 +87,21 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
     }
     for (uint32_t i = 0; i < z.n; i++)
-        if (z.format == QS_AF_TAR || z.format == QS_AF_GZ) { /* a name is a piece of the file, or two joined by '/'; every byte is read */
-            if (!z.names || z.e[i].name_len > size + 8) die("tar name");
+        if (z.format >= QS_AF_TAR) { /* names of their own; every byte is read */
+            if (!z.names) die("names");
             volatile uint8_t sink = 0;
             for (uint32_t k = 0; k < z.e[i].name_len; k++) sink ^= z.names[z.e[i].name_off + k];
         } else if (z.names ? z.e[i].name_off + z.e[i].name_len > 64ull * (size / 128 + 1) : z.e[i].name_off + z.e[i].name_len > f.len) die("name");
     uint64_t left = 4u << 20;
+    z.keep = data[0] & 1;
     for (uint32_t i = 0; i < z.n; i++) {
         uint8_t *b;
         uint64_t n;
         if (z.e[i].usize > left) continue;
         rc = qs_zip_extract(f, &z, i, &b, &n);
         if ((b != NULL) != (rc == QS_RC_OK)) die("extract");
-        if (b && (n != z.e[i].usize || (z.format == QS_AF_ZIP && qs_crc32(b, n) != z.e[i].crc))) die("content");
-        left -= z.e[i].usize;
+        if (b && ((n != z.e[i].usize && z.e[i].method != 0xFFFF) || (z.format == QS_AF_ZIP && qs_crc32(b, n) != z.e[i].crc))) die("content");
+        if (b) left -= n < left ? n : left;
         free(b);
     }
     qs_zip_free(&z);

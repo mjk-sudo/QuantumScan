@@ -14,7 +14,8 @@ int qs_cab_is(qs_buf f);
 int qs_cfb_is(qs_buf f);
 /* full: unpacks everything once to see what each member is; otherwise every readable file is of kind FILE. */
 qs_rc qs_cab_open(qs_buf f, int full, qs_zip *z);
-qs_rc qs_cab_extract(qs_buf f, const qs_zip_entry *t, uint8_t *out); /* t->usize bytes */
+#define QS_CAB_MAX_KEEP (UINT64_C(1) << 30) /* largest folder that z->keep keeps unpacked */
+qs_rc qs_cab_extract(qs_buf f, qs_zip *z, uint32_t i, uint8_t *out); /* z->e[i].usize bytes */
 qs_rc qs_cfb_open(qs_buf f, qs_zip *z);
 qs_rc qs_cfb_extract(qs_buf f, const qs_zip_entry *t, uint8_t *out);
 

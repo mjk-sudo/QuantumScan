@@ -90,6 +90,7 @@ typedef struct qs_analysis {
 
 typedef struct qs_analyze_opts {
     int call_graph; /* build the interprocedural call graph (callgraph.h) */
+    const char *name; /* of the input, UTF-8, or NULL: only used to name the content of "x.key.gz" (SPEC D73) */
 } qs_analyze_opts;
 
 /* in may be NULL when the input could not be read (then reason says why). Never fails on

@@ -419,7 +419,7 @@ def main():
         level = inner.getvalue()
         with zipfile.ZipFile(os.path.join(ad, "a.jar"), "w", 8) as z:
             z.writestr("k/a.pem", pem); z.writestr("n.txt", b"x"); z.writestr("in.zip", level); z.writestr("../..\\up:x.pem", pem); z.writestr("A.class", b"\xCA\xFE\xBA\xBE1")
-        for i in range(5):  # the archive on disk is level 1; members of level 5 are not opened
+        for i in range(9):  # the archive on disk is level 1; members of level 9 are not opened
             b = io.BytesIO()
             with zipfile.ZipFile(b, "w") as z:
                 z.writestr("deep%d.zip" % i, level)
@@ -467,7 +467,7 @@ def main():
         check("archive: nothing is written outside the report folder", not os.path.exists(os.path.join(work, "up_x.pem")) and sorted(os.listdir(ad)) ==
               ["a.jar", "bad.zip", "deep.zip", "fake.zip"], str(os.listdir(ad)))
         rc, out, got, _ = arch([os.path.join(ad, "deep.zip")], "out_a2")
-        check("archive: nested too deep is a warning, not silence", rc == 2 and len(got) == 4 and "1 archive(s) have members that are NOT covered" in out, f"rc={rc} {got} {out[-500:]}")
+        check("archive: nested too deep is a warning, not silence", rc == 2 and len(got) == 8 and "1 archive(s) have members that are NOT covered" in out, f"rc={rc} {got} {out[-500:]}")
         rc, out, got, _ = arch([os.path.join(ad, "bad.zip")], "out_a3")
         check("archive: a damaged member is a failure", rc == 3 and got["bad.zip!\\k\\a.pem"] == ("FAILED", 0) and got["bad.zip!\\in.zip!\\k\\in.pem"] == ("COMPLETE", 1), f"rc={rc} {got}")
         rc, out, got, _ = arch(["--recurse", ad], "out_a4")

@@ -1,5 +1,6 @@
-/* tar and gzip (SPEC D64); contract: include/qs/tar.h. Every offset and size comes from the file and is checked before use. */
+/* tar, single compressed streams, Debian and RPM packages, cpio (SPEC D64, D73); contract: include/qs/tar.h. Every offset and size comes from the file and is checked before use. */
 #include "qs/tar.h"
+#include "qs/streams.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -115,14 +116,9 @@ qs_rc qs_tar_open(qs_buf f, qs_zip *z) {
             memcpy(nm, h, b);
         }
         nm = z->names + nn, nn += need;
-        uint32_t got = size < 512 ? (uint32_t)size : 512;
         if (type == '5' || (type != '0' && type != 0 && type != '7')) t->kind = type == '5' ? QS_ZK_FOLDER : type == 'S' ? QS_ZK_UNREADABLE : QS_ZK_OTHER;
-        else t->kind = (uint8_t)(size == 0 ? QS_ZK_OTHER : qs_zip_kind_of(f.ptr + data, got, nm, need));
-        if ((t->kind == QS_ZK_FILE || t->kind == QS_ZK_ARCHIVE || t->kind == QS_ZK_JAVA) &&
-            (size > (t->kind == QS_ZK_JAVA ? QS_ZIP_MAX_CLASS : QS_ZIP_MAX_MEMBER) || (t->kind != QS_ZK_JAVA && z->files + z->archives == QS_ZIP_MAX_SCANNED)))
-            t->kind = QS_ZK_UNREADABLE;
-        z->files += t->kind == QS_ZK_FILE, z->archives += t->kind == QS_ZK_ARCHIVE, z->java += t->kind == QS_ZK_JAVA;
-        z->dex += t->kind == QS_ZK_DEX, z->unreadable += t->kind == QS_ZK_UNREADABLE;
+        else t->kind = (uint8_t)(size == 0 ? QS_ZK_OTHER : qs_zip_kind_of(f.ptr + data, size, size, nm, need));
+        qs_zip_count(z, t, (qs_zip_kind)t->kind);
         have_path = 0, path = 0, psize = UINT64_MAX;
         if (next >= f.len) { o = f.len; break; }
         o = next;
@@ -133,66 +129,158 @@ qs_rc qs_tar_open(qs_buf f, qs_zip *z) {
     return QS_RC_OK;
 }
 
-int qs_gz_holds_tar(qs_buf f) {
-    if (!qs_gz_is(f) || (f.ptr[3] & 0xE0)) return 0;
-    uint64_t o = 10, got = 0;
-    if (f.ptr[3] & 4) {
-        uint16_t x;
-        if (qs_rd_u16le(f, o, &x) != QS_RC_OK) return 0;
-        o += 2u + (uint64_t)x;
+/* ---- one compressed stream ---- */
+qs_rc qs_stream_open(qs_buf f, const uint8_t *name, uint32_t name_len, qs_zip *z) {
+    static const char *const EXT[] = {".gz", ".xz", ".zst", ".bz2", ".lzma"}, *const TAR[] = {".tgz", ".txz", ".tzst", ".tbz2", ".tbz", ".tlz", ".crate"};
+    int tar = 0;
+    memset(z, 0, sizeof *z);
+    for (int i = 0; i < 12; i++) {
+        const char *x = i < 5 ? EXT[i] : TAR[i - 5];
+        uint32_t n = (uint32_t)strlen(x), k = 0;
+        if (name_len <= n) continue;
+        while (k < n && (name[name_len - n + k] | (k ? 32 : 0)) == x[k]) k++;
+        if (k == n) { name_len -= n, tar = i >= 5; break; }
     }
-    for (int k = 8; k <= 16; k *= 2) {
-        if (!(f.ptr[3] & k)) continue;
-        while (o < f.len && f.ptr[o]) o++;
-        o++;
+    if (name_len > 1000) name_len = 1000;
+
+    qs_stream s = qs_stream_of(f);
+    z->format = s == QS_ST_XZ ? QS_AF_XZ : s == QS_ST_ZSTD ? QS_AF_ZSTD : s == QS_ST_BZIP2 ? QS_AF_BZIP2 : s == QS_ST_LZMA ? QS_AF_LZMA : QS_AF_GZ;
+    if (name_len == 0) name = (const uint8_t *)"content", name_len = 7;
+    if (s == QS_ST_GZIP && (f.ptr[3] & 8)) { /* RFC 1952 2.3: the name follows the extra field */
+        uint64_t o = 10;
+        uint16_t x = 0;
+        if (f.ptr[3] & 4) qs_rd_u16le(f, o, &x), o += 2u + (uint64_t)x;
+        uint64_t e = o;
+        while (e < f.len && f.ptr[e] && e - o < 65535) e++;
+        if (e < f.len && e > o) name = f.ptr + o, name_len = (uint32_t)(e - o), tar = 0;
     }
-    if (f.ptr[3] & 2) o += 2;
-    if (o >= f.len) return 0;
+    z->e = (qs_zip_entry *)calloc(1, sizeof *z->e);
+    z->names = (uint8_t *)malloc((size_t)name_len + 4);
+    if (!z->e || !z->names) { qs_zip_free(z); return QS_RC_NO_MEMORY; }
+    memcpy(z->names, name, name_len);
+    if (tar) memcpy(z->names + name_len, ".tar", 4), name_len += 4;
+    name = z->names;
+    z->n = 1, z->e->name_len = (uint16_t)name_len, z->e->csize = f.len, z->e->method = 0xFFFF;
     uint8_t head[512];
-    qs_inflate(f.ptr + o, f.len - o, head, sizeof head, &got); /* the input ends early: what came out is what counts */
-    return got == sizeof head && qs_tar_is((qs_buf){head, sizeof head});
+    qs_sink o = {head, 0, sizeof head, sizeof head};
+    qs_up r = qs_unstream(s, f, &o);
+    if (r == QS_UP_NO_MEMORY) { qs_zip_free(z); return QS_RC_NO_MEMORY; }
+    qs_zip_count(z, z->e, r == QS_UP_DONE || r == QS_UP_FULL ? (o.n ? qs_zip_kind_of(head, o.n, r == QS_UP_FULL ? UINT64_MAX : o.n, name, name_len) : QS_ZK_OTHER) : QS_ZK_UNREADABLE);
+    return QS_RC_OK;
 }
 
-qs_rc qs_gz_open(qs_buf f, qs_zip *z) {
+qs_rc qs_stream_extract(qs_buf f, uint8_t **out, uint64_t *len) {
+    qs_sink o = {0};
+    qs_stream s = qs_stream_of(f);
+    uint32_t isize;
+    o.max = QS_ZIP_MAX_MEMBER;
+    /* one gzip member says how long it is; DEFLATE makes at most 258 bytes out of 2 bits */
+    if (s == QS_ST_GZIP && qs_rd_u32le(f, f.len - 4, &isize) == QS_RC_OK && isize <= o.max && isize / 1032 <= f.len && !qs_sink_room(&o, isize)) return QS_RC_NO_MEMORY;
+    qs_up r = qs_unstream(s, f, &o);
+    if (r != QS_UP_DONE) {
+        free(o.p);
+        return r == QS_UP_NO_MEMORY ? QS_RC_NO_MEMORY : r == QS_UP_FULL ? QS_RC_TOO_LARGE : QS_RC_BAD_ARG;
+    }
+    if (o.p == NULL && (o.p = (uint8_t *)malloc(1)) == NULL) return QS_RC_NO_MEMORY;
+    *out = o.p, *len = o.n;
+    return QS_RC_OK;
+}
+
+/* adds a member whose bytes lie in the file as they are */
+static qs_rc add(qs_zip *z, uint32_t *cap, uint32_t *ncap, uint32_t *nn, qs_buf f, const uint8_t *name, uint32_t name_len, uint64_t off, uint64_t size, int kind) {
+    if (z->n == *cap) {
+        uint32_t c = *cap ? *cap * 2 : 64;
+        qs_zip_entry *q = (qs_zip_entry *)realloc(z->e, (size_t)c * sizeof *q);
+        if (!q) return QS_RC_NO_MEMORY;
+        z->e = q, *cap = c;
+    }
+    if (*nn + name_len + 1 > *ncap) {
+        uint32_t c = (*nn + name_len + 1) * 2;
+        uint8_t *q = (uint8_t *)realloc(z->names, c);
+        if (!q) return QS_RC_NO_MEMORY;
+        z->names = q, *ncap = c;
+    }
+    qs_zip_entry *t = &z->e[z->n++];
+    memset(t, 0, sizeof *t);
+    memcpy(z->names + *nn, name, name_len);
+    t->name_off = *nn, t->name_len = (uint16_t)name_len, t->data_off = off, t->csize = t->usize = size, *nn += name_len;
+    qs_zip_count(z, t, kind >= 0 ? (qs_zip_kind)kind : size == 0 ? QS_ZK_OTHER : qs_zip_kind_of(f.ptr + off, size, size, name, name_len));
+    return QS_RC_OK;
+}
+
+/* ---- Debian packages: deb(5) ---- */
+int qs_deb_is(qs_buf f) { return f.len >= 68 && memcmp(f.ptr, "!<arch>\ndebian-binary", 21) == 0; }
+qs_rc qs_deb_open(qs_buf f, qs_zip *z) {
+    uint32_t cap = 0, ncap = 0, nn = 0;
+    uint64_t at = 8;
     memset(z, 0, sizeof *z);
-    z->format = QS_AF_GZ;
-    z->damaged = 1;
-    if (!qs_gz_is(f) || (f.ptr[3] & 0xE0)) return QS_RC_OK; /* reserved flags must be zero */
-    uint8_t flags = f.ptr[3];
-    uint64_t o = 10, end = f.len - 8, name = 0;
-    uint32_t name_len = 0;
-    if (flags & 4) { /* FEXTRA */
-        uint16_t x;
-        if (qs_rd_u16le(f, o, &x) != QS_RC_OK || (o += 2u + (uint64_t)x) > end) return QS_RC_OK;
+    z->format = QS_AF_DEB;
+    while (at < f.len) {
+        if (!qs_range_ok(f.len, at, 60) || memcmp(f.ptr + at + 58, "`\n", 2) != 0 || z->n == 64) { z->damaged = 1; break; }
+        const uint8_t *h = f.ptr + at;
+        uint64_t size = 0;
+        uint32_t i = 48, nl = 0;
+        for (; i < 58 && h[i] >= '0' && h[i] <= '9'; i++) size = size * 10 + (uint64_t)(h[i] - '0');
+        while (nl < 16 && h[nl] != ' ' && h[nl] != '/') nl++;
+        if (i == 48 || !qs_range_ok(f.len, at + 60, size)) { z->damaged = 1; break; }
+        qs_rc rc = add(z, &cap, &ncap, &nn, f, h, nl, at + 60, size, -1);
+        if (rc != QS_RC_OK) { qs_zip_free(z); return rc; }
+        at += 60 + size + (size & 1);
     }
-    for (int k = 0; k < 2; k++) { /* FNAME, FCOMMENT: zero-terminated */
-        if (!(flags & (k ? 16 : 8))) continue;
-        uint64_t s = o;
-        while (o < end && f.ptr[o]) o++;
-        if (o >= end) return QS_RC_OK;
-        if (!k) name = s, name_len = o - s > 65535 ? 65535 : (uint32_t)(o - s);
-        o++;
+    return QS_RC_OK;
+}
+
+/* ---- RPM packages, format version 4: lead, signature header, header, payload ---- */
+static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+int qs_rpm_is(qs_buf f) { return f.len >= 96 + 32 && memcmp(f.ptr, "\xED\xAB\xEE\xDB", 4) == 0; }
+qs_rc qs_rpm_open(qs_buf f, qs_zip *z) {
+    uint32_t cap = 0, ncap = 0, nn = 0;
+    uint64_t at = 96;
+    memset(z, 0, sizeof *z);
+    z->format = QS_AF_RPM;
+    for (int k = 0; k < 2; k++) {
+        if (!qs_range_ok(f.len, at, 16) || memcmp(f.ptr + at, "\x8E\xAD\xE8\x01", 4) != 0) { z->damaged = 1; return QS_RC_OK; }
+        at += 16 + (uint64_t)be32(f.ptr + at + 8) * 16 + be32(f.ptr + at + 12);
+        if (k == 0) at = (at + 7) & ~UINT64_C(7); /* the signature is padded */
     }
-    if (flags & 2) o += 2; /* FHCRC */
-    if (o >= end) return QS_RC_OK;
-    z->e = (qs_zip_entry *)calloc(1, sizeof *z->e);
-    z->names = (uint8_t *)malloc((size_t)name_len + 8);
-    if (!z->e || !z->names) { qs_zip_free(z); return QS_RC_NO_MEMORY; }
-    z->damaged = 0, z->n = 1;
-    qs_zip_entry *t = z->e;
-    uint32_t isize, crc;
-    qs_rd_u32le(f, end, &crc), qs_rd_u32le(f, end + 4, &isize);
-    t->crc = crc, t->usize = isize, t->data_off = o, t->csize = end - o, t->method = 8;
-    uint8_t head[512];
-    uint64_t got = 0;
-    int ok = qs_inflate(f.ptr + o, t->csize, head, sizeof head, &got);
-    if (name_len) memcpy(z->names, f.ptr + name, name_len), t->name_len = (uint16_t)name_len;
-    else memcpy(z->names, "content", 7), t->name_len = 7;
-    /* DEFLATE makes at most 258 bytes out of 2 bits */
-    if (!ok || isize > QS_ZIP_MAX_MEMBER || isize / 1032 > t->csize) t->kind = QS_ZK_UNREADABLE;
-    else t->kind = (uint8_t)(got == 0 ? QS_ZK_OTHER : qs_zip_kind_of(head, (uint32_t)got, z->names, t->name_len));
-    if (t->kind == QS_ZK_JAVA && isize > QS_ZIP_MAX_CLASS) t->kind = QS_ZK_UNREADABLE;
-    z->files = t->kind == QS_ZK_FILE, z->archives = t->kind == QS_ZK_ARCHIVE, z->java = t->kind == QS_ZK_JAVA;
-    z->dex = t->kind == QS_ZK_DEX, z->unreadable = t->kind == QS_ZK_UNREADABLE;
+    if (at >= f.len) { z->damaged = 1; return QS_RC_OK; }
+    qs_rc rc = add(z, &cap, &ncap, &nn, f, (const uint8_t *)"payload.cpio", 12, at, f.len - at, -1);
+    if (rc == QS_RC_OK && z->e->kind != QS_ZK_ARCHIVE && z->e->kind != QS_ZK_UNREADABLE) z->damaged = 1; /* a payload is always an archive */
+    if (rc != QS_RC_OK) qs_zip_free(z);
+    return rc;
+}
+
+/* ---- cpio, the "new ASCII" format: cpio(5) ---- */
+static int hex8(const uint8_t *p, uint32_t *v) {
+    *v = 0;
+    for (int i = 0; i < 8; i++) {
+        uint32_t c = p[i], d = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : 16;
+        if (d == 16) return 0;
+        *v = *v << 4 | d;
+    }
+    return 1;
+}
+int qs_cpio_is(qs_buf f) {
+    uint32_t v;
+    return f.len >= 110 && memcmp(f.ptr, "07070", 5) == 0 && (f.ptr[5] == '1' || f.ptr[5] == '2') && hex8(f.ptr + 6, &v) && hex8(f.ptr + 94, &v) && v > 0;
+}
+qs_rc qs_cpio_open(qs_buf f, qs_zip *z) {
+    uint32_t cap = 0, ncap = 0, nn = 0;
+    uint64_t at = 0;
+    memset(z, 0, sizeof *z);
+    z->format = QS_AF_CPIO;
+    for (;;) {
+        uint32_t mode, size, nl;
+        z->damaged = 1; /* until the trailer */
+        if (!qs_range_ok(f.len, at, 110) || !qs_cpio_is((qs_buf){f.ptr + at, f.len - at}) || !hex8(f.ptr + at + 14, &mode) || !hex8(f.ptr + at + 54, &size) || !hex8(f.ptr + at + 94, &nl)) break;
+        uint64_t name = at + 110, data = (name + nl + 3) & ~UINT64_C(3);
+        if (nl > 65535 || !qs_range_ok(f.len, name, nl) || data > f.len || !qs_range_ok(f.len, data, size)) break;
+        if (nl == 11 && memcmp(f.ptr + name, "TRAILER!!!", 11) == 0) { z->damaged = 0; break; }
+        if (z->n == QS_ZIP_MAX_ENTRIES || nn > QS_TAR_MAX_NAMES - nl) break;
+        uint32_t type = mode & 0170000;
+        qs_rc rc = add(z, &cap, &ncap, &nn, f, f.ptr + name, nl - 1, data, size, type == 0040000 ? QS_ZK_FOLDER : type == 0100000 ? -1 : QS_ZK_OTHER);
+        if (rc != QS_RC_OK) { qs_zip_free(z); return rc; }
+        at = (data + size + 3) & ~UINT64_C(3);
+    }
     return QS_RC_OK;
 }

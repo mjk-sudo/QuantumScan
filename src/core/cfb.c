@@ -125,8 +125,8 @@ qs_rc qs_cfb_open(qs_buf f, qs_zip *z) {
         t->data_off = r32(db, 128ull * i + 116), t->usize = r32(db, 128ull * i + 120);
         if (c.ss == 4096) t->usize |= (uint64_t)r32(db, 128ull * i + 124) << 32;
         t->method = t->usize < 4096; /* in the mini stream */
-        uint8_t h[16];
-        uint64_t want = t->usize < 16 ? t->usize : 16;
+        uint8_t h[512];
+        uint64_t want = t->usize < sizeof h ? t->usize : sizeof h;
         uint64_t got = t->method ? mini_read(&m, (uint32_t)t->data_off, h, want) : read_chain(&c, (uint32_t)t->data_off, 0, h, want);
         if (t->name_len && z->names[t->name_off] == '!') {
             t->kind = QS_ZK_OTHER;
@@ -134,7 +134,7 @@ qs_rc qs_cfb_open(qs_buf f, qs_zip *z) {
             z->msi_files |= t->name_len == 5 && memcmp(z->names + t->name_off, "!File", 5) == 0 && t->usize != 0;
             continue;
         }
-        t->kind = (uint8_t)(t->usize == 0 ? QS_ZK_OTHER : got != want || t->usize > f.len ? QS_ZK_UNREADABLE : qs_zip_kind_of(h, (uint32_t)got, z->names + t->name_off, t->name_len));
+        t->kind = (uint8_t)(t->usize == 0 ? QS_ZK_OTHER : got != want || t->usize > f.len ? QS_ZK_UNREADABLE : qs_zip_kind_of(h, got, t->usize, z->names + t->name_off, t->name_len));
         if (t->kind == QS_ZK_JAVA) t->kind = QS_ZK_UNREADABLE;
         if (t->kind == QS_ZK_FILE || t->kind == QS_ZK_ARCHIVE) {
             if (t->usize > QS_ZIP_MAX_MEMBER || t->usize > f.len - total || z->files + z->archives == QS_ZIP_MAX_SCANNED) t->kind = QS_ZK_UNREADABLE;

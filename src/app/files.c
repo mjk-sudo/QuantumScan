@@ -2,6 +2,7 @@
 #include "files.h"
 
 #include <io.h>
+#include <stdint.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,18 +24,24 @@ void list_add(file_list *l, const wchar_t *p) {
         char **nm = (char **)realloc(l->member, (size_t)nc * sizeof *nm);
         if (nm == NULL) { l->oom = 1; return; }
         l->member = nm;
+        uint64_t *ns = (uint64_t *)realloc(l->size, (size_t)nc * sizeof *ns);
+        if (ns == NULL) { l->oom = 1; return; }
+        l->size = ns;
+        uint64_t *no = (uint64_t *)realloc(l->open, (size_t)nc * sizeof *no);
+        if (no == NULL) { l->oom = 1; return; }
+        l->open = no;
         l->cap = nc;
     }
     wchar_t *c = _wcsdup(p);
     if (c == NULL) { l->oom = 1; return; }
-    l->rel[l->n] = l->root, l->arc[l->n] = 0, l->member[l->n] = NULL;
+    l->rel[l->n] = l->root, l->arc[l->n] = 0, l->member[l->n] = NULL, l->size[l->n] = l->open[l->n] = 0;
     l->v[l->n++] = c;
 }
 
 void list_free(file_list *l) {
     for (uint32_t i = 0; i < l->n; i++) free(l->v[i]), free(l->member[i]);
-    free(l->v), free(l->rel), free(l->arc), free(l->member);
-    l->v = NULL, l->rel = NULL, l->arc = NULL, l->member = NULL, l->n = l->cap = 0;
+    free(l->v), free(l->rel), free(l->arc), free(l->member), free(l->size), free(l->open);
+    l->v = NULL, l->rel = NULL, l->arc = NULL, l->member = NULL, l->size = l->open = NULL, l->n = l->cap = 0;
 }
 
 wchar_t *os_path(const wchar_t *p) {
@@ -113,26 +120,38 @@ static int known_start(const wchar_t *path) {
     return yes;
 }
 
-/* SPEC D58. Files with these names are opened as archives when they start like one; so is any file named on the command line. */
+/* SPEC D58, D73. Files with these names are opened as archives when they start like one; so is any file named on the command line. */
 int is_archive(const wchar_t *ext) {
-    if (_wcsicmp(ext, L".gz") == 0 && wcslen(ext) == 3) { /* only .tar.gz: other .gz files are mostly logs and documents */
+    static const wchar_t *const ONE[] = {L".gz", L".xz", L".zst", L".bz2", L".lzma"}; /* one compressed file: mostly logs and documents */
+    static const wchar_t *const HOLDS[] = {L".tar", L".ko", L".cpio"};
+    if (one_of(ext, ONE, _countof(ONE))) { /* ".tar.gz", ".ko.xz", ".dll.gz": what it holds is told by the extension before */
         const wchar_t *s = ext;
-        for (int i = 0; i < 4; i++)
-            if (*--s == L'\\' || *s == L'/') return 0; /* a path has a separator or drive in front of the name */
-        return _wcsnicmp(s, L".tar", 4) == 0;
+        wchar_t in[16];
+        while (s[-1] != L'.' && s[-1] != L'\\' && s[-1] != L'/' && s[-1] != L':' && ext - s < 12) s--; /* a path has a separator or drive in front of the name */
+        if (s[-1] != L'.') return 0;
+        wcsncpy_s(in, _countof(in), s - 1, (size_t)(ext - s) + 1);
+        return one_of(in, HOLDS, _countof(HOLDS)) || is_program(in);
     }
-    static const wchar_t *const A[] = {L".zip", L".jar", L".war", L".ear", L".aar", L".apk", L".whl", L".nupkg", L".vsix", L".msix", L".appx", L".xpi", L".msi", L".msp", L".msm", L".cab", L".tar", L".tgz", L".crate"};
+    static const wchar_t *const A[] = {L".zip", L".jar", L".war", L".ear", L".aar", L".apk", L".whl", L".nupkg", L".vsix", L".msix", L".appx", L".xpi", L".msi", L".msp", L".msm", L".cab", L".tar", L".tgz", L".crate",
+                                       L".7z", L".txz", L".tzst", L".tbz2", L".tbz", L".tlz", L".deb", L".udeb", L".ipk", L".rpm", L".conda", L".crx", L".cpio", L".msixbundle", L".appxbundle", L".snupkg", L".egg"};
     return one_of(ext, A, _countof(A));
 }
 
 int zip_start(const wchar_t *path) {
+    static const struct { uint8_t n; const char *b; } M[] = {{3, "\x1F\x8B\x08"}, {4, "PK\3\4"}, {4, "MSCF"}, {4, "\xD0\xCF\x11\xE0"}, {4, "7z\xBC\xAF"}, {5, "\xFD" "7zXZ"}, {4, "\x28\xB5\x2F\xFD"}, {3, "BZh"},
+                                                            {21, "!<arch>\ndebian-binary"}, {4, "\xED\xAB\xEE\xDB"}, {5, "07070"}, {4, "Cr24"}, {3, "\x5D\0\0"}};
     char b[262];
     DWORD got = 0;
     HANDLE h = open_for(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0);
     if (h == INVALID_HANDLE_VALUE) return 0;
     BOOL ok = GetFileType(h) == FILE_TYPE_DISK && ReadFile(h, b, sizeof b, &got, NULL);
     CloseHandle(h);
-    return ok && got >= 4 && (memcmp(b, "\x1F\x8B\x08", 3) == 0 || (got == 262 && memcmp(b + 257, "ustar", 5) == 0) || memcmp(b, "PK\3\4", 4) == 0 || memcmp(b, "MSCF", 4) == 0 || memcmp(b, "\xD0\xCF\x11\xE0", 4) == 0);
+    if (!ok || got < 21) return 0;
+    if (got == 262 && memcmp(b + 257, "ustar", 5) == 0) return 1;
+    if ((b[0] & 0xF0) == 0x50 && memcmp(b + 1, "\x2A\x4D\x18", 3) == 0) return 1; /* a skippable frame of Zstandard in front */
+    for (size_t i = 0; i < _countof(M); i++)
+        if (memcmp(b, M[i].b, M[i].n) == 0) return 1;
+    return 0;
 }
 
 static wchar_t fold(wchar_t c) { return c == L'/' ? L'\\' : (wchar_t)(uintptr_t)CharLowerW((LPWSTR)(uintptr_t)c); }

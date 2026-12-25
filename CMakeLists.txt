@@ -74,6 +74,8 @@ add_library(qs_core STATIC
   src/core/tar.c             # tar and gzip (SPEC D64)
   src/core/keystore.c        # key stores (SPEC D64)
   src/core/zip.c             # members of ZIP archives (SPEC D58)
+  src/core/streams.c         # gzip, xz, zstd, bzip2, LZMA streams (SPEC D73)
+  src/core/sevenzip.c        # 7z archives (SPEC D73)
   src/core/libver.c
   src/core/rsakey.c
   src/core/keytext.c
@@ -184,6 +186,7 @@ qs_add_unit_test(test_keytext tests/unit/test_keytext.c)
 qs_add_unit_test(test_other_files tests/unit/test_other_files.c)
 qs_add_unit_test(test_zip tests/unit/test_zip.c)
 qs_add_unit_test(test_tar tests/unit/test_tar.c)
+qs_add_unit_test(test_archives tests/unit/test_archives.c)
 qs_add_unit_test(test_elf_code tests/unit/test_elf_code.c)
 qs_add_unit_test(test_cab tests/unit/test_cab.c)
 qs_add_unit_test(test_java tests/unit/test_java.c)
@@ -200,6 +203,10 @@ add_executable(emucheck tools/emucheck/emucheck.c)
 target_include_directories(emucheck PRIVATE src)
 target_link_libraries(emucheck PRIVATE qs_core)
 add_test(NAME emucheck COMMAND emucheck 7 60000)
+
+# SPEC D73: our decompressors against Python's
+add_executable(streamcheck tools/streamcheck/streamcheck.c)
+target_link_libraries(streamcheck PRIVATE qs_core)
 qs_add_unit_test(test_x86 tests/unit/test_x86.c)
 target_compile_definitions(test_x86 PRIVATE "QS_X86_VECTORS=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors.txt\""
   "QS_X86_VECTORS32=\"${CMAKE_SOURCE_DIR}/tests/data/x86_vectors32.txt\"")
@@ -275,7 +282,7 @@ target_link_libraries(qs-worker-faulty PRIVATE qs_core)
 file(TO_CMAKE_PATH "${CMAKE_SOURCE_DIR}/tools/viewer/report-viewer.html" QS_VIEWER_HTML)
 configure_file(src/app/quantumscan.rc.in "${CMAKE_BINARY_DIR}/generated/quantumscan.rc" @ONLY)
 set_property(SOURCE "${CMAKE_BINARY_DIR}/generated/quantumscan.rc" PROPERTY OBJECT_DEPENDS "${QS_VIEWER_HTML}")
-add_executable(quantumscan src/app/controller.c src/app/files.c "${CMAKE_BINARY_DIR}/generated/quantumscan.rc")
+add_executable(quantumscan src/app/controller.c src/app/files.c src/app/session.c "${CMAKE_BINARY_DIR}/generated/quantumscan.rc")
 target_link_libraries(quantumscan PRIVATE qs_core shell32 ole32 advapi32 bcrypt)
 
 # Release builds (docs/RELEASE.md): the owner's PUBLIC key; the private key is never needed to build.
@@ -359,6 +366,16 @@ if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
                  "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb")
         set_tests_properties(test_key_files PROPERTIES TIMEOUT 600)
       endif()
+    endif()
+    # SPEC D73: the decompressors against Python's own, intact, cut off and damaged; archives of every kind against 7-Zip
+    add_test(NAME test_streams COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_streams.py" "$<TARGET_FILE:streamcheck>"
+             "$ENV{SystemRoot}/System32/bcrypt.dll")
+    set_tests_properties(test_streams PROPERTIES TIMEOUT 900)
+    find_program(QS_7Z 7z)
+    if(QS_7Z)
+      add_test(NAME test_archive_tools COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_archives.py"
+               "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb" "${QS_7Z}")
+      set_tests_properties(test_archive_tools PROPERTIES TIMEOUT 600)
     endif()
     # SPEC D50: patterns appended to a program can neither hide its findings nor break the report
     add_test(NAME test_flood COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_flood.py"

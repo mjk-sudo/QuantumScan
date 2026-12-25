@@ -268,14 +268,15 @@ static int folder(qs_buf f, uint64_t rec, sink fn, void *ctx, uint64_t *used) {
     return ok;
 }
 
-typedef struct look { qs_zip *z; uint32_t *ord, n, i; uint8_t (*head)[16]; uint8_t *got; uint64_t budget, end; } look;
-static int look_at(void *ctx, uint64_t at, const uint8_t *p, uint32_t n) { /* the first 16 bytes of every file */
+#define HEAD 512 /* what qs_zip_kind_of needs for a tar archive */
+typedef struct look { qs_zip *z; uint32_t *ord, n, i; uint8_t (*head)[HEAD]; uint16_t *got; uint64_t budget, end; } look;
+static int look_at(void *ctx, uint64_t at, const uint8_t *p, uint32_t n) { /* the first bytes of every file */
     look *l = (look *)ctx;
     l->end = at + n;
     for (uint32_t i = l->i; i < l->n; i++) {
         const qs_zip_entry *t = &l->z->e[l->ord[i]];
         if (t->csize >= at + n) break;
-        uint32_t want = t->usize < 16 ? (uint32_t)t->usize : 16;
+        uint32_t want = t->usize < HEAD ? (uint32_t)t->usize : HEAD;
         while (l->got[i] < want && t->csize + l->got[i] >= at && t->csize + l->got[i] < at + n) l->head[i][l->got[i]] = p[t->csize + l->got[i] - at], l->got[i]++;
         if (l->got[i] == want && i == l->i) l->i++;
     }
@@ -320,7 +321,7 @@ qs_rc qs_cab_open(qs_buf f, int full, qs_zip *z) {
         q = e + 1;
     }
     if (!full || !z->n) return QS_RC_OK;
-    look l = {z, (uint32_t *)malloc(z->n * sizeof(uint32_t)), 0, 0, calloc(z->n, 16), calloc(z->n, 1), 0, 0};
+    look l = {z, (uint32_t *)malloc(z->n * sizeof(uint32_t)), 0, 0, calloc(z->n, HEAD), calloc(z->n, sizeof(uint16_t)), 0, 0};
     qs_rc rc = l.ord && l.head && l.got ? QS_RC_OK : QS_RC_NO_MEMORY;
     if (rc == QS_RC_OK) {
         uint32_t *all = l.ord, m = 0;
@@ -329,7 +330,8 @@ qs_rc qs_cab_open(qs_buf f, int full, qs_zip *z) {
             if (z->e[i].kind == QS_ZK_FILE) all[m++] = i;
         g_sort = z->e;
         if (m) qsort(all, m, sizeof *all, by_place);
-        uint8_t (*head)[16] = l.head, *got = l.got;
+        uint8_t (*head)[HEAD] = l.head;
+        uint16_t *got = l.got;
         for (uint32_t a = 0, b; a < m && rc == QS_RC_OK; a = b) {
             for (b = a; b < m && z->e[all[b]].data_off == z->e[all[a]].data_off; b++) {}
             l.ord = all + a, l.n = b - a, l.i = 0, l.head = head + a, l.got = got + a, l.end = 0;
@@ -341,7 +343,7 @@ qs_rc qs_cab_open(qs_buf f, int full, qs_zip *z) {
             for (uint32_t i = a; i < b; i++) {
                 qs_zip_entry *t = &z->e[all[i]];
                 uint64_t last = t->csize + t->usize;
-                t->kind = (uint8_t)(last > l.end ? QS_ZK_UNREADABLE : qs_zip_kind_of(head[i], got[i], f.ptr + t->name_off, t->name_len));
+                t->kind = (uint8_t)(last > l.end ? QS_ZK_UNREADABLE : qs_zip_kind_of(head[i], got[i], t->usize, f.ptr + t->name_off, t->name_len));
                 if (t->kind == QS_ZK_JAVA) t->kind = QS_ZK_UNREADABLE;
                 if (t->kind != QS_ZK_FILE && t->kind != QS_ZK_ARCHIVE) continue;
                 if (last > QS_CAB_MAX_WORK - work) t->kind = QS_ZK_UNREADABLE;
@@ -370,9 +372,25 @@ static int copy_to(void *ctx, uint64_t at, const uint8_t *p, uint32_t n) {
     }
     return c->got < c->len;
 }
-qs_rc qs_cab_extract(qs_buf f, const qs_zip_entry *t, uint8_t *out) {
-    copy c = {out, t->csize, t->usize, 0};
+qs_rc qs_cab_extract(qs_buf f, qs_zip *z, uint32_t i, uint8_t *out) {
+    const qs_zip_entry *t = &z->e[i];
     uint64_t used = 0;
+    if (z->keep && z->block.id != t->data_off + 1) { /* the whole folder: the other members follow */
+        copy a = {0};
+        for (uint32_t k = 0; k < z->n; k++)
+            if (z->e[k].data_off == t->data_off && z->e[k].kind != QS_ZK_UNREADABLE && z->e[k].csize + z->e[k].usize > a.len) a.len = z->e[k].csize + z->e[k].usize;
+        free(z->block.p), memset(&z->block, 0, sizeof z->block);
+        if (a.len <= QS_CAB_MAX_KEEP && (a.out = (uint8_t *)malloc((size_t)a.len + 1)) != NULL) {
+            folder(f, t->data_off, copy_to, &a, &used); /* what comes before damaged data is good */
+            z->block.p = a.out, z->block.n = a.got, z->block.id = t->data_off + 1;
+        }
+        used = 0;
+    }
+    if (z->block.id == t->data_off + 1 && qs_range_ok(z->block.n, t->csize, t->usize)) {
+        memcpy(out, z->block.p + t->csize, (size_t)t->usize);
+        return QS_RC_OK;
+    }
+    copy c = {out, t->csize, t->usize, 0};
     int ok = folder(f, t->data_off, copy_to, &c, &used);
     return ok < 0 ? QS_RC_NO_MEMORY : ok && c.got == c.len ? QS_RC_OK : QS_RC_BAD_ARG;
 }

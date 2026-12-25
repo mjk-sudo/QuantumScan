@@ -1137,7 +1137,7 @@ static qs_rc key_file(qs_analysis *a, qs_buf f, const qs_scan_impl *impl, const 
     return rc == QS_RC_OK ? finish(a) : rc;
 }
 
-static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const qs_scan_impl *impl, int *done) {
+static qs_rc analyze_other(qs_analysis *a, qs_buf f, const char *name, const qs_sigdb *db, const qs_scan_impl *impl, int *done) {
     qs_model *m = &a->m;
     qs_pe_security sec;
     memset(&sec, 0, sizeof sec);
@@ -1174,21 +1174,21 @@ static qs_rc analyze_other(qs_analysis *a, qs_buf f, const qs_sigdb *db, const q
     }
     if (qs_zip_is(f)) { /* SPEC D58: the members are analysed one by one, each with its own report */
         qs_zip z;
-        rc = qs_zip_open(f, &z);
+        rc = qs_zip_open_as(f, 1, (const uint8_t *)name, name ? (uint32_t)strlen(name) : 0, &z);
         if (rc != QS_RC_OK) return rc;
         /* a compound file can be anything, such as an old Office document: only installers and files with something inside count */
         if (z.format == QS_AF_CFB ? z.msi || z.files || z.archives : z.n || !z.damaged) {
-            a->format = "ARCHIVE";
+            a->format = "ARCHIVE", z.keep = 1;
             rc = java_classes(a, f, &z);
             if (rc != QS_RC_OK) { qs_zip_free(&z); return rc; }
             z.unreadable += a->java.undecodable;
             char text[400];
             int n = snprintf(text, sizeof text, "%s: %u entries, %u program or key file(s) and %u archive(s) inside, reported separately",
-                             z.format == QS_AF_TAR ? "tar archive" : z.format == QS_AF_GZ ? "gzip file" : z.format == QS_AF_CAB ? "Cabinet" : z.format == QS_AF_CFB ? (z.msi ? "Windows installer" : "Compound file") : "ZIP archive", z.n, z.files, z.archives);
+                             z.format == QS_AF_CFB && !z.msi ? "Compound file" : qs_zip_format_name(z.format), z.n, z.files, z.archives);
             if (z.java) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java class file(s) read", z.java);
             if (z.dex) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Android code file(s) (.dex) are not read", z.dex);
             if (a->java.unknown) n += snprintf(text + n, sizeof text - (size_t)n, "; %u Java call(s) take their algorithm name from elsewhere", a->java.unknown);
-            if (z.unreadable) n += snprintf(text + n, sizeof text - (size_t)n, "; %u member(s) could not be read (encrypted, other compression, damaged, split over several cabinets or over a limit)", z.unreadable);
+            if (z.unreadable) n += snprintf(text + n, sizeof text - (size_t)n, "; %u member(s) could not be read (encrypted: %u; or other compression, damaged, split over several files or over a limit)", z.unreadable, z.encrypted);
             int outside = z.msi_files && !z.archives; /* the installer lists files and holds no cabinet */
             if (outside) n += snprintf(text + n, sizeof text - (size_t)n, "; the files it installs lie outside it, in a .cab file or folder: scan that too");
             if (z.damaged) snprintf(text + n, sizeof text - (size_t)n, "; the directory is damaged");
@@ -1226,7 +1226,7 @@ static qs_rc analyze_inner(const qs_input *in, const char *load_failure_reason, 
     if (rc != QS_RC_OK) return rc == QS_RC_NO_MEMORY ? rc : QS_RC_BAD_ARG;
     if (a->pe.reason == QS_PER_NOT_PE) {
         int done;
-        rc = analyze_other(a, f, db, impl, &done);
+        rc = analyze_other(a, f, opts ? opts->name : NULL, db, impl, &done);
         if (rc != QS_RC_OK || done) return rc;
     }
     a->have_pe = 1;

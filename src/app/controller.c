@@ -48,6 +48,7 @@
 
 #include "files.h"
 #include "proto.h"
+#include "session.h"
 #include "qs/analyze.h"
 #include "qs/cbom.h"
 #include "qs/depmap.h"
@@ -283,247 +284,6 @@ static void last_seen_write(const wchar_t *p, uint64_t v) {
     CloseHandle(h);
 }
 
-/* ---- sandboxed worker ---- */
-typedef struct reader {
-    HANDLE h;
-    uint8_t *buf;
-    size_t len, cap;
-    int overflow;
-} reader;
-
-static DWORD WINAPI reader_main(LPVOID arg) {
-    reader *r = (reader *)arg;
-    uint8_t tmp[65536];
-    for (;;) {
-        DWORD got = 0;
-        if (!ReadFile(r->h, tmp, sizeof tmp, &got, NULL) || got == 0) break;
-        if (r->overflow || r->len + got > QS_PROTO_MAX_REPORT + 12u) { r->overflow = 1; continue; } /* drain */
-        if (r->len + got > r->cap) {
-            size_t nc = r->cap ? r->cap * 2 : 1u << 20;
-            while (nc < r->len + got) nc *= 2;
-            uint8_t *q = (uint8_t *)realloc(r->buf, nc);
-            if (q == NULL) { r->overflow = 1; continue; }
-            r->buf = q;
-            r->cap = nc;
-        }
-        memcpy(r->buf + r->len, tmp, got);
-        r->len += got;
-    }
-    return 0;
-}
-
-typedef struct wres {
-    int launched, timed_out, shared; /* shared: another program had the input open for writing */
-    DWORD exit_code, launch_error;
-    uint64_t peak_mem;
-    reader out;
-} wres;
-
-static HANDLE low_integrity_token(void) {
-    HANDLE tok = NULL, rtok = NULL;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
-                          &tok))
-        return NULL;
-    BOOL ok = CreateRestrictedToken(tok, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, 0, NULL, &rtok);
-    CloseHandle(tok);
-    if (!ok) return NULL;
-    SID_IDENTIFIER_AUTHORITY ml = SECURITY_MANDATORY_LABEL_AUTHORITY;
-    PSID low = NULL;
-    if (!AllocateAndInitializeSid(&ml, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &low)) {
-        CloseHandle(rtok);
-        return NULL;
-    }
-    TOKEN_MANDATORY_LABEL tml;
-    memset(&tml, 0, sizeof tml);
-    tml.Label.Attributes = SE_GROUP_INTEGRITY;
-    tml.Label.Sid = low;
-    ok = SetTokenInformation(rtok, TokenIntegrityLevel, &tml, (DWORD)(sizeof tml + GetLengthSid(low)));
-    FreeSid(low);
-    if (!ok) {
-        CloseHandle(rtok);
-        return NULL;
-    }
-    return rtok;
-}
-
-static void append_arg(wchar_t *cmd, size_t cap, const wchar_t *a) {
-    /* CommandLineToArgvW quoting: backslashes before a quote are doubled */
-    size_t n = wcslen(cmd);
-    if (n && n + 1 < cap) cmd[n++] = L' ';
-    if (n + 1 < cap) cmd[n++] = L'"';
-    size_t bs = 0;
-    for (const wchar_t *p = a; *p && n + 4 < cap; p++) {
-        if (*p == L'\\') { bs++; cmd[n++] = L'\\'; continue; }
-        if (*p == L'"') {
-            for (size_t k = 0; k < bs + 1 && n + 2 < cap; k++) cmd[n++] = L'\\';
-        }
-        bs = 0;
-        cmd[n++] = *p;
-    }
-    for (size_t k = 0; k < bs && n + 2 < cap; k++) cmd[n++] = L'\\';
-    if (n + 1 < cap) cmd[n++] = L'"';
-    cmd[n] = 0;
-}
-
-/* member: a place inside the archive "input", or NULL; list: ask for its members instead of a report (SPEC D58) */
-static void run_worker(const opts *o, const wchar_t *worker, const wchar_t *input, const char *member, int list, uint64_t now, const uint8_t *db,
-                       uint32_t dblen, wres *w) {
-    memset(w, 0, sizeof *w);
-    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
-    HANDLE in_r = NULL, in_w = NULL, out_r = NULL, out_w = NULL, nul = INVALID_HANDLE_VALUE, job = NULL, tok = NULL;
-    HANDLE fh = INVALID_HANDLE_VALUE; /* the input, opened here and handed to the worker */
-    LPPROC_THREAD_ATTRIBUTE_LIST al = NULL;
-    PROCESS_INFORMATION pi = {0};
-    HANDLE th = NULL;
-    w->out.h = NULL;
-    if (!CreatePipe(&in_r, &in_w, &sa, dblen + 64) || !CreatePipe(&out_r, &out_w, &sa, 1u << 16)) goto fail;
-    SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
-    nul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
-    if (nul == INVALID_HANDLE_VALUE) goto fail;
-    /* Broker (SPEC §3.1): open the input here, read-only and share-read only (no other writer
-     * or deleter while it is held), and pass ONLY this handle to the worker, which opens no path
-     * itself. If it cannot be opened (missing, directory, device...), the worker gets the path
-     * instead and reports the reason, so failure reasons stay in one place. */
-    fh = open_for(input, GENERIC_READ, FILE_SHARE_READ, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN);
-    if (fh == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION) { /* SPEC D70: another program has it open for writing. The worker
-        reads it once into its own memory, so a change meanwhile can only make the result inexact, which the report says */
-        fh = open_for(input, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN);
-        w->shared = fh != INVALID_HANDLE_VALUE;
-    }
-    if (fh != INVALID_HANDLE_VALUE && GetFileType(fh) != FILE_TYPE_DISK) {
-        CloseHandle(fh);
-        fh = INVALID_HANDLE_VALUE;
-    }
-
-    job = CreateJobObjectW(NULL, NULL);
-    if (job == NULL) goto fail;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
-    memset(&lim, 0, sizeof lim);
-    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_PROCESS_TIME |
-                                           JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
-                                           JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-    lim.BasicLimitInformation.ActiveProcessLimit = 1;
-    lim.BasicLimitInformation.PerProcessUserTimeLimit.QuadPart = (LONGLONG)(o->cpu_s * 10000000ull);
-    lim.ProcessMemoryLimit = (SIZE_T)(o->mem_mb << 20);
-    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof lim)) goto fail;
-    JOBOBJECT_BASIC_UI_RESTRICTIONS ui = {JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
-                                          JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_GLOBALATOMS |
-                                          JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD |
-                                          JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_WRITECLIPBOARD};
-    SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof ui);
-
-    tok = low_integrity_token();
-    if (tok == NULL) goto fail;
-    SIZE_T asz = 0;
-    InitializeProcThreadAttributeList(NULL, 1, 0, &asz);
-    al = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, asz);
-    if (al == NULL || !InitializeProcThreadAttributeList(al, 1, 0, &asz)) goto fail;
-    HANDLE inherit[4] = {in_r, out_w, nul, fh};
-    size_t n_inherit = fh != INVALID_HANDLE_VALUE ? 4 : 3;
-    if (!UpdateProcThreadAttribute(al, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, n_inherit * sizeof(HANDLE), NULL,
-                                   NULL))
-        goto fail;
-    STARTUPINFOEXW si;
-    memset(&si, 0, sizeof si);
-    si.StartupInfo.cb = sizeof si;
-    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdInput = in_r;
-    si.StartupInfo.hStdOutput = out_w;
-    si.StartupInfo.hStdError = nul;
-    si.lpAttributeList = al;
-
-    wchar_t cmd[PATH_CAP + 4 * MAX_PATH + 256]; /* not static: several workers start at once */
-    cmd[0] = 0;
-    wchar_t nows[32];
-    swprintf(nows, 32, L"%llu", (unsigned long long)now);
-    append_arg(cmd, _countof(cmd), worker);
-    if (fh != INVALID_HANDLE_VALUE) {
-        wchar_t hs[32]; /* inherited handles keep their value in the child */
-        swprintf(hs, 32, L"%llX", (unsigned long long)(uintptr_t)fh);
-        append_arg(cmd, _countof(cmd), L"--input-handle");
-        append_arg(cmd, _countof(cmd), hs);
-    } else {
-        append_arg(cmd, _countof(cmd), L"--input");
-        append_arg(cmd, _countof(cmd), input);
-    }
-    append_arg(cmd, _countof(cmd), L"--now");
-    append_arg(cmd, _countof(cmd), nows);
-    append_arg(cmd, _countof(cmd), L"--impl");
-    append_arg(cmd, _countof(cmd), o->impl);
-    if (member) {
-        wchar_t ms[64];
-        swprintf(ms, 64, L"%hs", member);
-        append_arg(cmd, _countof(cmd), L"--member");
-        append_arg(cmd, _countof(cmd), ms);
-    }
-    if (list) {
-        append_arg(cmd, _countof(cmd), L"--list-members");
-        append_arg(cmd, _countof(cmd), L"1");
-    }
-    if (o->call_graph) {
-        append_arg(cmd, _countof(cmd), L"--call-graph");
-        append_arg(cmd, _countof(cmd), L"1");
-    }
-    if (o->fault) {
-        append_arg(cmd, _countof(cmd), L"--fault");
-        append_arg(cmd, _countof(cmd), o->fault);
-    }
-    if (!CreateProcessAsUserW(tok, worker, cmd, NULL, NULL, TRUE,
-                              CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS |
-                                  CREATE_UNICODE_ENVIRONMENT,
-                              NULL, NULL, &si.StartupInfo, &pi)) {
-        w->launch_error = GetLastError();
-        goto fail;
-    }
-    if (!AssignProcessToJobObject(job, pi.hProcess)) {
-        w->launch_error = GetLastError();
-        TerminateProcess(pi.hProcess, 1);
-        goto fail;
-    }
-    w->launched = 1;
-    CloseHandle(in_r), in_r = NULL;
-    CloseHandle(out_w), out_w = NULL;
-    CloseHandle(nul), nul = INVALID_HANDLE_VALUE;
-    if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh), fh = INVALID_HANDLE_VALUE; /* the worker holds its copy */
-    w->out.h = out_r;
-    th = CreateThread(NULL, 0, reader_main, &w->out, 0, NULL);
-    ResumeThread(pi.hThread);
-    uint8_t hdr[8];
-    memcpy(hdr, QS_PROTO_DB_MAGIC, 4);
-    memcpy(hdr + 4, &dblen, 4);
-    DWORD put;
-    WriteFile(in_w, hdr, 8, &put, NULL); /* fits the pipe buffer: never blocks */
-    WriteFile(in_w, db, dblen, &put, NULL);
-    CloseHandle(in_w), in_w = NULL;
-    if (WaitForSingleObject(pi.hProcess, o->timeout_ms) == WAIT_TIMEOUT) {
-        w->timed_out = 1;
-        TerminateJobObject(job, 0xDEAD);
-        WaitForSingleObject(pi.hProcess, 10000);
-    }
-    GetExitCodeProcess(pi.hProcess, &w->exit_code);
-    if (th) WaitForSingleObject(th, 10000);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION acct;
-    if (QueryInformationJobObject(job, JobObjectExtendedLimitInformation, &acct, sizeof acct, NULL))
-        w->peak_mem = acct.PeakProcessMemoryUsed;
-fail:
-    if (th) CloseHandle(th);
-    if (pi.hThread) CloseHandle(pi.hThread);
-    if (pi.hProcess) CloseHandle(pi.hProcess);
-    if (al) {
-        DeleteProcThreadAttributeList(al);
-        HeapFree(GetProcessHeap(), 0, al);
-    }
-    if (tok) CloseHandle(tok);
-    if (job) CloseHandle(job); /* kill-on-close */
-    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
-    if (fh != INVALID_HANDLE_VALUE) CloseHandle(fh);
-    if (in_r) CloseHandle(in_r);
-    if (in_w) CloseHandle(in_w);
-    if (out_w) CloseHandle(out_w);
-    if (out_r) CloseHandle(out_r);
-}
-
 /* ---- per-file processing ---- */
 typedef struct db_ctx {
     const qs_sigdb *db;
@@ -531,6 +291,7 @@ typedef struct db_ctx {
     uint32_t len;
     uint64_t now;
     char checked_utc[32];
+    worker_opts w;
 } db_ctx;
 
 static void fill_db(qs_report_info *info, const qs_sigdb *db) {
@@ -810,7 +571,7 @@ typedef struct scan_slot {
     wchar_t full[PATH_CAP];
     int was_trimmed;
     uint64_t ms;
-    wres w;
+    wres w;               /* w.buf: the frame with the report */
     qs_report_view v;
     const char *fail; /* NULL, a literal, or why_buf */
     char why_buf[160];
@@ -819,7 +580,40 @@ typedef struct scan_slot {
     LONG64 held; /* bytes this result holds until it is reported */
 } scan_slot;
 
-static void scan_one(const opts *o, const wchar_t *worker, const file_list *in, uint32_t idx, const db_ctx *dc, scan_slot *t) {
+/* The answer to one request: is it a report? */
+static void judge(scan_slot *t) {
+    const wres *w = &t->w;
+    t->fail = NULL;
+    t->cr = QS_CR_WORKER_FAILED;
+    memset(&t->v, 0, sizeof t->v);
+    uint32_t jl = 0;
+    if (!w->launched) {
+        snprintf(t->why_buf, sizeof t->why_buf, "WORKER_LAUNCH_FAILED (Win32 error %lu)", w->launch_error);
+        t->fail = t->why_buf;
+    } else if (w->timed_out) {
+        t->fail = "WORKER_TIMEOUT";
+    } else if (w->no_frame || (w->buf && qs_proto_check_report_frame(w->buf, w->len, &jl) != 0)) {
+        t->fail = "WORKER_PROTOCOL: bad frame";
+        t->cr = QS_CR_WORKER_PROTOCOL;
+    } else if (w->exit_code == ERROR_NOT_ENOUGH_QUOTA) {
+        t->fail = "WORKER_CPU_LIMIT";
+    } else if (w->exit_code == QS_WORKER_EXIT_NOMEM) {
+        t->fail = "WORKER_OUT_OF_MEMORY";
+    } else if (w->buf == NULL) {
+        snprintf(t->why_buf, sizeof t->why_buf, "WORKER_EXIT_0x%08lX", w->exit_code);
+        t->fail = t->why_buf;
+    } else {
+        const char *why = NULL;
+        if (qs_report_check((const char *)w->buf + 8, jl, &t->v, &why) != 0) {
+            snprintf(t->why_buf, sizeof t->why_buf, "WORKER_PROTOCOL: %s", why ? why : "invalid report");
+            t->fail = t->why_buf;
+            t->cr = QS_CR_WORKER_PROTOCOL;
+        }
+    }
+}
+
+/* Analyses input idx. *ps is the worker for its archive (NULL: none yet) and stays open unless this is the last request to it. */
+static void scan_one(const db_ctx *dc, const file_list *in, uint32_t idx, session **ps, int last, scan_slot *t) {
     const wchar_t *path_arg = in->v[idx];
     const uint32_t arc = in->arc[idx];
     wchar_t trimmed[PATH_CAP];
@@ -831,39 +625,25 @@ static void scan_one(const opts *o, const wchar_t *worker, const file_list *in, 
     if (arc) wcsncpy_s(trimmed, PATH_CAP, path_arg, arc), path = trimmed; /* the archive on disk */
     DWORD fl = GetFullPathNameW(path, PATH_CAP, t->full, NULL);
     if (fl == 0 || fl >= PATH_CAP) wcsncpy_s(t->full, PATH_CAP, path, _TRUNCATE);
-    run_worker(o, worker, t->full, in->member[idx], 0, dc->now, dc->bytes, dc->len, &t->w);
+    const char *place = in->member[idx] ? in->member[idx] : "";
+    char name[3 * MAX_PATH];
+    const wchar_t *base = wcsrchr(t->full, L'\\');
+    to_utf8(base ? base + 1 : t->full, name, sizeof name);
+    memset(&t->w, 0, sizeof t->w);
+    for (int again = 0;; again = 1) {
+        uint32_t before = session_answers(*ps);
+        if (*ps == NULL) *ps = session_open(&dc->w, t->full, name, 0);
+        if (*ps) session_ask(*ps, place, last || again, &t->w);
+        judge(t);
+        if (last || again || t->fail) session_close(*ps), *ps = NULL;
+        /* the members before it may have left the worker little memory: once more, alone, before anything is reported */
+        if (!t->fail || !before || again) break;
+        qs_report_view_free(&t->v);
+        free(t->w.buf), t->w.buf = NULL;
+    }
     if (arc) wcsncat_s(t->full, PATH_CAP, path_arg + arc, _TRUNCATE); /* the name in the reports */
     utc_now(t->finished, sizeof t->finished);
     t->ms = GetTickCount64() - t0;
-
-    const wres *w = &t->w;
-    t->fail = NULL;
-    t->cr = QS_CR_WORKER_FAILED;
-    memset(&t->v, 0, sizeof t->v);
-    uint32_t jl = 0;
-    if (!w->launched) {
-        snprintf(t->why_buf, sizeof t->why_buf, "WORKER_LAUNCH_FAILED (Win32 error %lu)", w->launch_error);
-        t->fail = t->why_buf;
-    } else if (w->timed_out) {
-        t->fail = "WORKER_TIMEOUT";
-    } else if (w->exit_code == ERROR_NOT_ENOUGH_QUOTA) {
-        t->fail = "WORKER_CPU_LIMIT";
-    } else if (w->exit_code == QS_WORKER_EXIT_NOMEM) {
-        t->fail = "WORKER_OUT_OF_MEMORY";
-    } else if (w->exit_code != QS_WORKER_OK) {
-        snprintf(t->why_buf, sizeof t->why_buf, "WORKER_EXIT_0x%08lX", w->exit_code);
-        t->fail = t->why_buf;
-    } else if (w->out.overflow || qs_proto_check_report_frame(w->out.buf, w->out.len, &jl) != 0) {
-        t->fail = "WORKER_PROTOCOL: bad frame";
-        t->cr = QS_CR_WORKER_PROTOCOL;
-    } else {
-        const char *why = NULL;
-        if (qs_report_check((const char *)w->out.buf + 8, jl, &t->v, &why) != 0) {
-            snprintf(t->why_buf, sizeof t->why_buf, "WORKER_PROTOCOL: %s", why ? why : "invalid report");
-            t->fail = t->why_buf;
-            t->cr = QS_CR_WORKER_PROTOCOL;
-        }
-    }
 }
 
 /* Reports one analysed input: text, JSON, CBOM, HTML. Consumes the slot; returns the exit class. */
@@ -916,7 +696,7 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
     if (GetComputerNameW(hw, &hl)) to_utf8(hw, host, sizeof host);
     const char *path8 = t->path8, *fail = t->fail;
     const wchar_t *full = t->full;
-    const uint8_t *b = t->w.out.buf;
+    const uint8_t *b = t->w.buf;
     qs_report_view v = t->v;
     qs_report_run run = {path8, t->started, t->finished, host, wcscmp(o->impl, L"c") == 0 ? "scalar-c" : "scalar-masm",
                          t->ms, dc->checked_utc, t->w.exit_code, t->w.launched, t->w.shared};
@@ -1017,8 +797,8 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
         qs_report_view_free(&v);
     }
     g_human = all;
-    free(t->w.out.buf);
-    t->w.out.buf = NULL;
+    free(t->w.buf);
+    t->w.buf = NULL;
     if (json == NULL) {
         g_write_failed = 1;
         g_gate.bad = 1;
@@ -1116,39 +896,78 @@ static int finish_file(const opts *o, const db_ctx *dc, scan_slot *t, const wcha
     return cls;
 }
 
-/* ---- several files at once: threads take inputs in order, each into its own slot; the main thread
- * reports the slots in input order. At most n_slots results wait, and no new file is started while they hold more
- * than HELD_MAX bytes, so memory stays bounded; one slow file does not keep the other workers idle. ---- */
+/* ---- several files at once. Threads take batches in order: one file, or consecutive members of one archive on disk, which
+ * share a worker so that the archive is unpacked once for all of them (SPEC D74). Each result goes into its own slot; the main
+ * thread reports the slots in input order. At most n_slots results wait, and none is added while they hold more than HELD_MAX
+ * bytes; workers that keep large unpacked archives run together only while all of them fit into the memory budget. ---- */
 #define SLOTS_MAX 512u
 #define HELD_MAX (256ll << 20)
+typedef struct batch { uint32_t from, to; uint64_t need; /* bytes of memory */ } batch;
 typedef struct scan_pool {
-    const opts *o;
-    const wchar_t *worker;
     const db_ctx *dc;
     const file_list *in;
     scan_slot *slots;
-    uint32_t n_slots;
-    HANDLE room; /* counts free slots */
-    volatile LONG next;
-    volatile LONG64 held; /* bytes of finished, unreported results */
+    batch *b;
+    uint32_t n_slots, n_b;
+    CRITICAL_SECTION lock;     /* for everything below */
+    CONDITION_VARIABLE change;
+    uint32_t next;             /* batch */
+    uint32_t reported;         /* inputs */
+    int64_t held;              /* bytes of finished, unreported results */
+    uint64_t in_use, budget;
 } scan_pool;
 
 static unsigned __stdcall pool_main(void *arg) {
     scan_pool *p = (scan_pool *)arg;
     for (;;) {
-        WaitForSingleObject(p->room, INFINITE);
-        while (p->held > HELD_MAX && !g_stop) Sleep(20); /* the input that is waited for was taken before: it is being worked on */
-        uint32_t i = g_stop ? p->in->n : (uint32_t)InterlockedIncrement(&p->next) - 1;
-        if (i >= p->in->n) {
-            ReleaseSemaphore(p->room, 1, NULL); /* let the next thread see the end too */
-            return 0;
+        EnterCriticalSection(&p->lock);
+        /* the first batch always runs, whatever it needs */
+        while (!g_stop && p->next < p->n_b && p->in_use && p->in_use + p->b[p->next].need > p->budget) SleepConditionVariableCS(&p->change, &p->lock, 500);
+        const batch *b = g_stop || p->next >= p->n_b ? NULL : &p->b[p->next++];
+        if (b) p->in_use += b->need;
+        LeaveCriticalSection(&p->lock);
+        if (b == NULL) return 0;
+        session *s = NULL;
+        for (uint32_t i = b->from; i < b->to; i++) {
+            EnterCriticalSection(&p->lock);
+            while (!g_stop && i != p->reported && (i - p->reported >= p->n_slots || p->held > HELD_MAX)) SleepConditionVariableCS(&p->change, &p->lock, 500);
+            LeaveCriticalSection(&p->lock);
+            if (g_stop) break;
+            scan_slot *t = &p->slots[i % p->n_slots]; /* free: fewer than n_slots inputs are unreported */
+            scan_one(p->dc, p->in, i, &s, i + 1 == b->to, t);
+            t->held = (LONG64)(t->w.len + (uint64_t)t->v.doc.cap * sizeof(qs_jv_node));
+            EnterCriticalSection(&p->lock);
+            p->held += t->held;
+            LeaveCriticalSection(&p->lock);
+            SetEvent(t->done);
         }
-        scan_slot *t = &p->slots[i % p->n_slots]; /* free: fewer than n_slots inputs are unreported */
-        scan_one(p->o, p->worker, p->in, i, p->dc, t);
-        t->held = (LONG64)(t->w.out.cap + (uint64_t)t->v.doc.cap * sizeof(qs_jv_node));
-        InterlockedAdd64(&p->held, t->held);
-        SetEvent(t->done);
+        session_close(s);
+        EnterCriticalSection(&p->lock);
+        p->in_use -= b->need;
+        LeaveCriticalSection(&p->lock);
+        WakeAllConditionVariable(&p->change);
     }
+}
+
+/* Members of an archive are kept together as far as that saves unpacking it again: a new batch starts when the work in this one
+ * outweighs what the next worker must unpack first (analysing a program takes several times longer than unpacking it). */
+static batch *make_batches(const file_list *in, uint32_t *n) {
+    batch *b = (batch *)malloc(((size_t)in->n + 1) * sizeof *b);
+    *n = 0;
+    if (b == NULL) return NULL;
+    for (uint32_t i = 0; i < in->n;) {
+        batch *t = &b[(*n)++];
+        uint64_t work = 0, most = 0;
+        t->from = i;
+        do {
+            uint64_t open = in->open[i], size = in->size[i];
+            work += (64u << 10) + (in->arc[i] ? size : size / 16);
+            if (open + 2 * size > most) most = in->arc[i] || !(i + 1 < in->n && in->arc[i + 1]) ? open + 2 * size : 0; /* the archive itself is mapped, not copied */
+            i++;
+        } while (i < in->n && in->arc[i] && work < (8u << 20) + in->open[i] / 4);
+        t->to = i, t->need = (32u << 20) + most;
+    }
+    return b;
 }
 
 /* half the logical CPUs, one job per 512 MB of free memory, at most 16 */
@@ -1163,30 +982,80 @@ static uint32_t default_jobs(void) {
     return j < 1 ? 1 : j > 16 ? 16 : (uint32_t)j;
 }
 
-/* SPEC D58: puts the members of every archive right after it in the list. The list of members comes from the sandboxed worker
- * and is checked like a report; names are only shown and used in report file names, with the characters Windows reserves replaced. */
+/* SPEC D58, D74: puts the members of every archive right after it in the list. The lists come from a sandboxed worker, one for each
+ * archive on disk, which goes through the archives inside it as well. They are checked like a report; names are only shown and
+ * used in report file names, with the characters Windows reserves replaced. */
 #define MAX_MEMBERS 200000u /* per run */
+#define MAX_LISTING (256u << 20)
 static uint32_t g_members_left = MAX_MEMBERS;
-static int add_members(file_list *l, const opts *o, const wchar_t *worker, const db_ctx *dc, uint32_t at, int depth) {
-    wchar_t disk[PATH_CAP];
-    wcsncpy_s(disk, PATH_CAP, l->v[at], l->arc[at] ? l->arc[at] : _TRUNCATE);
+typedef struct listing { uint32_t input; uint8_t *b; size_t len, at; int complete; } listing; /* frames, one after the other */
+
+static void list_archive(const db_ctx *dc, const wchar_t *disk, const char *place, listing *l) {
+    char name[3 * MAX_PATH];
+    const wchar_t *base = wcsrchr(disk, L'\\'), *slash = wcsrchr(disk, L'/');
+    if (slash > base) base = slash;
+    to_utf8(base ? base + 1 : disk, name, sizeof name);
+    session *s = session_open(&dc->w, disk, name, 1);
+    if (s == NULL) return;
     wres w;
-    run_worker(o, worker, disk, l->member[at], 1, dc->now, dc->bytes, dc->len, &w);
-    int bad = !w.launched || w.timed_out || w.exit_code != QS_WORKER_OK || w.out.overflow || qs_proto_check_list_frame(w.out.buf, w.out.len) < 0;
-    uint32_t len = bad ? 0 : (uint32_t)w.out.len - 12;
-    for (uint32_t p = 0; p < len && !l->oom;) {
-        qs_proto_member m = qs_proto_next_member(w.out.buf, &p);
+    session_ask(s, place ? place : "", 1, &w);
+    uint8_t *f = w.buf;
+    size_t n = w.len, cap = 0;
+    int64_t k, records = 0;
+    while (f && (k = qs_proto_check_list_frame(f, n)) >= 0 && (records += k) <= MAX_MEMBERS && l->len + n <= MAX_LISTING) {
+        if (l->len + n > cap) {
+            uint8_t *q = (uint8_t *)realloc(l->b, cap = (l->len + n) * 2);
+            if (q == NULL) break;
+            l->b = q;
+        }
+        memcpy(l->b + l->len, f, n), l->len += n;
+        free(f);
+        f = session_next(s, &n, &l->complete);
+    }
+    free(f);
+    session_close(s);
+}
+
+typedef struct list_pool { const db_ctx *dc; const file_list *in; listing *l; uint32_t n; volatile LONG next, done; } list_pool;
+static unsigned __stdcall list_main(void *arg) {
+    list_pool *p = (list_pool *)arg;
+    for (LONG i; !g_stop && (uint32_t)(i = InterlockedIncrement(&p->next) - 1) < p->n; InterlockedIncrement(&p->done))
+        list_archive(p->dc, p->in->v[p->l[i].input], NULL, &p->l[i]);
+    return 0;
+}
+
+static int add_members(file_list *l, const db_ctx *dc, uint32_t at, int depth, listing *src) {
+    listing own = {0};
+    int bad = 0;
+    if (src->at == src->len && depth > 1) { /* the worker gave up inside an archive before this one */
+        wchar_t disk[PATH_CAP];
+        wcsncpy_s(disk, PATH_CAP, l->v[at], l->arc[at]);
+        list_archive(dc, disk, l->member[at], &own);
+        src = &own;
+    }
+    if (src->at == src->len) return 1;
+    const uint8_t *f = src->b + src->at;
+    uint32_t len;
+    uint64_t whole;
+    memcpy(&len, f + 4, 4), memcpy(&whole, f + 9, 8);
+    src->at += (size_t)len + 12;
+    bad |= f[8] != 0;
+    const uint64_t cap = UINT64_C(1) << 40, open = l->arc[at] ? l->open[at] + (l->size[at] = whole < cap ? whole : cap) : 0;
+    for (uint32_t p = QS_PROTO_LIST_HEAD; p < len && !l->oom;) {
+        qs_proto_member m = qs_proto_next_member(src->b + (f - src->b), &p);
         if (g_members_left == 0 || (m.kind == 2 && depth == QS_PROTO_MAX_DEPTH)) { bad = 1; continue; }
         g_members_left--;
-        wchar_t name[QS_PROTO_MAX_NAME + 1], full[PATH_CAP + QS_PROTO_MAX_NAME + 4];
+        wchar_t name[QS_PROTO_MAX_NAME + 2], full[PATH_CAP + QS_PROTO_MAX_NAME + 4], *shown = name;
+        if (m.name_len > 2 && m.name[0] == '.' && m.name[1] == '/') m.name += 2, m.name_len -= 2;
         int nl = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)m.name, m.name_len, name, QS_PROTO_MAX_NAME);
         if (nl <= 0) nl = MultiByteToWideChar(437, 0, (const char *)m.name, m.name_len, name, QS_PROTO_MAX_NAME);
-        name[nl > 0 ? nl : 0] = 0;
+        if (nl <= 0) name[0] = L'_', nl = 1;
+        name[nl] = 0;
         for (wchar_t *c = name; *c; c++)
             if (*c == L'/') *c = L'\\';
             else if (*c < 0x20 || wcschr(L"<>:\"|?*", *c)) *c = L'_';
-        swprintf(full, _countof(full), L"%s!\\%s", l->v[at], name);
-        if (wcslen(full) >= PATH_CAP) { bad = 1; continue; }
+        swprintf(full, _countof(full), L"%s!\\%s", l->v[at], shown);
+        if (wcslen(full) >= PATH_CAP) { bad = 1; full[PATH_CAP - 1] = 0; }
         l->root = l->rel[at];
         if (!l->root && !l->arc[at]) { /* named on the command line: relative to its own folder */
             const wchar_t *b = wcsrchr(l->v[at], L'\\'), *s = wcsrchr(l->v[at], L'/');
@@ -1196,81 +1065,107 @@ static int add_members(file_list *l, const opts *o, const wchar_t *worker, const
         uint32_t k = l->n;
         list_add(l, full);
         if (l->n == k) break;
-        char place[48];
+        char place[QS_PROTO_MAX_PLACE + 16];
         snprintf(place, sizeof place, "%s%s%u", l->member[at] ? l->member[at] : "", l->member[at] ? "/" : "", m.index);
         l->arc[k] = l->arc[at] ? l->arc[at] : (uint32_t)wcslen(l->v[at]);
+        l->size[k] = m.size < cap ? m.size : cap, l->open[k] = open + (m.block < cap ? m.block : cap);
         l->member[k] = _strdup(place);
         if (l->member[k] == NULL) l->oom = 1;
-        else if (m.kind == 2) bad |= add_members(l, o, worker, dc, k, depth + 1);
+        else if (m.kind == 2) bad |= add_members(l, dc, k, depth + 1, src);
     }
-    free(w.out.buf);
+    free(own.b);
     return bad;
 }
 
-static void expand_archives(file_list *l, const opts *o, const wchar_t *worker, const db_ctx *dc) {
+static void expand_archives(file_list *l, uint32_t jobs, const db_ctx *dc) {
     file_list r = {0};
-    for (uint32_t i = 0; i < l->n; i++) {
+    list_pool p = {dc, l, NULL, 0, 0, 0};
+    HANDLE th[64];
+    uint32_t cap = 0, started = 0;
+    for (uint32_t i = 0; i < l->n && !g_stop; i++) {
         const wchar_t *e = wcsrchr(l->v[i], L'.');
-        if (g_stop) break;
-        progress("opening archives:", i, l->n);
+        if (l->rel[i] && !(e && is_archive(e))) continue; /* found in a folder */
+        if (!zip_start(l->v[i])) continue;
+        if (p.n == cap) {
+            listing *q = (listing *)realloc(p.l, (size_t)(cap = cap ? cap * 2 : 64) * sizeof *q);
+            if (q == NULL) { l->oom = 1; break; }
+            p.l = q;
+        }
+        memset(&p.l[p.n], 0, sizeof *p.l);
+        p.l[p.n++].input = i;
+    }
+    if (p.n == 0) return;
+    for (; started < jobs && started < p.n && started < _countof(th); started++)
+        if ((th[started] = (HANDLE)_beginthreadex(NULL, 0, list_main, &p, 0, NULL)) == NULL) break;
+    while (started && WaitForMultipleObjects(started, th, TRUE, 300) == WAIT_TIMEOUT) progress("opening archives:", (uint32_t)p.done, p.n);
+    for (uint32_t k = 0; k < started; k++) CloseHandle(th[k]);
+    for (uint32_t i = 0, k = 0; i < l->n && !r.oom; i++) {
         r.root = l->rel[i];
         list_add(&r, l->v[i]);
-        if (r.oom) break;
-        if (l->rel[i] && !(e && is_archive(e))) continue; /* found by --recurse */
-        if (!zip_start(l->v[i])) continue;
-        uint32_t k = r.n - 1;
-        if (add_members(&r, o, worker, dc, k, 1)) {
-            r.unread_archives++;
-        }
+        if (r.oom || k == p.n || p.l[k].input != i) continue;
+        listing *x = &p.l[k++];
+        r.unread_archives += add_members(&r, dc, r.n - 1, 1, x) != 0;
+        free(x->b), x->b = NULL;
+        progress("opening archives:", p.n, p.n);
     }
     progress_clear();
+    for (uint32_t k = 0; k < p.n; k++) free(p.l[k].b);
+    free(p.l);
     r.unread_dirs = l->unread_dirs, r.empty = l->empty, r.online = l->online, r.excluded = l->excluded, r.oom |= l->oom;
     list_free(l);
     *l = r;
 }
 
-static int scan_all(const opts *o, const wchar_t *worker, const db_ctx *dc, const file_list *in, uint32_t per_class[4]) {
+static uint64_t memory_budget(void) {
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof m;
+    if (!GlobalMemoryStatusEx(&m)) return UINT64_C(1) << 30;
+    uint64_t least = m.ullAvailPhys < m.ullAvailPageFile ? m.ullAvailPhys : m.ullAvailPageFile;
+    return least / 10 * 6 > UINT64_C(1) << 30 ? least / 10 * 6 : UINT64_C(1) << 30;
+}
+
+static int scan_all(const opts *o, const db_ctx *dc, file_list *in, uint32_t per_class[4]) {
     int worst = 0;
     uint32_t jobs = o->jobs ? o->jobs : default_jobs(), started = 0;
-    if (jobs > in->n) jobs = in->n;
-    scan_pool p = {o, worker, dc, in, NULL, jobs < 2 ? 1 : in->n < SLOTS_MAX ? in->n : SLOTS_MAX, NULL, 0, 0};
     HANDLE th[64];
-    p.slots = (scan_slot *)calloc(p.n_slots, sizeof *p.slots);
-    if (p.slots == NULL) return 3;
-    if (jobs > 1) {
-        int ok = (p.room = CreateSemaphoreW(NULL, 0, (LONG)p.n_slots + 64, NULL)) != NULL;
-        for (uint32_t i = 0; i < p.n_slots && ok; i++) ok = (p.slots[i].done = CreateEventW(NULL, FALSE, FALSE, NULL)) != NULL;
-        for (uint32_t i = 0; i < jobs && ok; i++) {
-            HANDLE h = (HANDLE)_beginthreadex(NULL, 0, pool_main, &p, 0, NULL);
-            if (h == NULL) break;
-            th[started++] = h;
-        }
-        if (started) ReleaseSemaphore(p.room, (LONG)p.n_slots, NULL);
+    for (uint32_t k = 0; k < in->n; k++) { /* sizes on disk: only to share out the memory */
+        WIN32_FILE_ATTRIBUTE_DATA d;
+        if (!in->arc[k] && GetFileAttributesExW(in->v[k], GetFileExInfoStandard, &d)) in->size[k] = (uint64_t)d.nFileSizeHigh << 32 | d.nFileSizeLow;
     }
+    scan_pool p = {dc, in};
+    p.n_slots = in->n < SLOTS_MAX ? in->n : SLOTS_MAX, p.budget = memory_budget();
+    p.slots = (scan_slot *)calloc((size_t)p.n_slots + 1, sizeof *p.slots);
+    p.b = make_batches(in, &p.n_b);
+    int ok = p.slots && p.b;
+    InitializeCriticalSection(&p.lock);
+    InitializeConditionVariable(&p.change);
+    for (uint32_t i = 0; i < p.n_slots && ok; i++) ok = (p.slots[i].done = CreateEventW(NULL, FALSE, FALSE, NULL)) != NULL;
+    for (; ok && started < jobs && started < p.n_b && started < _countof(th); started++)
+        if ((th[started] = (HANDLE)_beginthreadex(NULL, 0, pool_main, &p, 0, NULL)) == NULL) break;
+    if (in->n && !started) fputs("quantumscan: out of memory\n", stderr);
     uint32_t i = 0;
-    for (; i < in->n; i++) {
+    for (; i < in->n && started; i++) {
         scan_slot *t = &p.slots[i % p.n_slots];
-        if (!started && g_stop) break;
-        if (started) {
-            DWORD w;
-            while ((w = WaitForSingleObject(t->done, 300)) == WAIT_TIMEOUT) {
-                progress("scanning:", i, in->n);
-                if (g_stop && WaitForMultipleObjects(started, th, TRUE, 0) == WAIT_OBJECT_0 && WaitForSingleObject(t->done, 0) != WAIT_OBJECT_0) break;
-            }
-            if (w == WAIT_TIMEOUT) break; /* stopped, and nobody took this input */
-            /* many workers at once can run the machine out of memory: such a failure says nothing
-               about the file, so try once more before reporting it */
-            if (t->fail && (!t->w.launched || t->w.exit_code == QS_WORKER_EXIT_NOMEM)) {
-                free(t->w.out.buf);
-                scan_one(o, worker, in, i, dc, t);
-            }
-        } else {
-            scan_one(o, worker, in, i, dc, t);
+        DWORD w;
+        while ((w = WaitForSingleObject(t->done, 300)) == WAIT_TIMEOUT) {
+            progress("scanning:", i, in->n);
+            if (g_stop && WaitForMultipleObjects(started, th, TRUE, 0) == WAIT_OBJECT_0 && WaitForSingleObject(t->done, 0) != WAIT_OBJECT_0) break;
+        }
+        if (w == WAIT_TIMEOUT) break; /* stopped, and nobody took this input */
+        /* many workers at once can run the machine out of memory: such a failure says nothing
+           about the file, so try once more before reporting it */
+        if (t->fail && (!t->w.launched || t->w.exit_code == QS_WORKER_EXIT_NOMEM)) {
+            session *s = NULL;
+            free(t->w.buf);
+            scan_one(dc, in, i, &s, 1, t);
         }
         int c = finish_file(o, dc, t, in->rel[i] || in->arc[i] ? in->v[i] + in->rel[i] : NULL, in->rel[i] || in->arc[i], i + 1, in->n);
         if (c >= 0 && c < 4) per_class[c]++;
         if (c > worst) worst = c;
-        if (started) InterlockedAdd64(&p.held, -t->held), ReleaseSemaphore(p.room, 1, NULL);
+        EnterCriticalSection(&p.lock);
+        p.held -= t->held, p.reported = i + 1;
+        LeaveCriticalSection(&p.lock);
+        WakeAllConditionVariable(&p.change);
         progress("scanning:", i + 1, in->n);
     }
     progress_clear();
@@ -1279,10 +1174,10 @@ static int scan_all(const opts *o, const wchar_t *worker, const db_ctx *dc, cons
         worst = 3, g_write_failed = 1;
     }
     for (uint32_t k = 0; k < started; k++) WaitForSingleObject(th[k], INFINITE), CloseHandle(th[k]);
-    for (uint32_t k = 0; k < p.n_slots; k++)
+    for (uint32_t k = 0; p.slots && k < p.n_slots; k++)
         if (p.slots[k].done) CloseHandle(p.slots[k].done);
-    if (p.room) CloseHandle(p.room);
-    free(p.slots);
+    DeleteCriticalSection(&p.lock);
+    free(p.slots), free(p.b);
     return worst;
 }
 
@@ -1725,7 +1620,8 @@ int wmain(int argc, wchar_t **argv) {
     wchar_t sp[MAX_PATH];
     state_path(&o, sp);
     uint64_t last = sp[0] ? last_seen_read(sp) : 0;
-    db_ctx dc = {NULL, dbb, (uint32_t)dlen, (uint64_t)time(NULL), ""};
+    db_ctx dc = {NULL, dbb, (uint32_t)dlen, (uint64_t)time(NULL), "", {worker, o.impl, o.fault, o.call_graph, o.timeout_ms, o.mem_mb, o.cpu_s, 0, dbb, (uint32_t)dlen}};
+    dc.w.now = dc.now;
     utc_now(dc.checked_utc, sizeof dc.checked_utc);
     qs_sigdb db;
     qs_sigdb_rc dr = qs_sigdb_load(dbb, dlen, keys, nk, dc.now, last, &db);
@@ -1752,7 +1648,7 @@ int wmain(int argc, wchar_t **argv) {
     g_progress = in.n > BRIEF_FROM && !g_verbose && !o.jsonl && _isatty(2);
     SetConsoleCtrlHandler(on_ctrl, TRUE);
     if (!g_no_archives) {
-        expand_archives(&in, &o, worker, &dc);
+        expand_archives(&in, o.jobs ? o.jobs : default_jobs(), &dc);
         if (in.oom) {
             fputs("quantumscan: out of memory while listing the inputs\n", stderr);
             return 3;
@@ -1766,6 +1662,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     o.cg_in_json = o.call_graph || !report_dir || in.n <= CG_JSON_AUTO; /* call graphs are most of a report: large scans keep them out of the files */
     if (o.dep_map) o.call_graph = 1;
+    dc.w.call_graph = o.call_graph;
     g_no_heat = in.n > DEPMAP_AUTO;
     g_progress = in.n > BRIEF_FROM && !g_verbose && !o.jsonl && _isatty(2);
 
@@ -1796,7 +1693,7 @@ int wmain(int argc, wchar_t **argv) {
         if (fopen_s(&g_nul, "NUL", "w") != 0) g_nul = NULL;
     }
     uint32_t per_class[4] = {0};
-    int sw = scan_all(&o, worker, &dc, &in, per_class);
+    int sw = scan_all(&o, &dc, &in, per_class);
     if (sw > worst) worst = sw;
     if (g_cbom) {
         int bad = fputs("]}\n", g_cbom) < 0 || ferror(g_cbom);

@@ -9,9 +9,17 @@ extern "C" {
 int qs_tar_is(qs_buf f); /* first header has the ustar magic and a correct checksum */
 int qs_gz_is(qs_buf f);
 qs_rc qs_tar_open(qs_buf f, qs_zip *z);
-/* SPEC D68: f is the beginning of a file. 1 if it is gzip whose content begins like a tar archive, as the layers of container images do. */
-int qs_gz_holds_tar(qs_buf f);
-qs_rc qs_gz_open(qs_buf f, qs_zip *z); /* one member; kind UNREADABLE when it is not one complete stream within the limits */
+/* SPEC D73: one compressed stream (qs/streams.h) is listed as an archive with one member. It is called as in the gzip header, else
+ * like the stream (name, may be empty) without its last extension, else "content". Its size is not known before it is unpacked. */
+qs_rc qs_stream_open(qs_buf f, const uint8_t *name, uint32_t name_len, qs_zip *z);
+qs_rc qs_stream_extract(qs_buf f, uint8_t **out, uint64_t *len);
+/* Debian packages (an ar archive of two compressed tar archives), RPM packages (one compressed cpio archive), cpio "newc" (S89) */
+int qs_deb_is(qs_buf f);
+int qs_rpm_is(qs_buf f);
+int qs_cpio_is(qs_buf f);
+qs_rc qs_deb_open(qs_buf f, qs_zip *z);
+qs_rc qs_rpm_open(qs_buf f, qs_zip *z);
+qs_rc qs_cpio_open(qs_buf f, qs_zip *z);
 #ifdef __cplusplus
 }
 #endif

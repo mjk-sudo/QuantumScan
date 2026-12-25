@@ -11,6 +11,8 @@ typedef struct file_list {
     wchar_t **v;          /* a member of an archive: "ARCHIVE!\\NAME" */
     uint32_t *arc;        /* a member: length of the archive's own path in v; 0: a file on disk */
     char **member;        /* a member: its place, "3" or "3/0" (SPEC D58) */
+    uint64_t *size;       /* bytes, as far as they are known (hints: they share out the work) */
+    uint64_t *open;       /* a member: bytes that must be unpacked before it can be read */
     uint32_t *rel;        /* where the path relative to the scanned folder starts; 0: a single file */
     uint32_t n, cap;
     uint32_t root;        /* rel for the paths being added */
