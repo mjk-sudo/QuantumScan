@@ -38,6 +38,7 @@ typedef struct qs_il_result {
     uint64_t il_bytes;
     uint8_t layout_ok;    /* 0: the tables needed for this do not fit the file: nothing read */
     uint8_t budget_hit, truncated; /* work limit; QS_IL_MAX_CALLS */
+    uint8_t math;         /* SPEC D84: code that public-key arithmetic could be: 64-bit products in a body, or products of big numbers and their reduction. In doubt: 1 */
     uint32_t n_calls;
     qs_il_call *calls;    /* in method order */
 } qs_il_result;

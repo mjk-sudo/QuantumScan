@@ -29,7 +29,7 @@ certificates, and whether a certificate with such a key was still signed with RS
 
 **Avoids false alarms:** a name alone is not clear evidence without a function that can use such keys, and the contents of stored
 certificates and of digital signatures are not taken for cryptography of the program.
-The identifier of an algorithm alone is not reported as code of it.
+The identifier of an algorithm alone is not reported as code of it, in .NET programs too.
 
 **Shows** how long each certificate stays valid compared with the NIST dates, and the versions of crypto libraries.
 

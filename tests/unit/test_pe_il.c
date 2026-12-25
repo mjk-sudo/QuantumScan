@@ -33,7 +33,7 @@ static uint32_t str(const char *s) {
 
 /* TypeRef rows from 1 */
 enum { T_RSA = 1, T_CSP, T_CNGALG, T_ASYM, T_CONFIG, T_CURVE, T_NAMED, T_OTHER, T_FAKE, T_FAKE_CNG, T_NOT_CURVES, T_RSA_CURVES, T_LOOSE,
-       T_STRENGTH, T_RSA_STRENGTH, T_RSA_PAIR, T_GEN_U, T_SIGN_U, T_CIPH_U, T_AGREE_U, T_FAKE_U, T_FAKE_STRENGTH, T_STR_NS, T_STR_NAME, T_SIGN_NS, T_N = T_SIGN_NS };
+       T_STRENGTH, T_RSA_STRENGTH, T_RSA_PAIR, T_GEN_U, T_SIGN_U, T_CIPH_U, T_AGREE_U, T_FAKE_U, T_FAKE_STRENGTH, T_STR_NS, T_STR_NAME, T_SIGN_NS, T_BIG, T_N = T_BIG };
 static const uint8_t k_alg[T_N] = {[0] = QS_ALG_RSA, [T_RSA_STRENGTH - 1] = QS_ALG_RSA, [T_RSA_PAIR - 1] = QS_ALG_RSA};
 /* signatures: offsets in the #Blob heap built below */
 enum { S_NONE = 1, S_I = 5, S_IC = 10, S_S = 17, S_SO = 22, S_FIELD = 29, S_STATIC_I = 32, S_STATIC_S = 38, S_LONG = 44, S_CI = 52, S_CCII = 59, S_C = 69 };
@@ -52,7 +52,8 @@ static const struct { uint32_t type, tag; const char *name; uint32_t sig; } k_me
     {T_AGREE_U, 1, "GetBasicAgreement", S_STATIC_S}, {T_FAKE_U, 1, "GetKeyPairGenerator", S_STATIC_S}, {T_STRENGTH, 1, ".ctor", S_CI},    /* 28-30 */
     {T_RSA_STRENGTH, 1, ".ctor", S_CCII}, {T_RSA_PAIR, 1, "Init", S_C}, {T_FAKE_STRENGTH, 1, ".ctor", S_CI}, {T_RSA_PAIR, 1, "Other", S_C}, /* 31-34 */
     {T_RSA_PAIR, 1, ".ctor", S_I}, {T_STR_NS, 1, ".ctor", S_CI}, {T_STR_NAME, 1, ".ctor", S_CI}, {T_STRENGTH, 1, ".ctor", S_IC},
-    {T_RSA_STRENGTH, 1, ".ctor", S_LONG}, {T_SIGN_U, 1, "GetOther", S_STATIC_S}, {T_CIPH_U, 1, "GetSigner", S_STATIC_S}, {T_SIGN_NS, 1, "GetSigner", S_STATIC_S}};                                                                                                      /* 35 */
+    {T_RSA_STRENGTH, 1, ".ctor", S_LONG}, {T_SIGN_U, 1, "GetOther", S_STATIC_S}, {T_CIPH_U, 1, "GetSigner", S_STATIC_S}, {T_SIGN_NS, 1, "GetSigner", S_STATIC_S},
+    {T_BIG, 1, "op_Multiply", S_NONE}, {T_BIG, 1, "DivRem", S_NONE}, {T_BIG, 1, "Parse", S_NONE}}; /* 43-45 */                                                                                                      /* 35 */
 #define N_MEM (sizeof k_mem / sizeof k_mem[0])
 /* #US: "RSA" 1, "DH" 9, "AES" 15, "ECDSA_P384" 23, "ECDsa" 45, "R\u0153A" 57, "RSA" with a 2-byte length 65, without its last byte 74 */
 static const char k_us[] = "\0\7R\0S\0A\0\0\5D\0H\0\0\7A\0E\0S\0\0\x15" "E\0C\0D\0S\0A\0_\0P\0" "3\0" "8\0" "4\0\0\x0B" "E\0C\0D\0s\0a\0\0\7R\0\x53\1A\0\1\x80\7R\0S\0A\0\0"
@@ -69,8 +70,8 @@ static void image(const char *const *il, uint32_t n, shape s) {
         {"KeyGenerationParameters", "Org.BouncyCastle.Crypto"}, {"RsaKeyGenerationParameters", "Org.BouncyCastle.Crypto.Parameters"},
         {"RsaKeyPairGenerator", "Org.BouncyCastle.Crypto.Generators"}, {"GeneratorUtilities", "Org.BouncyCastle.Security"}, {"SignerUtilities", "Org.BouncyCastle.Security"},
         {"CipherUtilities", "Org.BouncyCastle.Security"}, {"AgreementUtilities", "Org.BouncyCastle.Security"}, {"GeneratorUtilities", "My.Space"}, {"KeyGenerationParameters", "My.Space"},
-        {"KeyGenerationParameters", "Org.BouncyCastle.Other"}, {"OtherParameters", "Org.BouncyCastle.Crypto"}, {"SignerUtilities", "Org.BouncyCastle.Other"}};
-    static const uint16_t scope[T_N] = {2, 2, 2, 2, 2, 2, T_CURVE << 2 | 3, 2, T_OTHER << 2 | 3, 2, T_CURVE << 2 | 3, T_RSA << 2 | 3, T_CURVE << 2 | 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};
+        {"KeyGenerationParameters", "Org.BouncyCastle.Other"}, {"OtherParameters", "Org.BouncyCastle.Crypto"}, {"SignerUtilities", "Org.BouncyCastle.Other"}, {"BigInteger", "System.Numerics"}};
+    static const uint16_t scope[T_N] = {2, 2, 2, 2, 2, 2, T_CURVE << 2 | 3, 2, T_OTHER << 2 | 3, 2, T_CURVE << 2 | 3, T_RSA << 2 | 3, T_CURVE << 2 | 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};
     uint32_t sn[T_N], ss[T_N], mn[N_MEM], rva[64], at = BODY;
     memset(g_f, 0, sizeof g_f);
     memset(g_rows, 0, sizeof g_rows);
@@ -157,6 +158,45 @@ static void one(const char *il, const char *want) { /* the calls of one body, wi
     snprintf(w, sizeof w, "%s%s", want, want[0] ? "@My.Space.App::Run" : "");
     if (strcmp(g_got, w) != 0) printf("  [%s] got '%s', want '%s'\n", il, g_got, w);
     QS_CHECK(strcmp(g_got, w) == 0 && g_r.bodies == 1 && g_r.undecodable == 0);
+}
+
+/* SPEC D84: could the code be public-key arithmetic? */
+static void patch(const char *from, const char *to) { /* a name in the #Strings heap */
+    size_t n = strlen(from) + 1;
+    for (size_t i = 0; i + n < sizeof g_f; i++)
+        if (memcmp(g_f + i, from, n) == 0 && (i == 0 || g_f[i - 1] == 0)) { memcpy(g_f + i, to, strlen(to) + 1); return; }
+    QS_CHECK(!"name not found");
+}
+static void arithmetic(void) {
+    static const struct { const char *il, *il2; uint8_t math; } T[] = {
+        {"2A", NULL, 0}, {"0203" "5A" "2A", NULL, 0},                        /* a product of 32-bit values */
+        {"026E" "036E" "5A" "2A", NULL, 1}, {"026A" "036A" "5A" "2A", NULL, 1}, /* (ulong)a * (ulong)b; long */
+        {"020396" "0304" "D8" "2A", NULL, 1}, {"024C" "03" "D9" "2A", NULL, 1}, /* from an array of 64-bit limbs, by address; mul.ovf */
+        {"026E" "1F0A" "5A" "2A", NULL, 0}, {"026E" "1F0A6E" "5A" "2A", NULL, 0}, {"026E" "1F0A6A" "00" "5A" "2A", NULL, 0}, /* by 10 */
+        {"026E" "210202020202000000" "5A" "2A", NULL, 0}, {"026A" "230000000000001440" "5A" "2A", NULL, 0}, {"1F13" "026E" "5A" "2A", NULL, 1},
+        {"026E" "2A", "02035A2A", 0},                                         /* in different methods */
+        {"0203" "5A" "1F1064" "9D" "2A", NULL, 1}, {"0203" "5A" "1F1063" "53" "2A", NULL, 1}, {"0203" "5A" "9D" "2A", NULL, 0}, /* 16-bit limbs */
+        {"0203" "5A" "1F1064" "2A", NULL, 0}, {"021F0A" "5A" "1F1064" "9D" "2A", NULL, 0},
+        {"026E" "2B02" "1F0A" "036E" "5A" "2A", NULL, 1},
+        {"282B00000A" "2A", "282C00000A" "2A", 1}, {"282B00000A" "2A", NULL, 0}, {"282C00000A" "2A", NULL, 0}, {"282B00000A" "282C00000A" "2A", NULL, 1}, {"282B00000A" "282D00000A" "2A", NULL, 0}};
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
+        const char *il[2] = {T[i].il, T[i].il2};
+        image(il, T[i].il2 ? 2 : 1, (shape){0});
+        scan();
+        if (g_r.math != T[i].math || g_r.undecodable) printf("  [%s] math %u, want %u, undecodable %u\n", T[i].il, g_r.math, T[i].math, g_r.undecodable);
+        QS_CHECK(g_r.math == T[i].math && g_r.undecodable == 0);
+    }
+    static const struct { const char *from, *to; uint8_t math; } N[] = {
+        {"op_Multiply", "op_Modulus", 1}, {"op_Multiply", "ModPow", 1}, {"op_Multiply", "Remainder", 1}, {"op_Multiply", "BigMul", 1}, {"op_Multiply", "op_Addition", 0},
+        {"op_Multiply", "\x01", 1}, {"System.Numerics", "My.Numerics", 1}, {"BigInteger", "BigThing", 0}};
+    for (size_t i = 0; i < sizeof N / sizeof N[0]; i++) {
+        const char *il = "2A";
+        image(&il, 1, (shape){0});
+        patch(N[i].from, N[i].to);
+        scan();
+        if (g_r.math != N[i].math) printf("  %s for %s: math %u\n", N[i].to, N[i].from, g_r.math);
+        QS_CHECK_EQ_U64(g_r.math, N[i].math);
+    }
 }
 
 #define K2048 "2000080000"
@@ -479,4 +519,4 @@ static void noise(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(sizes), QS_T(names), QS_T(bouncy), QS_T(bodies), QS_T(layouts), QS_T(limits), QS_T(section), QS_T(report_check), QS_T(noise))
+QS_TEST_MAIN(QS_T(arithmetic), QS_T(sizes), QS_T(names), QS_T(bouncy), QS_T(bodies), QS_T(layouts), QS_T(limits), QS_T(section), QS_T(report_check), QS_T(noise))

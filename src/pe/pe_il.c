@@ -131,7 +131,7 @@ void qs_il_def_methods(qs_buf f, const qs_pe_clr *c, uint32_t i, qs_il_def *d) {
 /* ---- which members matter ---- */
 enum { ARG_NONE = 0, ARG_SIZE, ARG_SIZE_CSP, ARG_NAME, ARG_NAME_ARGS, ARG_CNG_NAME, ARG_NEW /* a constructor without parameters */,
        ARG_STRENGTH, ARG_RSA_STRENGTH, ARG_INIT, ARG_BC_PAIR, ARG_BC_SIGNER, ARG_BC_CIPHER, ARG_BC_AGREE /* BouncyCastle, SPEC D47 */ };
-typedef struct member { uint8_t alg, arg; uint16_t bits; } member; /* alg 0 and arg < ARG_NAME: not of interest */
+typedef struct member { uint8_t alg, arg; uint16_t bits; uint8_t big; } member; /* alg 0 and arg < ARG_NAME: not of interest */
 
 static const struct { const char *s; uint16_t alg; } k_name[] = { /* AsymmetricAlgorithm.Create(String), "algName" */
     {"RSA", QS_ALG_RSA}, {"System.Security.Cryptography.RSA", QS_ALG_RSA}, {"DSA", QS_ALG_DSA}, {"System.Security.Cryptography.DSA", QS_ALG_DSA},
@@ -166,8 +166,29 @@ static int params(const uint8_t *p, uint32_t n, char out[4]) {
     return 1;
 }
 
+/* SPEC D84: what this member does with big numbers. Public-key code reduces products modulo a number. System.Numerics.BigInteger:
+ * BIG_MOD (ModPow, %), BIG_MUL, BIG_DIV, or nothing of that. Another big-number type, or a name that cannot be read: BIG_MOD. */
+enum { BIG_MUL = 1, BIG_DIV = 2, BIG_MOD = 4 };
+static int big_math(qs_buf f, const qs_pe_clr *c, uint32_t row) {
+    static const struct { const char *s; int is; } k[] = {{"ModPow", BIG_MOD}, {"op_Modulus", BIG_MOD}, {"Remainder", BIG_MOD}, {"Multiply", BIG_MUL},
+        {"op_Multiply", BIG_MUL}, {"Pow", BIG_MUL}, {"Divide", BIG_DIV}, {"op_Division", BIG_DIV}, {"DivRem", BIG_DIV}};
+    uint32_t name, sig;
+    const char *s;
+    typeref r;
+    uint32_t t = member_ref(f, c, row, &name, &sig);
+    if (t == 0) return 0;
+    if (t > c->rows || heap_name(f, c, name, &s) < 0 || !type_ref(f, c, t, &r)) return BIG_MOD;
+    if (strstr(s, "BigMul") || strstr(s, "MultiplyHigh") || strstr(s, "MultiplyNoFlags")) return BIG_MOD;
+    if (strcmp(r.ns, "System.Numerics") == 0 && strcmp(r.name, "BigInteger") == 0) {
+        for (uint32_t i = 0; i < COUNT(k); i++)
+            if (strcmp(s, k[i].s) == 0) return k[i].is;
+        return 0;
+    }
+    return strstr(r.name, "BigInt") || strstr(r.name, "BigNum") || strstr(r.name, "Bignum") ? BIG_MOD : 0;
+}
+
 static member classify(qs_buf f, const qs_pe_clr *c, const uint8_t *type_alg, uint32_t row) {
-    member m = {0, ARG_NONE, 0};
+    member m = {0, ARG_NONE, 0, 0};
     uint32_t name, sig, n;
     const char *s;
     char a[4];
@@ -291,6 +312,7 @@ static int decode(const uint8_t *p, uint32_t n, uint32_t at, ins *x) {
     x->len = i - at;
     return 1;
 }
+#define IS_LDC(x) ((x).op >= 0x15 && (x).op <= 0x23) /* III.3.40 ldc.i4, ldc.i8, ldc.r4, ldc.r8 */
 static int is_const(const ins *x, uint32_t *v) { /* III.3.40 ldc.i4 */
     if (x->op >= 0x16 && x->op <= 0x1E) return *v = x->op - 0x16, 1;
     if (x->op == 0x1F || x->op == 0x20) return *v = x->op == 0x1F ? (uint32_t)(int32_t)(int8_t)x->v : x->v, 1;
@@ -347,8 +369,9 @@ qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *t
     member *mem = (member *)calloc((size_t)c->members + 1, sizeof *mem);
     uint8_t *target = NULL, *owner = NULL; /* owner[method]: 1 + index of the def it belongs to */
     uint32_t cap = 0, tcap = 0;
+    int big = 0;
     qs_rc rc = mem ? QS_RC_OK : QS_RC_NO_MEMORY;
-    for (uint32_t i = 1; rc == QS_RC_OK && i <= c->members; i++) mem[i] = classify(f, c, type_alg, i);
+    for (uint32_t i = 1; rc == QS_RC_OK && i <= c->members; i++) mem[i] = classify(f, c, type_alg, i), mem[i].big = (uint8_t)big_math(f, c, i), o->math |= mem[i].big == BIG_MOD;
     if (rc == QS_RC_OK && n_defs && !(owner = (uint8_t *)calloc((size_t)c->methods + 1, 1))) rc = QS_RC_NO_MEMORY;
     for (uint32_t d = 0; rc == QS_RC_OK && d < n_defs; d++)
         for (uint32_t i = defs[d].first; i > 0 && i < defs[d].end && i <= c->methods; i++) owner[i] = (uint8_t)(d + 1);
@@ -380,16 +403,22 @@ qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *t
         const uint8_t *p = f.ptr + off + head;
         int whole = targets(p, n, target);
         if (!whole) o->undecodable++;
+        int wide = 0, mul = 0, shr = 0, put = 0; /* conv.i8, conv.u8, ldelem.i8 or ldind.i8; mul; shr; a store to an array element or by address */
         uint32_t strength = 0; /* the instruction before x created KeyGenerationParameters with this constant */
         ins x, a = {0}, b = {0}; /* a: the instruction before x, b: the one before that; op 0 = nop */
         for (uint32_t at = 0; rc == QS_RC_OK && at < n && decode(p, n, at, &x); at += x.len) {
             uint32_t row_no = x.v & 0xFFFFFF, v = 0;
             if (IS_TARGET(at)) a = b = (ins){0}, strength = 0; /* two ways meet here: what stands before is only one of them */
             if (x.op == 0) continue; /* a nop between two instructions changes nothing */
+            shr |= x.op == 0x63 || x.op == 0x64;
+            put |= (x.op >= 0x9B && x.op <= 0xA2) || x.op == 0xA4 || (x.op >= 0x51 && x.op <= 0x57) || x.op == 0xDF || x.op == 0x81;
+            wide |= x.op == 0x6A || x.op == 0x6E || x.op == 0x96 || x.op == 0x4C;
+            mul |= (x.op == 0x5A || x.op == 0xD8 || x.op == 0xD9) && !IS_LDC(a) && !((a.op == 0x6A || a.op == 0x6E) && IS_LDC(b)); /* of two values: not by a constant */
             /* call, callvirt, newobj, ldftn, ldvirtftn with a MemberRef token (table 0A) */
             int call = x.op == 0x28 || x.op == 0x6F || x.op == 0x73, load = x.op == 0xFE06 || x.op == 0xFE07;
             if (owner && (call || load) && x.v >> 24 == 0x06 && row_no > 0 && row_no <= c->methods && owner[row_no] && owner[row_no] != owner[m])
                 defs[owner[row_no] - 1].called = 1;
+            if ((call || load) && x.v >> 24 == 0x0A && row_no > 0 && row_no <= c->members) big |= mem[row_no].big;
             uint32_t made = 0;
             if ((call || load) && x.v >> 24 == 0x0A && row_no > 0 && row_no <= c->members && (mem[row_no].alg || mem[row_no].arg)) {
                 member k = mem[row_no];
@@ -408,7 +437,9 @@ qs_rc qs_il_scan(qs_buf f, const qs_pe *pe, const qs_pe_clr *c, const uint8_t *t
             strength = made;
             b = a, a = x;
         }
+        if (mul && (wide || (shr && put))) o->math = 1; /* the second: limbs of 16 bits or fewer, their carry shifted down */
     }
+    if (big == (BIG_MUL | BIG_DIV)) o->math = 1; /* a product and its reduction may stand in different methods */
     free(mem);
     free(owner);
     free(target);

@@ -635,11 +635,48 @@ static void failed_input(void) {
     qs_analysis_free(&a);
 }
 
+/* clr_defs.bin: the first method body (call, ret) becomes: 0 as it is; 1 a product of 64-bit values; 2 not decodable; 3 machine code by its flags */
+static void il_body(uint8_t *p, size_t n, int how) {
+    static const uint8_t was[] = {0x1A, 0x28, 2, 0, 0, 6, 0x2A}, mul[] = {0x1A, 0x02, 0x6E, 0x03, 0x5A, 0x26, 0x2A};
+    size_t at = 0x400;
+    while (at + sizeof was < n && memcmp(p + at, was, sizeof was) != 0) at++;
+    QS_REQUIRE(at + sizeof was < n);
+    if (how == 1) memcpy(p + at, mul, sizeof mul);
+    if (how == 2) p[at + 1] = 0x24;
+    if (how == 3) {
+        uint32_t rva = 0x1000 + (uint32_t)at - 0x400, v = 0;
+        for (at = 0x400; at + 6 < n && (memcpy(&v, p + at, 4), v != rva); at++) {}
+        QS_REQUIRE(v == rva);
+        p[at + 4] |= 1;
+    }
+}
+/* SPEC D84: identifiers alone in a .NET file are a finding only when its IL could be public-key arithmetic, or in doubt */
+static void ids_need_il_math(void) {
+    static const uint8_t oid[] = {0x11, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x22};
+    QS_REQUIRE(setup());
+    for (int how = 0; how < 4; how++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus("clr_defs.bin", &n);
+        QS_REQUIRE(p != NULL);
+        il_body(p, n, how);
+        memcpy(p + n, oid, sizeof oid);
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n + sizeof oid, QS_IMPL_AUTO, &a, &js, &jl));
+        QS_CHECK_EQ_U64(find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION) != NULL, how != 0);
+        QS_CHECK(strstr(js, "OID 2A 86 48 86 F7 0D 01 01 01") != NULL); /* the evidence stays */
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+}
+
 static void oid_value(void) {
     QS_REQUIRE(setup());
     size_t n;
-    uint8_t *p = read_corpus("clr_defs.bin", &n); /* .NET: native code says nothing here (SPEC D83) */
+    uint8_t *p = read_corpus("clr_defs.bin", &n);
     QS_REQUIRE(p);
+    il_body(p, n, 1); /* a file that could have code of it (SPEC D84) */
     /* bare value; then 06 08 + value (length byte does not match the 9-byte value): still bare */
     static const uint8_t tail[] = {0x11, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x22,
                                    0x06, 0x08, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x33};
@@ -961,6 +998,7 @@ static void ids_in_objects(void) {
         size_t n = 0, jl = 0;
         uint8_t *p = read_corpus("clr_defs.bin", &n), *q = NULL;
         QS_REQUIRE(p != NULL);
+        il_body(p, n, 1); /* a file that could have code of it (SPEC D84) */
         if (k < 2) { /* the certificates as data of the program */
             size_t kn = 0;
             uint8_t *c = read_corpus("key_rsa.bin", &kn);
@@ -1229,7 +1267,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

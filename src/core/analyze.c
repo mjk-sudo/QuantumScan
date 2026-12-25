@@ -712,6 +712,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             break; /* ids are unique per pattern */
         }
     }
+    int il_no_math = 0; /* SPEC D84 */
     const char *own_ns, *own_name; /* SPEC D76: a library that is one of the watched ones itself */
     for (uint32_t i = 0; rc == QS_RC_OK && dotnet && qs_il_type_def(f, clr, i, &own_ns, &own_name); i++) {
         char full[64];
@@ -754,6 +755,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             rc = qs_model_add_coverage(m, QS_STAGE_CLR_CODE, il.undecodable || il.budget_hit || !il.layout_ok ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                        il.budget_hit ? QS_CR_BUDGET_EXHAUSTED : il.undecodable || !il.layout_ok ? QS_CR_MALFORMED : QS_CR_NONE, 0, 0, text);
         }
+        il_no_math = rc == QS_RC_OK && il.layout_ok && !il.undecodable && !il.budget_hit && !il.native && !il.math;
         qs_il_free(&il);
     }
     free(type_alg);
@@ -912,6 +914,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     /* SPEC D83: the native code was decoded, most of it, and none of it multiplies big numbers, which every algorithm looked for needs */
     int no_math = code && !code->budget_hit && !code->bn.budget_hit && !code->bn.n && !code->bn.word_loops && clr->info.status == QS_TBL_ABSENT &&
                   pk->outcome == QS_PACK_NOT_INDICATED && (code->code_bytes < 4096 || code->decoded_bytes * 2 >= code->code_bytes);
+    if (il_no_math && pk->outcome == QS_PACK_NOT_INDICATED) no_math = 1; /* SPEC D84: the same for .NET, where the methods are IL */
     for (uint32_t alg = 1; alg < QS_ALG_COUNT_ && rc == QS_RC_OK; alg++) {
         int used = 0; /* there is a finding for the use through another library */
         for (int fam = 0; fam < 2 && rc == QS_RC_OK; fam++) {
