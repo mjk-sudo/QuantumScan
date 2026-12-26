@@ -931,3 +931,4 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Without names 57 of 60, 16 of 16, 45 of 46, 20 of 24, the same as before; corpus 48 of 48; .NET 22 of 22.
 - Debug 66, Release 59, ASan 65: all pass.
 - One-minute fuzz runs of fuzz_pe and fuzz_worker_proto: 0 crashes. The new zip was tried from another folder on ci.dll and yara64.exe, and its HTML page looked at in the browser.
+- First run on a second PC (2026-12-27, by the user, from this zip): its own, different build of ci.dll (950,512 bytes) was read completely in 250 ms, exit class 1, 5 clear and 2 possible findings; the HTML report was written. The signature DB had the same SHA-256 as in the zip. Same algorithms as on the development PC, except that this build has no RSA-1024 key. Whether Visual Studio is installed there is not known yet.
