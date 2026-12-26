@@ -19,11 +19,11 @@ static uint64_t rnd(void) { g_seed ^= g_seed << 13, g_seed ^= g_seed >> 7, g_see
 
 static const uint8_t k_common[] = {0x01, 0x03, 0x05, 0x09, 0x0B, 0x0D, 0x21, 0x23, 0x25, 0x29, 0x2B, 0x2D, 0x31, 0x33, 0x35, 0x39, 0x3B, 0x50,
     0x51, 0x55, 0x58, 0x5B, 0x63, 0x68, 0x6A, 0x69, 0x6B, 0x80, 0x81, 0x83, 0x85, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x8D, 0x90, 0x91, 0x98, 0x99,
-    0xB0, 0xB4, 0xB8, 0xBB, 0xC1, 0xC6, 0xC7, 0xD1, 0xD3, 0xF6, 0xF7, 0xFE, 0xFF, 0x0F, 0x0F, 0x0F, 0x0F, 0xA1, 0xA3, 0xA4, 0xAB, 0xC9, 0x9C};
+    0xB0, 0xB4, 0xB8, 0xBB, 0xC1, 0xC6, 0xC7, 0xD1, 0xD3, 0xF6, 0xF7, 0xFE, 0xFF, 0x0F, 0x0F, 0x0F, 0x0F, 0xA1, 0xA3, 0xA4, 0xAB, 0x19, 0x1B, 0xC9, 0x9C};
 
 /* Runs of random instructions. The unknowns of the tracker are given the CPU's actual values: base k holds
  * whatever makes base + offset right when it first appears, so a wrong constant, offset or slot shows up. */
-static uint32_t fuzz_step(int is32, uint32_t runs, uint32_t *constants, uint32_t *slots) {
+static uint32_t fuzz_step(int is32, uint32_t runs, uint32_t *constants, uint32_t *slots, uint32_t *pairs) {
     static uint8_t mem[MEM];
     uint32_t bad = 0, steps = 0;
     enum { NB = 4096 };
@@ -69,6 +69,12 @@ static uint32_t fuzz_step(int is32, uint32_t runs, uint32_t *constants, uint32_t
                 qs_df_val v = d.r[i];
                 uint64_t real = c.r[i] & m;
                 if (!v.base) { bad += v.v != real; ++*constants; continue; }
+                for (uint32_t g = 0; g < d.norg && g < 16; g++) { /* SPEC D87: is it really one of the two? */
+                    const qs_df_val a = d.org[g].at, b = d.org[g].or_;
+                    if (d.org[g].id != v.base || d.org[g].kind != QS_DF_O_EITHER || (a.base && !have[a.base]) || (b.base && !have[b.base])) continue;
+                    const uint64_t x = ((a.base ? val[a.base] : 0) + a.v + v.v) & m, y = ((b.base ? val[b.base] : 0) + b.v + v.v) & m;
+                    bad += x != real && y != real, ++*pairs;
+                }
                 if (!have[v.base]) have[v.base] = 1, val[v.base] = (real - v.v) & m;
                 else bad += ((val[v.base] + v.v) & m) != real;
             }
@@ -91,15 +97,15 @@ static uint32_t fuzz_step(int is32, uint32_t runs, uint32_t *constants, uint32_t
             }
         }
     }
-    printf("  %d-bit: %u steps, %u constants, %u slots compared\n", is32 ? 32 : 64, steps, *constants, *slots);
+    printf("  %d-bit: %u steps, %u constants, %u slots, %u pairs compared\n", is32 ? 32 : 64, steps, *constants, *slots, *pairs);
     return 0;
 }
 
 static void against_interpreter(void) {
     for (int is32 = 0; is32 < 2; is32++) {
-        uint32_t k = 0, s = 0;
-        QS_CHECK(fuzz_step(is32, 60000, &k, &s) == 0);
-        QS_CHECK(k > 50000 && s > 50000); /* the comparison is not empty */
+        uint32_t k = 0, s = 0, p = 0;
+        QS_CHECK(fuzz_step(is32, 60000, &k, &s, &p) == 0);
+        QS_CHECK(k > 50000 && s > 50000 && p > 1000); /* the comparison is not empty */
     }
 }
 
@@ -388,12 +394,12 @@ static void paths(void) {
     way("488D15R00 E8T27 488D0DT27 C3 " PAD " 4883EC28 FF15S C3", "*?RSA");                   /* its address is taken: other callers */
     /* a stack slot across a jump */
     way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488B542420 FF15S C3", "*RSA");
-    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488901 488B542420 FF15S C3", "-");      /* a store that may hit it */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488901 488B542420 FF15S C3", "*RSA");   /* its address was never made: no other pointer reaches it (SPEC D87) */
     way("4883EC28 488D05R00 4889442420 85C9 7402 9090 4889442424 488B542420 FF15S C3", "-");  /* half of it overwritten */
     way("4883EC28 488D05R00 4889442420 85C9 7402 9090 C644242000 488B542420 FF15S C3", "-");  /* a byte of it */
-    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 FFD0 488B542420 FF15S C3", "-");        /* a call may change it */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 FFD0 488B542420 FF15S C3", "*RSA");     /* nor does a called function */
     way("4883EC28 488D05R00 4889442420 85C9 7402 9090 4889442428 488B542420 FF15S C3", "*RSA"); /* the slot beside it */
-    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488901 4889442430 488B542420 FF15S C3", "-"); /* ... and one that does not after it */
+    way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488901 4889442430 488B542420 FF15S C3", "*RSA");
     way("4883EC28 488D05R00 4889442420 85C9 7402 9090 4889442424 4889442428 488B542420 FF15S C3", "-"); /* half, then that half's record goes */
     way("4883EC28 488D05R00 4889442420 85C9 7402 9090 488944241C 488B542420 FF15S C3", "-");  /* the other half */
     way("4883EC28 488D05R00 4889442420 85C9 7402 9090 0F11442420 488B542420 FF15S C3", "-");  /* an XMM register */
@@ -462,10 +468,82 @@ static void results(void) {
 #define SIZE "4C8D442430 488D15R08 41B904000000 FF15S C3"
     way("4883EC38 C744243000080000 85C0 7502 9090 " SIZE, "*-:2048");
     way("4883EC38 C744243000080000 85C0 7508 C7442430000C0000 " SIZE, "-");  /* two sizes: none is named */
-    way("4883EC38 C744243000080000 85C0 7502 FFD0 " SIZE, "-");
+    way("4883EC38 C744243000080000 85C0 7502 FFD0 " SIZE, "*-:2048");     /* its address is made after the call only (SPEC D87) */
+    way("4883EC38 488D4C2430 C744243000080000 85C0 7502 FFD0 " SIZE, "-");
     way("4883EC38 C744243000080000 85C0 7505 C644243101 " SIZE, "-");       /* a byte of it changes */
     way("4883EC38 C744243000080000 85C0 7504 85DB 7405 C644243101 " SIZE, "-");
     way("4883EC38 C744243000080000 FFD0 " SIZE, "-");
+    g_api = "BCryptOpenAlgorithmProvider";
+}
+
+/* SPEC D87: slots whose address may be known elsewhere when a call or a store comes; one of two values. */
+static void frames(void) {
+#define KEEP(before, after) "4883EC48 488D05R00 4889442438 " before " 85C9 7402 9090 " after " 488B542438 FF15S C3"
+    way(KEEP("", "FFD0"), "*RSA");
+    way(KEEP("488D4C2438", "FFD0"), "-");             /* its address is an argument */
+    way(KEEP("488D4C2430", "FFD0"), "-");             /* what starts below may reach over it */
+    way(KEEP("488D4C2440", "FFD0"), "*RSA");          /* what starts above does not */
+    way(KEEP("488D4C2440 4883E908", "FFD0"), "-");    /* ... unless it is moved down */
+    way(KEEP("4889E1", "FFD0"), "-");                 /* RSP itself */
+    way(KEEP("488922", "FFD0"), "-");                 /* ... stored in memory */
+    way(KEEP("48890CCC", "FFD0"), "-");               /* an array that is written with an unknown index */
+    way(KEEP("488B4CCC40", "FFD0"), "*RSA");          /* one above */
+    way(KEEP("488B4C8C40", "FFD0"), "*RSA");
+    way(KEEP("488B4CCC30", "FFD0"), "-");
+    way(KEEP("488D4C2438", "488901"), "-");           /* a store through a pointer */
+    way(KEEP("", "488D4C2438 FFD0"), "-");
+    way(KEEP("", "FFD0 488D4C2438"), "*RSA");         /* too late to matter */
+    way(KEEP("", "F348AB"), "*RSA");                  /* REP STOSQ through some pointer */
+    way(KEEP("488D7C2430", "F348AB"), "-");
+    way(KEEP("", "4883EC08 85C9 7500 4883C408 FFD0"), "-"); /* RSP is not the same everywhere: the frame is not understood */
+    way("4883EC48 488D05R00 4889442438 FFD0 488D4C2438 85C9 75F5 488B542438 FF15S C3", "-");  /* a loop: made before the next call */
+    way("4883EC48 488D05R00 4889442438 85C9 7502 FFD0 488B542438 FF15S 488D4C2438 FFD0 C3", "*RSA"); /* passed on after the last use */
+    way("4883EC48 488D05R00 4889442438 85C9 7405 488D4C2438 FFD0 488B542438 FF15S C3", "-"); /* on one way: that counts */
+    way("4883EC48 488D05R00 4889442418 85C9 7502 FFD0 488B542418 FF15S C3", "*?RSA"); /* the called function may use that place for itself */
+    /* another name for the entry's RSP */
+    way("488BC4 4883EC48 488D0DR00 488948F0 85C9 7402 FFD0 488B542438 FF15S C3", "*RSA"); /* the same slot */
+    way("488BC4 4883EC48 488D0DR00 48894C2438 85C9 7404 488D48F0 9090 FFD0 488B542438 FF15S C3", "-");
+    way("488BC4 4883EC48 488D0DR00 48894C2438 85C9 7404 90909090 9090 FFD0 488B542438 FF15S C3", "*RSA");
+    /* RBP as a second name; as a pointer that moves */
+    way("55 488D6C24E0 4881ECA0000000 488D05R00 48894510 85C9 7402 FFD0 488B5510 FF15S C3", "*RSA");
+    way("55 488D6C24E0 4881ECA0000000 488D05R00 48894510 85C9 7404 488D4D10 9090 FFD0 488B5510 FF15S C3", "-");
+    way("55 488D6C24E0 4881ECA0000000 488D05R00 48894510 85C9 7404 4883C508 9090 FFD0 488B5510 FF15S C3", "-");
+    way("55 488D6C24E0 4881ECA0000000 488D05R00 48894510 48894C2910 85C9 7402 FFD0 488B5510 FF15S C3", "-"); /* RBP as the index */
+    way(KEEP("48890CCC", ""), "-");                   /* the array store itself may hit it */
+    way(KEEP("", "48890CCC"), "-");
+    way(KEEP("48890CCC 4889442438", ""), "*RSA");     /* written again after it */
+    way("55 488D6C24E0 4881ECA0000000 488D05R00 48894510 85C9 7402 9090 4883C508 FFD0 488B5510 FF15S C3", "-");
+    way(KEEP("", "488D6C2438 FFD0"), "-");            /* RBP is no name for the frame here */
+    /* the caller's side of the entry's RSP */
+    way("488D05R00 4889442408 4883EC28 85C9 7402 FFD0 488B542430 FF15S C3", "*RSA");
+    way("488D05R00 4889442408 488D4C2408 4883EC28 85C9 7402 FFD0 488B542430 FF15S C3", "*?RSA"); /* the way around the call */
+    /* the entry's RSP in a register, used in a later run */
+    way("488BC4 4883EC48 488D0DR00 48894C2438 85C9 7402 9090 488D48F0 FFD0 488B542438 FF15S C3", "-");
+    way("488BC4 4883EC48 488D0DR00 48894C2438 85C9 7402 9090 488958F0 FFD0 488B542438 FF15S C3", "-");
+    way("488BDC 4883EC48 488D0DR00 48894C2438 85C9 7402 9090 488D4BF0 FFD0 488B542438 FF15S C3", "-");
+    /* what is not one clear function */
+    way("4883EC48 488D05R00 4889442438 85C9 7402 FFE1 FFD0 488B542438 FF15S C3", "-");                  /* a jump to unknown places */
+    way("4883EC48 488D05R00 4889442438 488D0DT25 FFD0 488B542438 FF15S C3", "-");                       /* entered in the middle, its address is taken */
+    way("4883EC48 488D05R00 4889442438 E8T35 FFD0 488B542438 FF15S C3 4883EC48 E9T23", "-");             /* another function jumps in */
+    way("4883EC48 488D05R00 4889442438 E8T47 85C9 7402 FFD0 488B542438 FF15S 4883C448 E9T47 C3", "*RSA"); /* ends in a tail call */
+    way("4883EC48 488D05R00 4889442438 85C9 7514 85C0 7502 9090 FFD0 488B542438 FF15S C3 488D4C2438 EBE5", "-"); /* made further down, two runs before the call */
+    way("488D0DR00 F348AB 488BD1 FF15S C3", "-");                                                       /* REP counts RCX down */
+    /* one of two values */
+    way("488D15R00 488D05R80 480F44D0 8BD2 FF15S C3", "-");
+    way("488D15R00 488D05R80 85C9 480F44D0 FF15S C3", "*RSA|*DSA");
+    way("488D15R00 480F44D1 FF15S C3", "*?RSA");
+    way("488D15R00 488D05R00 480F44D0 FF15S C3", "RSA");
+    way("488D15R00 488D05R80 480F44D0 4883C200 FFD1 FF15S C3", "-");
+    way("53 488D1DR00 488D05R80 480F44D8 FFD1 488BD3 FF15S 5B C3", "*RSA|*DSA");
+    way("488D15R00 488D05R80 0F44D0 FF15S C3", "*-|*-"); /* half of an address */
+    way("488D15R00 488D05R80 480F44D0 488D05R52 480F45D0 FF15S C3", "*RSA|*DSA|*other");
+    g_api = "CryptGenKey";
+    way("1BD2 81E200800000 81CA00240000 FF15S C3", "*RSA|*RSA");               /* CALG_RSA_SIGN or CALG_RSA_KEYX */
+    way("81E200800000 81CA00240000 FF15S C3", "*RSA|*RSA");
+    way("81E200880000 81CA00240000 FF15S C3", "-");                       /* two bits: four values */
+    way("33D2 85C9 0F95C2 C1E20F 81CA00220000 FF15S C3", "*DSA|*other"); /* 0x2200 or 0xA200 */
+    way("1BD1 81E200800000 81CA00240000 FF15S C3", "*RSA|*RSA");
+    way("1BD1 81CA00240000 FF15S C3", "-");
     g_api = "BCryptOpenAlgorithmProvider";
 }
 
@@ -559,4 +637,4 @@ static void report_check(void) {
     }
 }
 
-QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(openssl), QS_T(imports), QS_T(call_sites), QS_T(paths), QS_T(results), QS_T(written), QS_T(any_format), QS_T(report_check))
+QS_TEST_MAIN(QS_T(against_interpreter), QS_T(meaning64), QS_T(meaning32), QS_T(openssl), QS_T(imports), QS_T(call_sites), QS_T(paths), QS_T(results), QS_T(frames), QS_T(written), QS_T(any_format), QS_T(report_check))

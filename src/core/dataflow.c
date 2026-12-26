@@ -20,6 +20,35 @@ static void reset(qs_df *d) {
     d->nm = 0, d->lost = 1;
 }
 
+void qs_df_set_frame(qs_df *d, const qs_df_frame *w, int at_entry, const int64_t esc[2]) {
+    d->fr.on = 1, d->fr.esc[0] = esc[0], d->fr.esc[1] = esc[1];
+    d->fr.bp = (uint8_t)(at_entry || d->is32 || w->has_bp);
+    d->fr.low = d->is32 ? INT64_MIN : w->sp + 0x20; /* below: the area that called functions own */
+    if (at_entry) { d->fr.known[0] = 1; return; }
+    if (d->is32) { d->fr.known[1] = 1, d->fr.at[1] = w->bp; return; }
+    d->fr.known[0] = 1, d->fr.at[0] = w->sp;
+    if (w->has_bp) d->r[BP] = (qs_df_val){SP + 1, (uint64_t)(w->bp - w->sp)}; /* one name for the frame */
+}
+
+/* only this function's direct accesses can reach these w bytes */
+static int is_private(const qs_df *d, qs_df_val at, uint32_t w, const int64_t esc[2]) {
+    if (!d->fr.on || (at.base != SP + 1 && at.base != BP + 1) || !d->fr.known[at.base == BP + 1]) return 0;
+    const int64_t v = d->is32 ? (int32_t)(uint32_t)at.v : (int64_t)at.v;
+    if (v > INT32_MAX || v < INT32_MIN) return 0;
+    const int64_t s = d->fr.at[at.base == BP + 1] + v;
+    if (s >= 0) return s >= (d->is32 ? 4 : 8) && esc[1] >= s + w;
+    return s >= d->fr.low && s + w <= 0 && esc[0] >= s + w;
+}
+/* x is now where other code can find it */
+static void note_address(qs_df *d, qs_df_val x) {
+    if (!d->fr.on || !x.base) return;
+    if ((x.base == SP + 1 || x.base == BP + 1) && d->fr.known[x.base == BP + 1]) {
+        const int64_t v = (d->is32 ? (int32_t)(uint32_t)x.v : (int64_t)x.v), s = v > INT32_MAX || v < INT32_MIN ? INT32_MIN : d->fr.at[x.base == BP + 1] + v;
+        if (s < d->fr.esc[s >= 0]) d->fr.esc[s >= 0] = s;
+    } else if (d->is32 && x.base == d->r[SP].base) d->fr.esc[0] = INT64_MIN; /* ESP + something: anywhere */
+}
+static void set_soft(qs_df *d) { d->soft = 1, d->fr.soft_esc[0] = d->fr.esc[0], d->fr.soft_esc[1] = d->fr.esc[1]; }
+
 void qs_df_init(qs_df *d, int is32, qs_buf f, const qs_pe *pe) {
     memset(d, 0, sizeof *d);
     d->is32 = is32, d->f = f, d->pe = pe, d->next = 1;
@@ -65,10 +94,10 @@ static void clobber(qs_df *d, qs_df_val at, uint32_t n, int push) {
     for (uint32_t i = 0; i < d->nm; i++) {
         qs_df_slot s = d->m[i];
         if (s.at.base != at.base) {
-            if (!push) s.weak = 1;
+            if (!push && !(is_private(d, s.at, s.size, d->fr.esc) && at.base != SP + 1 && at.base != BP + 1)) s.weak = 1;
         } else if (mask(d, at.v - s.at.v) < s.size || mask(d, s.at.v - at.v) < n) {
-            if (at.v != s.at.v || n != s.size) d->lost = 1; /* part of the old slot is no longer recorded */
-            continue;
+            if (at.v == s.at.v && n == s.size) continue;
+            s.val = fresh(d); /* a part of the old slot */
         }
         d->m[k++] = s;
     }
@@ -78,24 +107,34 @@ static void clobber(qs_df *d, qs_df_val at, uint32_t n, int push) {
 static void store(qs_df *d, qs_df_val at, uint8_t size, const qs_df_val *val, int push) {
     clobber(d, at, size, push);
     if (!push) {
-        if (d->wrote && d->wbase != at.base) d->lost = 1;
+        if (d->fr.on ? !(at.base == SP + 1 && d->fr.known[0]) && !(at.base == BP + 1 && d->fr.known[1]) : d->wrote && d->wbase != at.base) set_soft(d);
         d->wrote = 1, d->wbase = at.base;
     }
-    if (!val) d->lost = 1;
-    if (!val || !at.base) return; /* globals are not tracked */
+    if (!at.base) return; /* globals are not tracked */
+    const qs_df_val unknown = val ? *val : fresh(d);
+    if (val) note_address(d, *val);
     if (d->nm == QS_DF_SLOTS) {   /* forget the oldest */
         d->lost = 1;
         memmove(d->m, d->m + 1, (QS_DF_SLOTS - 1) * sizeof d->m[0]);
         d->nm--;
     }
-    d->m[d->nm++] = (qs_df_slot){at, *val, size, 0};
+    d->m[d->nm++] = (qs_df_slot){at, unknown, size, 0};
 }
 
 static void forget_memory(qs_df *d) { d->nm = 0, d->lost = 1; }
+/* something else may write through any pointer it has */
+static void others_write(qs_df *d) {
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < d->nm; i++)
+        if (is_private(d, d->m[i].at, d->m[i].size, d->fr.esc)) d->m[k++] = d->m[i];
+    d->nm = k;
+    set_soft(d);
+}
 
 /* the w bytes at `at` hold what they held at the start of the run */
 static int untouched(const qs_df *d, qs_df_val at, uint32_t w) {
-    if (d->lost || at.base == 0 || at.base > 16 || (d->wrote && d->wbase != at.base)) return 0;
+    if (d->lost || at.base == 0 || at.base > 16) return 0;
+    if ((d->soft || (d->wrote && d->wbase != at.base)) && !is_private(d, at, w, d->fr.soft_esc)) return 0;
     for (uint32_t i = 0; i < d->nm; i++)
         if (d->m[i].at.base == at.base && (mask(d, at.v - d->m[i].at.v) < d->m[i].size || mask(d, d->m[i].at.v - at.v) < w)) return 0;
     return 1;
@@ -103,7 +142,15 @@ static int untouched(const qs_df *d, qs_df_val at, uint32_t w) {
 
 static void origin(qs_df *d, qs_df_val x, uint8_t kind, qs_df_val at) {
     const uint32_t n = sizeof d->org / sizeof d->org[0], i = d->norg++ % n;
-    d->org[i].id = x.base, d->org[i].kind = kind, d->org[i].at = at;
+    d->org[i].id = x.base, d->org[i].kind = kind, d->org[i].at = at, d->org[i].or_ = at;
+}
+static qs_df_val either(qs_df *d, qs_df_val a, qs_df_val b) {
+    if (a.base == b.base && a.v == b.v) return a;
+    const uint32_t n = sizeof d->org / sizeof d->org[0], i = d->norg % n;
+    const qs_df_val x = fresh(d);
+    origin(d, x, QS_DF_O_EITHER, a);
+    d->org[i].or_ = b;
+    return x;
 }
 static uint32_t origins(const qs_df *d) {
     const uint32_t n = sizeof d->org / sizeof d->org[0];
@@ -138,6 +185,7 @@ static int trace_value(const qs_df *d, const qs_df_loc *l, qs_df_val x, uint64_t
         if (d->org[i].id == x.base) {
             const qs_df_val at = d->org[i].at;
             switch (d->org[i].kind) {
+            case QS_DF_O_EITHER: *next = (qs_df_loc){0, 0, l->low, 0, x.v, 0}, *v = i; return 6;
             case QS_DF_O_SLOT: *next = (qs_df_loc){1, (uint8_t)(at.base - 1), l->low, at.v, x.v, 0}; return 2;
             case QS_DF_O_RETURN: *next = (qs_df_loc){0, AX, l->low, 0, x.v, 0}, *v = at.v; return 3;
             default: break;
@@ -149,6 +197,12 @@ static int trace_value(const qs_df *d, const qs_df_loc *l, qs_df_val x, uint64_t
             return d->org[i].kind == QS_DF_O_HANDLE ? 4 : 5;
         }
     return 0;
+}
+
+int qs_df_trace_half(const qs_df *d, uint64_t v6, const qs_df_loc *next6, int half, uint64_t *v, qs_df_loc *next) {
+    const uint32_t i = (uint32_t)v6 % (sizeof d->org / sizeof d->org[0]);
+    const qs_df_loc l = *next6;
+    return trace_value(d, &l, half ? d->org[i].or_ : d->org[i].at, v, next);
 }
 
 qs_df_loc qs_df_arg_loc(int is32, uint32_t arg, int tail) {
@@ -200,7 +254,16 @@ static void modrm(qs_df *d, op *o, uint64_t next_va) {
         if (bs == 5 && o->mod == 0) no_base = 1, disp = 4;
         else b = d->r[bs | (o->rex & 1) << 3];
         if (x != 4) {
-            if (d->r[x].base) known = 0;
+            if (d->r[x].base) {
+                known = 0;
+                const uint32_t dn = no_base || o->mod == 2 ? 4 : o->mod == 1 ? 1 : 0;
+                const uint64_t dd = dn == 4 ? (uint64_t)(int64_t)(int32_t)((uint32_t)at(o, o->i) | (uint32_t)at(o, o->i + 1) << 8 |
+                                    (uint32_t)at(o, o->i + 2) << 16 | (uint32_t)at(o, o->i + 3) << 24) : dn ? (uint64_t)(int64_t)(int8_t)at(o, o->i) : 0;
+                { /* noted now: the instruction itself may write anywhere in that array */
+                    note_address(d, plus(d, b, dd));
+                    if (!(s >> 6)) note_address(d, plus(d, d->r[x], dd));
+                }
+            }
             else b = plus(d, b, d->r[x].v << (s >> 6));
         }
     } else if (o->rm == 5 && o->mod == 0) {
@@ -214,7 +277,19 @@ static void modrm(qs_df *d, op *o, uint64_t next_va) {
     o->ea = known && !o->seg ? plus(d, b, (uint64_t)dv) : fresh(d);
 }
 
+/* the constants a and b if v is one of them */
+static int is_pair(const qs_df *d, qs_df_val v, uint64_t *a, uint64_t *b) {
+    for (uint32_t i = 0; v.base && i < origins(d); i++)
+        if (d->org[i].id == v.base && d->org[i].kind == QS_DF_O_EITHER && !d->org[i].at.base && !d->org[i].or_.base) {
+            *a = mask(d, d->org[i].at.v + v.v), *b = mask(d, d->org[i].or_.v + v.v);
+            return 1;
+        }
+    return 0;
+}
+/* zero-extended from 32 bits */
 static int is_low(const qs_df *d, qs_df_val v) {
+    uint64_t a, b;
+    if (is_pair(d, v, &a, &b)) return a <= 0xFFFFFFFFu && b <= 0xFFFFFFFFu;
     for (uint32_t i = 0; i < origins(d); i++)
         if (d->org[i].id == v.base) return d->org[i].kind == QS_DF_O_LOW && v.v == 0;
     return 0;
@@ -285,6 +360,21 @@ static int alu(const qs_df *d, uint32_t k, qs_df_val a, qs_df_val b, uint32_t si
     return 1;
 }
 
+/* alu, also where one side is one of two constants */
+static int alu2(qs_df *d, uint32_t k, qs_df_val a, qs_df_val b, uint32_t size, qs_df_val *r) {
+    uint64_t x, y;
+    qs_df_val p, q;
+    if (!b.base && is_pair(d, a, &x, &y)) {
+        if (!alu(d, k, konst(cut(x, size)), b, size, &p) || !alu(d, k, konst(cut(y, size)), b, size, &q)) return 0;
+    } else if (!a.base && is_pair(d, b, &x, &y)) {
+        if (!alu(d, k, a, konst(cut(x, size)), size, &p) || !alu(d, k, a, konst(cut(y, size)), size, &q)) return 0;
+    } else if (alu(d, k, a, b, size, r)) return 1;
+    else if (k == 4 && !b.base && b.v && !(b.v & (b.v - 1))) p = konst(0), q = b; /* one bit */
+    else return 0;
+    *r = either(d, p, q);
+    return 1;
+}
+
 static void two_byte(qs_df *d, op *o, uint64_t next_va) {
     uint8_t b = at(o, o->i++);
     if ((b >= 0x80 && b <= 0x8F) || b == 0x0B) return;
@@ -297,6 +387,16 @@ static void two_byte(qs_df *d, op *o, uint64_t next_va) {
         0xC6, 0xD4, 0xD6, 0xE6, 0xE7, 0xEB, 0xEF, 0xFE};
     if (!((b >= 0x40 && b <= 0x4F) || (b >= 0x90 && b <= 0x9F) || memchr(modelled, b, sizeof modelled))) { reset(d); return; }
     modrm(d, o, next_va);
+    if (b >= 0x40 && b <= 0x4F && o->os >= 4) { /* CMOVcc; the 32-bit form clears the upper half either way */
+        const qs_df_val a = getr(d, o->reg, o->os), c = read_rm(d, o, o->os);
+        setr(d, o->reg, o->os, either(d, a, c));
+        return;
+    }
+    if (b >= 0x90 && b <= 0x9F && o->mod == 3 && (o->rex || o->rm < 4) && !d->r[o->rm].base) { /* SETcc on a constant */
+        const uint64_t v = d->r[o->rm].v & ~UINT64_C(0xFF);
+        d->r[o->rm] = either(d, konst(v), konst(v | 1));
+        return;
+    }
     if ((b >= 0x40 && b <= 0x4F) || b == 0xAF || b == 0xB6 || b == 0xB7 || b == 0xB8 || b == 0xBE || b == 0xBF || b == 0x2C || b == 0x2D ||
         b == 0xBC || b == 0xBD) {
         kill_reg(d, o->reg);
@@ -356,7 +456,7 @@ static void step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t nex
         kill_reg(d, AX), kill_reg(d, CX), kill_reg(d, DX);
         if (d->is32) kill_reg(d, SP); /* the callee may remove its arguments */
         else for (uint32_t r = 8; r < 12; r++) kill_reg(d, r);
-        forget_memory(d);
+        others_write(d);
         return;
     }
     if (b < 0x40 && (b & 7) < 6) {
@@ -365,7 +465,7 @@ static void step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t nex
         if (k == 7) return;
         if ((b & 7) >= 4) {
             qs_df_val r;
-            if (size > 1 && alu(d, k, getr(d, AX, size), konst(cut(imm(&o, o.i, iz), size)), size, &r)) setr(d, AX, size, r);
+            if (size > 1 && alu2(d, k, getr(d, AX, size), konst(cut(imm(&o, o.i, iz), size)), size, &r)) setr(d, AX, size, r);
             else kill_reg(d, AX);
             return;
         }
@@ -376,8 +476,9 @@ static void step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t nex
             return;
         }
         if ((k == 6 || k == 5) && o.mod == 3 && o.reg == o.rm && size >= 4) { setr(d, o.rm, size, konst(0)); return; }
+        if (k == 3 && o.mod == 3 && o.reg == o.rm && size >= 4) { setr(d, o.rm, size, either(d, konst(0), konst(cut(~UINT64_C(0), size)))); return; }
         qs_df_val a = to_reg ? getr(d, o.reg, size) : read_rm(d, &o, size), c = to_reg ? read_rm(d, &o, size) : getr(d, o.reg, size), r;
-        int ok = alu(d, k, a, c, size, &r);
+        int ok = alu2(d, k, a, c, size, &r);
         if (to_reg) setr(d, o.reg, size, ok ? r : fresh(d));
         else write_rm(d, &o, size, ok ? &r : NULL);
         return;
@@ -419,7 +520,7 @@ static void step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t nex
         uint32_t k = o.reg & 7, size = b & 1 ? o.os : 1;
         if (k == 7) return;
         qs_df_val r;
-        int ok = size > 1 && alu(d, k, read_rm(d, &o, size), konst(cut(imm(&o, o.i, b == 0x81 ? iz : 1), size)), size, &r);
+        int ok = size > 1 && alu2(d, k, read_rm(d, &o, size), konst(cut(imm(&o, o.i, b == 0x81 ? iz : 1), size)), size, &r);
         write_rm(d, &o, size, ok ? &r : NULL);
         return;
     }
@@ -455,7 +556,21 @@ static void step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t nex
     case 0x99: kill_reg(d, DX); return;
     case 0xC0: case 0xC1: case 0xD0: case 0xD1: case 0xD2: case 0xD3:
         modrm(d, &o, next_va);
+        if (b == 0xC1 && (o.reg & 7) == 4 && o.mod == 3 && o.os >= 4) { /* SHL r, imm8 */
+            const uint32_t n = at(&o, o.i) & (o.os == 8 ? 63 : 31);
+            const qs_df_val v = getr(d, o.rm, o.os);
+            uint64_t x, y;
+            if (!v.base) { setr(d, o.rm, o.os, konst(cut(v.v << n, o.os))); return; }
+            if (is_pair(d, v, &x, &y)) { setr(d, o.rm, o.os, either(d, konst(cut(x << n, o.os)), konst(cut(y << n, o.os)))); return; }
+        }
         write_rm(d, &o, b & 1 ? o.os : 1, NULL);
+        return;
+    case 0xA4: case 0xA5: case 0xAA: case 0xAB: /* MOVS, STOS through RDI */
+        if (o.seg) break;
+        kill_reg(d, DI);
+        if (b < 0xA8) kill_reg(d, SI);
+        if (o.rep) kill_reg(d, CX);
+        others_write(d);
         return;
     case 0xC6: case 0xC7: {
         modrm(d, &o, next_va);
@@ -486,9 +601,16 @@ static void step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t nex
 
 void qs_df_step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t next_va) {
     uint32_t stack = d->r[SP].base;
+    qs_df_val old[16];
+    memcpy(old, d->r, sizeof old);
     step(d, j, ins, next_va);
+    if (d->fr.on) {
+        for (uint32_t i = 0; i < 16; i++)
+            if (i != SP && !(i == BP && d->fr.bp) && (old[i].base != d->r[i].base || old[i].v != d->r[i].v)) note_address(d, d->r[i]);
+    }
     if (d->r[SP].base != stack) /* the stack moved: pushes may now hit any older slot */
-        for (uint32_t i = 0; i < d->nm; i++) d->m[i].weak = 1;
+        for (uint32_t i = 0; i < d->nm; i++)
+            if (!is_private(d, d->m[i].at, d->m[i].size, d->fr.esc)) d->m[i].weak = 1;
 }
 
 /* ---- APIs: parameter positions from Windows SDK 10.0.26100.0 (docs/sources.md S33) and OpenSSL 3.0.0 (S102) ---- */

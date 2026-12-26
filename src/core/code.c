@@ -69,6 +69,10 @@ typedef struct ctx {
     uint32_t n_edge, cap_edge;
     int edges_lost;
     uint32_t df_steps;          /* instructions left for following values */
+    struct frame_at { uint32_t rva, frame; int64_t esc[2]; } *fr_map; /* SPEC D87: instruction -> its function in frames (hash table; rva 0: free); esc: at the start of a run, see qs_df_set_frame */
+    uint32_t n_fr_map;
+    qs_df_frame *frames;
+    uint32_t n_frames;
     struct open_call { uint32_t rva; uint64_t global; } *open; /* calls that open an algorithm handle, by RVA (SPEC D81); global: address of the variable, 0 = on the stack */
     uint32_t n_open;
     uint32_t *imm_ptr;          /* addresses seen as immediates (possible function pointers) */
@@ -787,6 +791,179 @@ static const struct open_call *open_at(const ctx *c, uint32_t rva) {
     return lo < c->n_open && c->open[lo].rva == rva ? &c->open[lo] : NULL;
 }
 
+/* ---- what a function does with its frame (SPEC D87) ----
+ * The function is every instruction connected by falling through and direct jumps. It must have one entry, and the
+ * tracker must know RSP (64-bit) or RBP (32-bit) as entry + constant at the end of every run. An address inside the
+ * frame that lands in another register or in memory, or that gets an unknown index, is noted, and passed on to every run
+ * that can follow, until nothing changes: from the lowest such address on, the frame may be written through pointers.
+ * What is below it is written only by the function's own instructions. */
+#define FRAME_INSNS 6000u
+#define FRAME_MAP (1u << 17)
+#define FRAMES_MAX 8192u
+static struct frame_at *frame_slot(ctx *c, uint32_t rva) {
+    uint32_t h = (rva * 2654435761u) >> 15;
+    while (c->fr_map[h].rva && c->fr_map[h].rva != rva) h = (h + 1) & (FRAME_MAP - 1);
+    return &c->fr_map[h];
+}
+static uint32_t first_edge(const ctx *c, uint32_t to) {
+    uint32_t lo = 0, hi = c->n_edge;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (c->edge[mid].to < to) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+/* a direct call goes to rva */
+static int is_called(ctx *c, uint32_t rva) {
+    qs_x86_job j;
+    for (uint32_t e = first_edge(c, rva), n = 0; e < c->n_edge && c->edge[e].to == rva; e++, n++) {
+        const exec_sec *s = sec_of(c, c->edge[e].from);
+        if (n == 64) return 1;
+        if (s && decode_at(c, s, c->edge[e].from - s->va, &j) && j.kind == QS_X86_K_CALL) return 1;
+    }
+    return 0;
+}
+
+/* Collects the function around rva into v (n of them) and *entry; 0: not one clear function. */
+static int function_of(ctx *c, uint32_t rva, uint32_t idx, uint32_t *v, uint32_t *n, uint32_t *entry) {
+    uint32_t next = 0, roots = 0;
+    int ok = 1;
+#define VISIT(a) do { struct frame_at *q_ = frame_slot(c, a); \
+        if (q_->rva) { if (q_->frame != idx) ok = 0; } \
+        else if (*n == FRAME_INSNS) ok = 0; \
+        else q_->rva = (a), q_->frame = idx, q_->esc[0] = q_->esc[1] = INT64_MAX, c->n_fr_map++, v[(*n)++] = (a); } while (0)
+    *n = 0;
+    VISIT(rva);
+    while (ok && next < *n) {
+        const uint32_t a = v[next++];
+        exec_sec *s = sec_of(c, a);
+        qs_x86_job j;
+        if (!s || !a || !bit_get(s->seen, a - s->va) || c->df_steps == 0 || !decode_at(c, s, a - s->va, &j)) return 0;
+        c->df_steps--;
+        const uint32_t after = a + j.ilen;
+        if (j.kind == QS_X86_K_JMP || j.kind == QS_X86_K_JCC) {
+            const uint32_t t = after + (uint32_t)j.rel;
+            if (!is_called(c, t)) VISIT(t); /* else a tail call */
+        }
+        if (j.kind != QS_X86_K_JMP && j.kind != QS_X86_K_JMP_IND && j.kind != QS_X86_K_RET && j.kind != QS_X86_K_STOP && !is_called(c, after)) VISIT(after);
+        if (is_called(c, a)) { roots++, *entry = a; continue; }
+        const int l = before(c, s, a - s->va);
+        if (l < 0) return 0;
+        uint32_t ways = l > 0;
+        if (l > 0) VISIT(a - (uint32_t)l);
+        for (uint32_t e = first_edge(c, a); ok && e < c->n_edge && c->edge[e].to == a; e++, ways++) VISIT(c->edge[e].from);
+        if (!ways) roots++, *entry = a;
+        else if (bit_get(s->entry, a - s->va)) return 0; /* also entered from an unknown place */
+    }
+#undef VISIT
+    return ok && roots == 1;
+}
+
+static int old_rsp(const qs_df_frame *w, qs_df_val x) { return (x.base == 1 || x.base == 12) && (w->alias >> (x.base - 1) & 1) && (int64_t)x.v < 0; }
+
+/* the ways to `to` carry esc; 1: that is new there */
+static int frame_pass(ctx *c, uint32_t to, const int64_t esc[2]) {
+    struct frame_at *q = frame_slot(c, to);
+    int new_ = 0;
+    for (int i = 0; q->rva && i < 2; i++)
+        if (esc[i] < q->esc[i]) q->esc[i] = esc[i], new_ = 1;
+    return new_;
+}
+
+/* Steps the run that starts at `at`; 0: the frame is not understood; 2: something new for another run. The entry's run
+ * sets w->sp, w->bp (first: they are not set yet). */
+static int frame_run(ctx *c, uint32_t at, qs_df_frame *w, int first) {
+    exec_sec *s = sec_of(c, at);
+    const int entry = at == w->entry;
+    int res = 1;
+    qs_df d;
+    qs_df_init(&d, c->is32, c->f, c->pe);
+    qs_df_set_frame(&d, w, entry, frame_slot(c, at)->esc);
+    const qs_df_val *sp = &d.r[4], *bp = &d.r[5];
+    const int64_t so = entry ? 0 : w->sp;
+    for (uint32_t off = at - s->va;;) {
+        qs_x86_job j;
+        if (c->df_steps == 0 || !decode_at(c, s, off, &j)) return 0;
+        c->df_steps--;
+        const uint32_t to = s->va + off + j.ilen;
+        const int jumps = j.kind == QS_X86_K_JMP || j.kind == QS_X86_K_JCC, gone = jumps && is_called(c, to + (uint32_t)j.rel);
+        if (j.kind == QS_X86_K_RET || j.kind == QS_X86_K_STOP) return res;
+        if (j.kind == QS_X86_K_JMP_IND || (j.kind == QS_X86_K_JMP && gone)) { /* a tail call has taken its frame down; a switch has not */
+            if (c->is32 ? (entry ? bp->base == 6 && !bp->v : bp->base != 6) : sp->base == 5 && (int64_t)sp->v + so == 0) return res;
+            return 0;
+        }
+        if (!jumps) {
+            const qs_df_val was = *bp;
+            const uint8_t *ins = c->f.ptr + s->file_lo + off;
+            qs_df_step(&d, &j, ins, c->pe->image_base + to);
+            if (!c->is32 && sp->base != 5) return 0;
+            if (!entry && (c->is32 || w->has_bp) && (was.base != bp->base || was.v != bp->v) && ins[0] != 0x5D && ins[0] != 0xC9) return 0; /* RBP is only given back */
+            if (!entry && w->alias) { /* below the entry's RSP through a register that held it */
+                for (uint32_t i = 0; i < d.nm; i++)
+                    if (old_rsp(w, d.m[i].at)) return 0;
+                for (uint32_t i = 0; i < 16; i++)
+                    if (old_rsp(w, d.r[i])) return 0;
+            }
+        }
+        const int on = bit_get(s->leader, off + j.ilen) || j.kind == QS_X86_K_JMP; /* the run ends */
+        if (on || j.kind == QS_X86_K_JCC) { /* the next run counts on the same registers */
+            const int64_t b = c->is32 ? (int32_t)(uint32_t)bp->v : (int64_t)bp->v;
+            if (first) {
+                w->sp = (int64_t)sp->v, w->bp = b, w->has_bp = bp->base == 5, first = 0;
+                if (c->is32 && !w->has_bp) return 0;
+                for (uint32_t i = 0; i < 16; i++)
+                    if (i != 4 && i != 5 && d.r[i].base == 5 && d.r[i].v == 0) {
+                        if (i != 0 && i != 11) return 0;
+                        w->alias |= (uint16_t)(1u << i);
+                    }
+            }
+            if (!c->is32 && (int64_t)sp->v + so != w->sp) return 0;
+            if (c->is32 && !entry ? bp->base != 6 || bp->v : w->has_bp && (bp->base != 5 || b + (c->is32 ? 0 : so) != w->bp)) return 0;
+            if (jumps && !gone && frame_pass(c, to + (uint32_t)j.rel, d.fr.esc)) res = 2;
+            if (j.kind != QS_X86_K_JMP && on && frame_pass(c, to, d.fr.esc)) res = 2;
+        }
+        if (on) return res;
+        off += j.ilen;
+    }
+}
+
+static const qs_df_frame *frame_of(ctx *c, uint32_t rva) {
+    if (c->edges_lost) return NULL;
+    if (!c->fr_map) {
+        c->fr_map = (struct frame_at *)calloc(FRAME_MAP, sizeof *c->fr_map);
+        c->frames = (qs_df_frame *)malloc(FRAMES_MAX * sizeof *c->frames);
+        if (!c->fr_map || !c->frames) { c->nomem = 1; return NULL; }
+    }
+    struct frame_at *q = frame_slot(c, rva);
+    if (q->rva) return &c->frames[q->frame];
+    if (c->n_frames == FRAMES_MAX || c->n_fr_map + FRAME_INSNS > FRAME_MAP / 2) { /* start again */
+        memset(c->fr_map, 0, FRAME_MAP * sizeof *c->fr_map);
+        c->n_fr_map = c->n_frames = 0;
+    }
+    uint32_t *v = (uint32_t *)malloc(FRAME_INSNS * sizeof *v), n = 0;
+    if (!v) { c->nomem = 1; return NULL; }
+    const uint32_t idx = c->n_frames++;
+    qs_df_frame w;
+    memset(&w, 0, sizeof w);
+    int ok = function_of(c, rva, idx, v, &n, &w.entry) && frame_run(c, w.entry, &w, 1);
+    uint32_t runs = 0;
+    for (uint32_t i = 0; ok && i < n; i++) /* v: the starts of runs only */
+        if (v[i] == w.entry || bit_get(sec_of(c, v[i])->leader, v[i] - sec_of(c, v[i])->va)) v[runs++] = v[i];
+    for (int again = 1, round = 0; ok && again; round++) {
+        again = 0;
+        for (uint32_t i = 0; ok && i < runs; i++) {
+            const int got = frame_run(c, v[i], &w, 0);
+            if (!got || round == 40) ok = 0;
+            again |= got == 2;
+        }
+    }
+    free(v);
+    w.ok = (uint8_t)ok;
+    c->frames[idx] = w;
+    return &c->frames[idx];
+}
+
 /* The state just before off, from the start of its straight run (*start). across: off itself may be entered
  * from elsewhere, look at the way that falls through. Returns the instructions followed, or -1. */
 static int run_to(ctx *c, const exec_sec *s, uint32_t off, int across, qs_df *d, uint32_t *start) {
@@ -802,6 +979,10 @@ static int run_to(ctx *c, const exec_sec *s, uint32_t off, int across, qs_df *d,
     int ran = (int)n;
     *start = at;
     qs_df_init(d, c->is32, c->f, c->pe);
+    if (n) {
+        const qs_df_frame *w = frame_of(c, s->va + at);
+        if (w && w->ok && (w->entry == s->va + at || bit_get(s->leader, at))) qs_df_set_frame(d, w, w->entry == s->va + at, frame_slot(c, s->va + at)->esc);
+    }
     while (n) {
         if (!decode_at(c, s, at, &j)) return -1;
         const int opens = (j.kind == QS_X86_K_CALL || j.kind == QS_X86_K_CALL_IND) && open_at(c, s->va + at);
@@ -871,7 +1052,16 @@ static void returns_of(ctx *c, uint32_t fn, const qs_df_loc *l, df_node *q, uint
 }
 
 /* what qs_df_trace said about a run that starts at `start` */
-static void take(ctx *c, int got, uint64_t v, uint32_t start, uint32_t fn, const qs_df_loc *next, df_node *q, uint32_t *n, df_set *r) {
+static void take(ctx *c, const qs_df *d, int got, uint64_t v, uint32_t start, uint32_t fn, const qs_df_loc *next, df_node *q, uint32_t *n, df_set *r, int depth) {
+    if (got == 6) { /* one of two values (SPEC D87) */
+        for (int half = 0; half < 2; half++) {
+            qs_df_loc after;
+            uint64_t x = 0;
+            const int g = depth < 4 ? qs_df_trace_half(d, v, next, half, &x, &after) : 0;
+            take(c, d, g, x, start, fn, &after, q, n, r, depth + 1);
+        }
+        return;
+    }
     if (got == 1) value_add(r, v, 0);
     else if (got == 2) node_add(q, n, r, start, fn, next);
     else if (got == 3) returns_of(c, (uint32_t)v, next, q, n, r);
@@ -879,12 +1069,12 @@ static void take(ctx *c, int got, uint64_t v, uint32_t start, uint32_t fn, const
     else r->partial = 1;
 }
 
-static void follow(ctx *c, int first, uint64_t first_v, uint32_t at, const qs_df_loc *loc, df_set *r) {
+static void follow(ctx *c, const qs_df *d0, int first, uint64_t first_v, uint32_t at, const qs_df_loc *loc, df_set *r) {
     df_node q[DF_NODES];
     uint32_t n = 0;
     memset(r, 0, sizeof *r);
     if (c->edges_lost) { r->partial = 1; return; }
-    take(c, first, first_v, at, 0, loc, q, &n, r);
+    take(c, d0, first, first_v, at, 0, loc, q, &n, r, 0);
     for (uint32_t i = 0; i < n; i++) {
         const df_node k = q[i];
         exec_sec *s = sec_of(c, k.at);
@@ -923,7 +1113,7 @@ static void follow(ctx *c, int first, uint64_t first_v, uint32_t at, const qs_df
             c->df_steps -= ran < 0 || (uint32_t)ran + 1 > c->df_steps ? c->df_steps : (uint32_t)ran + 1;
             uint64_t v = 0;
             int got = ran < 0 ? 0 : qs_df_trace(&d, &l, call, &v, &next);
-            take(c, got, v, p->va + start, k.fn, &next, q, &n, r);
+            take(c, &d, got, v, p->va + start, k.fn, &next, q, &n, r, 0);
         }
         if (!ways) r->partial = 1;
     }
@@ -989,7 +1179,7 @@ static void one_call(ctx *c, const qs_code_call *k, uint8_t api, uint32_t n_open
         uint64_t v = 0;
         int got = qs_df_trace(&d, &l, 1, &v, &next);
         if (got < 2) continue;
-        follow(c, got, v, s->va + start, &next, &set[i]);
+        follow(c, &d, got, v, s->va + start, &next, &set[i]);
         if (i == prim[0] || i == prim[1]) drop_null(&set[i]);
         if (i == 0 && qs_df_takes_handle(api) && set[i].n == 1 && !set[i].tag[0]) { /* a handle constant that names nothing new */
             qs_df_call with = call;
@@ -1004,8 +1194,8 @@ static void one_call(ctx *c, const qs_code_call *k, uint8_t api, uint32_t n_open
         uint64_t v = 0;
         df_set size;
         int got = qs_df_trace_pointee(&d, (uint32_t)behind, tail, &v, &next);
-        if (got == 2) {
-            follow(c, got, v, s->va + start, &next, &size);
+        if (got == 2 || got == 6) {
+            follow(c, &d, got, v, s->va + start, &next, &size);
             if (size.n == 1 && !size.partial && !size.tag[0]) call.a[behind].pointee_known = 1, call.a[behind].pointee = (uint32_t)size.v[0], call.followed = 1;
         }
     }
@@ -1229,6 +1419,8 @@ qs_rc qs_code_analyze(qs_buf f, const qs_pe *pe, const qs_pe_tables *t, const qs
     free(c.imm_ptr);
     free(c.edge);
     free(c.open);
+    free(c.fr_map);
+    free(c.frames);
     if (c.nomem) {
         qs_code_free(out);
         return QS_RC_NO_MEMORY;

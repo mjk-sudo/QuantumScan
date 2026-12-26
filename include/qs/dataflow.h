@@ -5,7 +5,9 @@
  * values of the general registers and of stack slots.
  *   - A value is a constant, or an unknown start value plus a constant offset. Whatever an
  *     instruction not modelled here may write becomes unknown: never a guess.
- *   - A call makes the volatile registers and every stack slot unknown.
+ *   - A call makes the volatile registers and the stack slots unknown, except slots of this function's frame whose
+ *     address it never passes on (SPEC D87, qs_df_frame): nothing else can write those.
+ *   - CMOV, SETcc, SBB r,r and AND with one bit give one of two values; both are followed (SPEC D87).
  *   - Slots written before a store through a pointer of another origin are "weak": they are still
  *     taken as outgoing arguments (compilers do not alias those), but never as the content of a buffer.
  * A value that is still unknown at the start of the run is looked up in every run that leads there: the one
@@ -41,17 +43,31 @@ typedef struct qs_df {
     qs_df_val r[16];
     qs_df_slot m[QS_DF_SLOTS];
     uint32_t nm;
-    /* which stack slots still hold what they held at the start: none if lost, else those of the only base written */
-    uint8_t lost, wrote;
+    /* which stack slots still hold what they held at the start: none if lost, else those of the only base written;
+     * private slots of the frame also after a call or a write through another pointer (soft) */
+    uint8_t lost, soft, wrote;
     uint32_t wbase;
+    /* the frame (SPEC D87): offsets from the stack pointer at the function's entry; at[0]/at[1]: of the values that
+     * RSP/RBP had at the start of the run, if known */
+    struct { uint8_t on, known[2], bp; int64_t at[2], low, esc[2], soft_esc[2]; } fr; /* esc: see qs_df_frame; so far, and at the last soft */
     /* where unknown #id comes from (QS_DF_O_*); the oldest entry is replaced when all are used */
-    struct { uint32_t id; uint8_t kind; qs_df_val at; } org[16];
+    struct { uint32_t id; uint8_t kind; qs_df_val at, or_; } org[16];
     uint32_t norg;
     qs_buf f;            /* for pointers loaded from read-only sections; pe NULL: none */
     const qs_pe *pe;
 } qs_df;
 
 void qs_df_init(qs_df *d, int is32, qs_buf f, const qs_pe *pe);
+/* What the whole function does with its frame (SPEC D87). Offsets count from RSP at its entry (the return address is at 0). */
+typedef struct qs_df_frame {
+    uint32_t entry;
+    uint8_t ok, has_bp;  /* RBP holds a frame address in the body */
+    uint16_t alias;      /* registers that hold RSP of the entry when its first run ends */
+    int64_t sp, bp;      /* RSP (64-bit code only) and RBP in the body */
+} qs_df_frame;
+/* Before the first step: the run starts at the function's entry, or in its body. esc: the lowest offset whose address
+ * was made on some way to here, below the entry's RSP and from it up (INT64_MAX: none). */
+void qs_df_set_frame(qs_df *d, const qs_df_frame *w, int at_entry, const int64_t esc[2]);
 /* One decoded instruction; next_va = address of the instruction after it. */
 void qs_df_step(qs_df *d, const qs_x86_job *j, const uint8_t *ins, uint64_t next_va);
 /* Value of an n-byte stack slot; 0 if not known to be constant. weak_ok: see above. */
@@ -60,11 +76,13 @@ int qs_df_load(const qs_df *d, qs_df_val at, uint8_t size, int weak_ok, qs_df_va
 /* A place whose value at some point is wanted: register reg, or the pointer-sized slot at reg + off; plus add;
  * low: only the low 32 bits of the sum, zero-extended. */
 typedef struct qs_df_loc { uint8_t slot, reg, low; uint64_t off, add; uint8_t size; } qs_df_loc; /* size: of the slot, 0 = a pointer's */
-enum { QS_DF_O_SLOT = 0, QS_DF_O_LOW, QS_DF_O_RETURN, QS_DF_O_HANDLE, QS_DF_O_GLOBAL };
+enum { QS_DF_O_SLOT = 0, QS_DF_O_LOW, QS_DF_O_RETURN, QS_DF_O_HANDLE, QS_DF_O_GLOBAL, QS_DF_O_EITHER };
 /* The place l at the end of a run: 1 = the constant *v; 2 = what *next held at the start of the run; 0 = unknown;
  * SPEC D81: 3 = what *next held when the function at RVA *v returned; 4 = the handle that the call at RVA *v
- * opened; 5 = what the global variable at address *v holds. */
+ * opened; 5 = what the global variable at address *v holds. SPEC D87: 6 = one of two values, see qs_df_trace_half. */
 int qs_df_trace(const qs_df *d, const qs_df_loc *l, int weak_ok, uint64_t *v, qs_df_loc *next);
+/* After a 6 with *v and *next: the one (half 0) and the other value (half 1), as qs_df_trace. */
+int qs_df_trace_half(const qs_df *d, uint64_t v6, const qs_df_loc *next6, int half, uint64_t *v, qs_df_loc *next);
 qs_df_loc qs_df_arg_loc(int is32, uint32_t arg, int tail);
 /* After the step over a direct call: its result is what the function at RVA fn returns. */
 void qs_df_returned(qs_df *d, uint32_t fn);
