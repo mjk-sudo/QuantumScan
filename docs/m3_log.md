@@ -902,3 +902,16 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - **Before and after** on 494 files with findings: RSA goes from possible to clear in 6 (secproc.dll and its variants, templateexpander.dll, osclient.uwp.dll twice), nothing lost. 380-file regression: the known 9 differences and secproc.dll. Corpus 48 of 48, .NET 22 of 22.
 - Planted bugs, in copies of the sources: 46, of which 37 caught. The other 9 are bounds and second guards (the return address, 32-bit frames that are not understood, a second entry); none of them gave a wrong value in the 7,500 random calls.
 - Debug 66, Release 59, ASan 65: all pass. Time for the 61 largest System32 files' code analysis: 4.6 to 5.5 s before, 5.0 to 5.2 s now.
+
+## 2026-12-26: curve code, from possible to clear (D88)
+
+- **Why this:** of 13,854 older reports 996 findings were possible and 1,318 clear; constants of curves were the largest group that could be settled. 32-bit Windows calls (28% not determined, 64-bit 18%) were looked at first: in 18 read by hand the values come from callers, objects or run-time buffers, so nothing was changed there.
+- **201 installed files with constants:** Curve25519 46, X25519 36, curves in general 31 and Ed448 17 go from possible to clear. Nothing lost, no other change.
+- **Then the rule was frozen** and 7,000 programs that no earlier sample had were searched by a separate script: 43 hold curve numbers. In them 101 findings go to clear. `tools/check_curve_code.py` judges the 89 clear ones for curves, Curve25519 and X25519: 88 confirmed, the last one (prtgappserver.exe, X25519) was clear before and rests on Go function names. The 15 for Ed448 are not covered by that script.
+- **239 programs of ours without names, against the linker's map:** 32 clear, 0 wrong.
+- **Stays possible on purpose:** numbers as text or highest byte first (OpenSSL's curve list, LibTomCrypt, Crypto++), x64 micro-ecc and BearSSL (no direct reference), one constant alone.
+- Before and after on 494 files: only possible to clear. 380-file regression: 10 differ, as before; of these ssh-pkcs11-helper.exe now has its Curve25519 code clear. Corpus 48 of 48, .NET 22 of 22, without names 57 of 60, 16 of 16, 45 of 46, 20 of 24.
+- Planted bugs, in copies: 33, of which 23 caught at first; the test got 9 more cases (tables of pointers, 2d, other curves next to Curve25519): 29. The other 4 cannot change a result with the present database.
+- 30-minute fuzz run of D87: not done, the computer was shut down before it started.
+- Debug 66, Release 59: all pass. ASan 64 of 65 in the full run: one check of test_cli (a name with direction marks) ended with exit 3 while other builds and measurements ran on the computer; alone it passed three times out of three. The cause is not proven; the check now prints what the scanner said.
+- One-minute fuzz runs of fuzz_pe and fuzz_worker_proto: 0 crashes.

@@ -36,7 +36,7 @@ The HTML page starts with **In short**: what was found, how sure that is, and wh
 
 | On the page | In the JSON report | Meaning |
 |---|---|---|
-| Clear evidence | SUPPORTED | the file uses this algorithm or holds a key of it |
+| Clear evidence | SUPPORTED | the file uses this algorithm, holds a key of it, or contains code that calculates with it |
 | Possible | UNRESOLVED | something points to it, but not enough to be sure. A library linked into a program usually looks like this |
 | calls the operating system or another library | API_DEPENDENCY | the program names the algorithm for a Windows or library function |
 | contains an implementation | IMPLEMENTATION | code or constants of the algorithm are inside the file |

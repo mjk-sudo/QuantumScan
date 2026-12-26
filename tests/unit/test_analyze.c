@@ -25,6 +25,7 @@
 #include "qs/analyze.h"
 #include "qs/input.h"
 #include "qs/pe_packing.h"
+#include "qs/numscan.h"
 #include "qs/report_check.h"
 #include "qs/rsakey.h"
 #include "qs/sigdb.h"
@@ -39,6 +40,7 @@
 static uint8_t g_priv[QS_P384_PRIV_BLOB], g_pub[QS_P384_PUB_BLOB];
 static qs_trusted_key g_key;
 static qs_sigdb g_db_dh; /* only L"DH" (SPEC D35) */
+static qs_sigdb g_db_curve; /* numbers of curves, by their real ids (SPEC D88) */
 static qs_sigdb g_db_def, g_db_sym; /* function names of the tbl_* fixtures (SPEC D34) */
 static qs_sigdb g_db, g_db_hdr; /* g_db_hdr: one BYTES pattern = sec_basic.bin's first cert header */
 static const qs_sigdb *g_run_db = &g_db;
@@ -54,6 +56,17 @@ static const uint8_t P_RSA[] = {'R', 'S', 'A'};
 static const uint8_t P_ECDH[] = {'E', 0, 'C', 0, 'D', 0, 'H', 0};
 static const uint8_t P_OID[] = {0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01};
 static const uint8_t P_HDR[] = {0x15, 0, 0, 0, 0x00, 0x02, 0x02, 0x00}; /* dwLength 0x15, rev 0x200, type 2 */
+
+/* stand-ins for numbers of curves: only the ids and the stored form matter to the rule */
+static const struct { uint16_t id, alg; } CV[] = {{403, QS_ALG_CURVE25519_UNSPECIFIED}, {404, QS_ALG_CURVE25519_UNSPECIFIED}, {411, QS_ALG_X25519}, {421, QS_ALG_ED448}, {2011, QS_ALG_EC_UNSPECIFIED}, {2012, QS_ALG_EC_UNSPECIFIED}, {2013, QS_ALG_EC_UNSPECIFIED}, {2014, QS_ALG_EC_UNSPECIFIED},
+    {2015, QS_ALG_EC_UNSPECIFIED}, {2016, QS_ALG_EC_UNSPECIFIED}, {2023, QS_ALG_EC_UNSPECIFIED}, {2026, QS_ALG_EC_UNSPECIFIED}, {2091, QS_ALG_CURVE25519_UNSPECIFIED},
+    {2092, QS_ALG_CURVE25519_UNSPECIFIED}, {2094, QS_ALG_CURVE25519_UNSPECIFIED}, {2095, QS_ALG_CURVE25519_UNSPECIFIED}, {2101, QS_ALG_FFDH}, {2151, QS_ALG_ED448}};
+#define N_CV (sizeof CV / sizeof CV[0])
+static void cv_number(uint32_t id, uint8_t v[32]) {
+    uint32_t x = id * 2654435761u;
+    for (int i = 0; i < 32; i++) x = x * 1103515245u + 12345u, v[i] = (uint8_t)(x >> 16 | 1);
+    v[0] = 0x5A;
+}
 
 static int setup(void) {
     if (g_ready) return 1;
@@ -89,6 +102,18 @@ static int setup(void) {
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
     ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_dh) == QS_DB_OK;
+    qs_dbb_free(&b);
+    qs_dbb_init(&b, 1, 1000, 5000);
+    for (uint32_t i = 0; i < N_CV; i++) {
+        uint8_t v[32];
+        cv_number(CV[i].id, v);
+        if (CV[i].id == 411) qs_dbb_pattern(&b, 411, QS_PK_IMMEDIATE, QS_STR_WEAK, QS_ALG_X25519, 0, P_IMM, sizeof P_IMM, "src-g", 5);
+        else qs_dbb_pattern(&b, CV[i].id, CV[i].id < 2000 ? QS_PK_BYTES : QS_PK_NUMBER, QS_STR_MODERATE, (uint8_t)CV[i].alg, CV[i].id < 2000 ? 0 : QS_PATF_WHOLE_STRING, v, sizeof v, "src-n", 5);
+    }
+    ok = ok && qs_dbb_seal(&b) == QS_RC_OK;
+    qs_dbb_sig_count(&b, 1);
+    ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
+    ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_curve) == QS_DB_OK;
     qs_dbb_free(&b);
     static const struct { const char *name; uint16_t alg; } SYM[] = {
         {"Alpha", QS_ALG_ECDSA}, {"Beta", QS_ALG_DSA}, {"Gamma", QS_ALG_FFDH}, {"CreateFileW", QS_ALG_ED25519},
@@ -704,7 +729,7 @@ static void oid_value(void) {
 }
 
 /* SPEC D18: a Curve25519 field constant gives an UNRESOLVED IMPLEMENTATION finding under the neutral
- * label (never X25519 or ED25519, never SUPPORTED even at MODERATE), with BYTES evidence text. */
+ * label (never X25519 or ED25519, one constant alone is never SUPPORTED, SPEC D88), with BYTES evidence text. */
 static void curve25519_constant(void) {
     QS_REQUIRE(setup());
     size_t n;
@@ -1142,6 +1167,88 @@ static void block_code(void) {
     }
 }
 
+/* SPEC D88: numbers of one curve in a form that only calculating needs. Item: form (l words lowest first, b bytes highest first,
+ * h text, m 51-bit limbs, p as is), capital when code refers to it, then the id. math as in block_code. table: a relocated pointer
+ * to the first number; code refers to the byte table - 1 before it, 999 to nothing. */
+static void curve_numbers(void) {
+    static const uint8_t loop[] = {0x48, 0xF7, 0xE3, 0x48, 0x83, 0xD3, 0, 0x48, 0x83, 0xD1, 0, 0x75, 0xF3}, words[] = {0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xC1, 0xE8, 0x20, 0x75, 0xF6},
+        imul[] = {0x69, 0xC1, 0x42, 0xDB, 1, 0};
+    static const struct { const char *items; uint8_t math, imm; uint16_t alg; uint8_t out; uint16_t table; } T[] = {
+#define EC QS_ALG_EC_UNSPECIFIED
+#define ED QS_ALG_CURVE25519_UNSPECIFIED
+        {"L2015 l2016", 1, 0, EC, 2}, {"l2015 L2016", 1, 0, EC, 2}, {"l2015 l2016", 1, 0, EC, 1}, {"L2015 l2016", 0, 0, EC, 1}, {"L2015 l2016", 2, 0, EC, 2}, /* used, and with multiplications */
+        {"L2015", 1, 0, EC, 1}, {"L2015 L2015", 1, 0, EC, 1}, {"L2015 L2026", 1, 0, EC, 1}, {"L2015 L2011", 1, 0, EC, 2}, {"L2015 B2011", 1, 0, EC, 1}, /* two numbers of one curve */
+        {"B2015 B2016", 1, 0, EC, 1}, {"H2015 H2016", 1, 0, EC, 1}, {"M2011 m2012", 1, 0, EC, 2}, {"L2011 L2012", 1, 0, EC, 1}, {"L2015 L2092", 1, 0, EC, 1},
+        {"L2013 l2014 l2012", 1, 0, EC, 2}, {"L2013 l2014 l2011", 1, 0, EC, 2}, {"L2013 l2014", 1, 0, EC, 1}, {"L2013 l2012 l2011", 1, 0, EC, 1}, {"L2023 l2014 l2012", 1, 0, EC, 1},
+        {"l2013 l2014 l2012", 1, 0, EC, 1}, {"L2013 l2014 l2012", 2, 0, EC, 1}, {"B2013 B2014 B2012", 1, 0, EC, 1}, {"H2013 H2014 H2012", 1, 0, EC, 1},
+        {"L2092 l2095", 1, 0, ED, 2}, {"P403 l2095", 1, 0, ED, 2}, {"P403 L2092", 1, 0, ED, 1}, {"P403 l2091", 2, 0, ED, 2}, {"L2091", 1, 0, ED, 1}, {"M2091", 1, 0, ED, 1},
+        {"L2095 l2091", 1, 0, ED, 2}, {"B2092 B2095", 1, 0, ED, 1}, {"P403", 1, 1, ED, 2}, {"P403", 1, 0, ED, 1}, {"L2091", 1, 1, ED, 1}, {"P403", 0, 1, ED, 1},
+        {"P403", 1, 1, QS_ALG_X25519, 2}, {"p403", 1, 1, QS_ALG_X25519, 1}, {"L2091", 1, 1, QS_ALG_X25519, 1}, {"L2015 l2016", 1, 1, QS_ALG_X25519, 1}, {"P403 l2095", 1, 0, QS_ALG_X25519, 0},
+        {"L2151 P421", 1, 0, QS_ALG_ED448, 2}, {"L2151 p421", 1, 0, QS_ALG_ED448, 1}, {"l2151 P421", 1, 0, QS_ALG_ED448, 1}, {"L2151 P421", 2, 0, QS_ALG_ED448, 1}, {"L2151", 1, 0, QS_ALG_ED448, 1},
+        {"L2092 l2094", 1, 0, ED, 2}, {"P403 P404", 1, 0, ED, 2}, {"M2091", 1, 1, ED, 1}, {"L2015", 1, 1, EC, 1}, {"L2015 L2092 l2095", 1, 0, EC, 1},
+        {"l2015 l2016", 1, 0, EC, 2, 1}, {"l2015 l2016", 1, 0, EC, 2, 256}, {"l2015 l2016", 1, 0, EC, 1, 257}, {"l2015 l2016", 1, 0, EC, 1, 999},
+        {"L2101", 1, 0, QS_ALG_FFDH, 1}};
+#undef EC
+#undef ED
+    QS_REQUIRE(setup());
+    g_run_db = &g_db_curve;
+    for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus("pk_plain.bin", &n);
+        QS_REQUIRE(p != NULL && n == 0x600);
+        uint8_t *c = p + 0x400;
+        uint32_t at = 0x460;
+        for (const char *s = T[k].items; *s; s += *s == ' ') {
+            const char form = (char)(*s | 0x20);
+            const int used = *s < 'a';
+            char *end;
+            uint32_t id = strtoul(s + 1, &end, 10), len = 32;
+            uint8_t v[32], out[QS_NUM_MAX_PATTERN];
+            s = end;
+            cv_number(id, v);
+            memcpy(out, v, 32);
+            if (form == 'l') len = qs_num_layout(v, 32, 1, 0, QS_NUM_LE, out);
+            if (form == 'h') len = qs_num_layout(v, 32, 1, 0, QS_NUM_HEX_UPPER, out);
+            if (form == 'm') len = qs_num_layout(v, 32, 1, 8, 51, out);
+            QS_REQUIRE(len >= 32 && at + len <= 0x600);
+            memcpy(p + at, out, len);
+            if (used) {
+                const int32_t d = (int32_t)(at - (uint32_t)(c - p) - 7);
+                c[0] = 0x48, c[1] = 0x8D, c[2] = 0x05;
+                memcpy(c + 3, &d, 4), c += 7;
+            }
+            at += (len + 15) & ~15u;
+        }
+        if (T[k].table) {
+            const uint64_t va = 0x140001060;
+            const uint32_t slot = 0x5D0, dir[2] = {0x11E0, 12}, block[3] = {0x1000, 12, 0xA1D0}; /* DIR64 at 11D0 */
+            QS_REQUIRE(at <= slot - 256);
+            memcpy(p + slot, &va, 8), memcpy(p + 0x130, dir, 8), memcpy(p + 0x5E0, block, 12);
+            if (T[k].table != 999) {
+                const int32_t d = (int32_t)(slot + 1 - T[k].table - (uint32_t)(c - p) - 7);
+                c[0] = 0x48, c[1] = 0x8D, c[2] = 0x05;
+                memcpy(c + 3, &d, 4), c += 7;
+            }
+        }
+        if (T[k].imm) memcpy(c, imul, sizeof imul), c += sizeof imul;
+        if (T[k].math == 1) memcpy(c, loop, sizeof loop), c += sizeof loop;
+        if (T[k].math == 2) memcpy(c, words, sizeof words), c += sizeof words;
+        *c = 0xC3;
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+        const qs_hypothesis *h = find_hyp(&a.m, T[k].alg, QS_AC_IMPLEMENTATION);
+        const uint32_t out = !h ? 0 : h->outcome == QS_OUT_SUPPORTED ? 2 : 1;
+        if (out != T[k].out) printf("  case %u (%s): outcome %u\n", (unsigned)k, T[k].items, out);
+        QS_CHECK_EQ_U64(out, T[k].out);
+        if (out == 2) QS_CHECK(h->strength >= QS_STR_MODERATE);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+    g_run_db = &g_db;
+}
+
 /* SPEC D36: key_rsa.bin holds two RSA-2048 certificates, an RSA-2048 CNG public blob, an RSA-2048 private key, an
  * RSA-1024 .NET strong-name key (code signing: evidence only) and an RSA-4096 public key as PEM text */
 static void keys(void) {
@@ -1338,7 +1445,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(padding_alone), QS_T(block_code), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(padding_alone), QS_T(block_code), QS_T(curve_numbers), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

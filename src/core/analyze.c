@@ -271,6 +271,69 @@ static int only_padding(const qs_model *m, const group *g) {
     return 1;
 }
 
+/* SPEC D88: numbers of one curve in a form that only calculating with them needs: times R mod p (Montgomery), cut into limbs, and
+ * for edwards25519 also d, 2d and sqrt(-1) as such. Standards, keys and names have numbers highest byte first, so the base point
+ * with b or n as machine words, lowest first, counts too. Curve = (DB id - 2000) / 10, number = the last digit; bits by number. */
+#define CURVES 16u
+#define CURVE_25519 9u
+typedef struct curve_use {
+    uint16_t calc[CURVES], words[CURVES], code[CURVES]; /* code: an instruction refers to it */
+    int a24, dom4, order448;             /* X25519's ladder constant; the prefix and the group order of Ed448, both used by code */
+} curve_use;
+
+/* An instruction refers to the bytes, or (deep) to a table of at most 256 bytes that holds a pointer to them. */
+static int code_refers(const qs_code_result *code, uint32_t rva, uint32_t len, int deep) {
+    uint32_t first = 0, n = qs_code_refs_in(code, rva, len, &first);
+    for (uint32_t i = 0; i < n; i++) {
+        const qs_code_ref *r = &code->refs[first + i];
+        if (r->kind == QS_CREF_CODE_RIP) return 1;
+        if (deep && code_refers(code, r->from_rva > 255 ? r->from_rva - 255 : 0, 256, 0)) return 1;
+    }
+    return 0;
+}
+static int used_by_code(const qs_code_result *code, const qs_evidence *ev) {
+    return code && (ev->loc.validity & QS_LOC_HAS_RVA) && code_refers(code, ev->loc.rva, (uint32_t)ev->length, 1);
+}
+
+static void curve_note(curve_use *u, const qs_db_entry *e, const qs_num_hit *h, int by_code) {
+    uint32_t curve, digit;
+    if (e->id == 421 && by_code) u->dom4 = 1; /* "SigEd448" */
+    if (e->id == 2151 && by_code) u->order448 = 1;
+    if (e->id >= 400 && e->id <= 405) { /* d, 2d, sqrt(-1) in 10 and in 5 limbs */
+        static const uint8_t D[3] = {2, 4, 5};
+        curve = CURVE_25519, digit = D[(e->id - 400) % 3];
+    } else {
+        if (!h || e->id < 2000 || e->id >= 2000 + 10 * CURVES || (e->algorithm != QS_ALG_EC_UNSPECIFIED && e->algorithm != QS_ALG_CURVE25519_UNSPECIFIED)) return;
+        curve = (e->id - 2000) / 10, digit = e->id % 10;
+        if (by_code) u->code[curve] |= (uint16_t)(1u << digit);
+        if (!h->word && h->bits != QS_NUM_LE && h->bits != QS_NUM_WORDS32 && h->bits != QS_NUM_WORDS64) return; /* text, or as standards print it */
+        u->words[curve] |= (uint16_t)(1u << digit);
+        if (!h->word && (digit < 5 || digit > 7) && !(curve == CURVE_25519 && digit >= 2)) return;
+        if (h->word && curve == CURVE_25519 && digit == 1) return;
+    }
+    if (by_code) u->code[curve] |= (uint16_t)(1u << digit);
+    u->calc[curve] |= (uint16_t)(1u << digit);
+}
+
+/* 2: clear with short loops of word products (then the form itself says that it is calculated with); 1: only with big-number code */
+static int curve_code(const curve_use *u, uint32_t from, uint32_t to) {
+    int best = 0;
+    for (uint32_t c = from; c < to; c++) {
+        const uint32_t calc = u->calc[c], all = calc | u->words[c];
+        if (!u->code[c]) continue;
+        if (calc && ((all & (all - 1)) || (c == CURVE_25519 && u->a24))) return 2;
+        if (c != CURVE_25519 && (all & 0x18) == 0x18 && (all & 6)) best = 1; /* Gx, Gy and n or b */
+    }
+    return best;
+}
+static int curve_proved(const curve_use *u, uint32_t alg, const qs_code_result *code) {
+    const int math = code->bn.n ? 1 : code->bn.word_loops ? 2 : 3, ed = curve_code(u, CURVE_25519, CURVE_25519 + 1);
+    if (alg == QS_ALG_EC_UNSPECIFIED) return curve_code(u, 0, CURVE_25519) >= math || curve_code(u, CURVE_25519 + 1, CURVES) >= math;
+    if (alg == QS_ALG_CURVE25519_UNSPECIFIED) return ed >= math;
+    if (alg == QS_ALG_X25519) return ed >= math && u->a24;
+    return alg == QS_ALG_ED448 && math == 1 && u->dom4 && u->order448;
+}
+
 static const qs_db_entry *symbol_entry(const qs_sigdb *db, const qs_pe_tables *t, qs_str name) {
     const char *s = qs_pe_str(t, name);
     if (!s || !name.len) return NULL;
@@ -828,6 +891,8 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     const uint32_t share = left / 2 / (db->n + 1);
     uint32_t scanned = 0;
     int stop = 0;
+    curve_use curves;
+    memset(&curves, 0, sizeof curves);
     qs_cursor cur;
     qs_cursor_init(&cur, f.len, &db->scan);
     qs_status st = QS_OUTPUT_FULL;
@@ -902,6 +967,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (!str && in_key(&spans, out[i].offset)) continue; /* SPEC D82: part of a key or certificate, which has its own finding */
             group *g = str ? &api[e->algorithm] : &impl_g[e->algorithm];
             if (group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
+            if (!str) curve_note(&curves, e, nh ? &nh[i] : NULL, used_by_code(code, &ev));
         }
     }
     free(out), free(num);
@@ -947,6 +1013,8 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
     if (rc == QS_RC_OK)
         rc = qs_model_add_coverage(m, QS_STAGE_STRINGS, budget_hit ? QS_COV_PARTIAL : QS_COV_ANALYZED,
                                    budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, built[0] ? built : NULL);
+    for (uint32_t i = 0; i < impl_g[QS_ALG_X25519].n; i++)
+        if (m->ev[impl_g[QS_ALG_X25519].ev[i]].kind == QS_EV_CODE_IMMEDIATE) curves.a24 = 1;
     int use = -1; /* key_functions, when it is needed */
     /* SPEC D83: the native code was decoded, most of it, and none of it multiplies big numbers, which every algorithm looked for needs */
     int no_math = code && !code->budget_hit && !code->bn.budget_hit && !code->bn.n && !code->bn.word_loops && clr->info.status == QS_TBL_ABSENT &&
@@ -980,12 +1048,16 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
                 h.outcome = QS_OUT_SUPPORTED;
                 if (h.strength < QS_STR_MODERATE) h.strength = QS_STR_MODERATE;
             }
+            if (fam && code && curve_proved(&curves, alg, code)) { /* SPEC D88 */
+                h.outcome = QS_OUT_SUPPORTED;
+                if (h.strength < QS_STR_MODERATE) h.strength = QS_STR_MODERATE;
+            }
             if (!fam) used = 1;
             /* SPEC D82: a name is clear evidence only with a function to use it, and in native code with a reference to it */
             if (names && (!usable || (code && clr->info.status == QS_TBL_ABSENT && h.reach == QS_REACH_NO_REFERENCE_FOUND))) h.outcome = QS_OUT_UNRESOLVED;
             h.runtime = QS_RT_NOT_TESTED;
             h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
-            h.rule_version = 6; /* 2: SPEC D34; 3: D82; 4: D83; 5: D85; 6: D86 */
+            h.rule_version = 7; /* 2: SPEC D34; 3: D82; 4: D83; 5: D85; 6: D86; 7: D88 */
             rc = qs_model_add_hypothesis(m, &h, g->ev, g->n, NULL);
             if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
         }

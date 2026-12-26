@@ -369,7 +369,7 @@ def main():
         bidi = os.path.join(work, "a\u202egnp.exe")
         shutil.copy(plain, bidi)
         rc, out, err = run(["--db", DB, bidi], state)
-        check("direction marks in a name are not printed", rc == 0 and "\u202e" not in out + err and "a?gnp.exe" in out + err, f"rc={rc}")
+        check("direction marks in a name are not printed", rc == 0 and "\u202e" not in out + err and "a?gnp.exe" in out + err, f"rc={rc} {ascii(out[-400:] + err[-200:])}")
         rc, out, err = run(["--db", DB, "--jsonl", bidi], state)
         check("the report keeps the real name", jsonl_reports(out)[0]["run_metadata"]["input_path"] == bidi)
         # --- SPEC D56, D57: key files and Linux files ---
