@@ -930,3 +930,4 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - 30-minute fuzz run of D87 and D88: did not happen, no charger within 3 hours.
 - Without names 57 of 60, 16 of 16, 45 of 46, 20 of 24, the same as before; corpus 48 of 48; .NET 22 of 22.
 - Debug 66, Release 59, ASan 65: all pass.
+- One-minute fuzz runs of fuzz_pe and fuzz_worker_proto: 0 crashes. The new zip was tried from another folder on ci.dll and yara64.exe, and its HTML page looked at in the browser.
