@@ -197,6 +197,8 @@ static int dump_code(const qs_input *in, const qs_pe *pe, int bignum) {
             printf("%s rva=%X len=%u mul=%u carry=%u imul=%u shr32=%u ifma=%u%s\n", qs_bn_kind_name(b->kind), b->rva, b->len,
                    b->n[0], b->n[1], b->n[2], b->n[3], b->n[4], b->reachable ? " reachable" : "");
         }
+        static const char *const RP[] = {"-", "RSA_WRITE", "RSA_CHECK", "RSA_OID", "RSA_PSS"};
+        for (uint32_t i = 0; i < r.rp.n_hits; i++) printf("%s rva=%X math=%u,%u\n", RP[r.rp.hits[i].kind], r.rp.hits[i].rva, r.bn.n, r.bn.word_loops);
         qs_code_free(&r);
     } else if (rc == QS_RC_OK) {
         printf("insns=%llu reachable=%llu decoded_bytes=%llu code_bytes=%llu roots_entry=%u roots_pdata=%u "

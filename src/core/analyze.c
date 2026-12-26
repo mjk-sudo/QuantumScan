@@ -600,6 +600,33 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         if (rc == QS_RC_OK && group_add(&impl_g[QS_ALG_RSA], idx, QS_STR_WEAK) != 0) rc = QS_RC_NO_MEMORY;
     }
 
+    /* SPEC D86: code that builds or checks RSA blocks; kinds: which of the shapes were seen */
+    uint32_t kinds = 0;
+    for (uint32_t i = 0; code && (code->bn.n || code->bn.word_loops) && rc == QS_RC_OK && !budget_hit && i < code->rp.n_hits && i < RSA_PADDING_MAX; i++) {
+        static const char *const T[QS_RP_COUNT_] = {"", "code that writes an RSA PKCS #1 v1.5 block (00 01 or 00 02, padding of the right length)",
+            "code that checks an RSA PKCS #1 v1.5 block (00 01 or 00 02, at least 8 bytes of padding)",
+            "code that uses the RSA identifier 1.2.840.113549.1.1 as numbers",
+            "code that handles an RSA-PSS block (last byte BC, unused first bits cut off)"};
+        const qs_rp_hit *h = &code->rp.hits[i];
+        if (h->kind == QS_RP_OID && !code->bn.n) continue; /* readers of certificates know the number too */
+        qs_evidence ev;
+        memset(&ev, 0, sizeof ev);
+        if (qs_pe_rva_to_loc(&a->pe, h->rva, &ev.loc) != QS_RC_OK) continue;
+        ev.kind = QS_EV_CODE_PATTERN;
+        ev.strength = QS_STR_WEAK;
+        ev.rule_id = QS_RULE_RSA_PADDING;
+        ev.rule_version = 2;
+        ev.length = h->ilen;
+        if (h->reachable) ev.flags |= QS_EVF_DECODED_FROM_ENTRY;
+        uint32_t idx;
+        rc = qs_model_add_evidence(m, &ev, T[h->kind], &idx);
+        if (rc == QS_RC_TOO_LARGE) { budget_hit = 1; rc = QS_RC_OK; break; }
+        if (rc == QS_RC_OK && group_add(&impl_g[QS_ALG_RSA], idx, QS_STR_WEAK) != 0) rc = QS_RC_NO_MEMORY;
+        block_head = 1;
+        if (h->kind != QS_RP_OID) kinds |= 1u << h->kind;
+    }
+    int rsa_code = code && code->bn.n && (kinds & (kinds - 1)) != 0; /* two different shapes and big-number code */
+
     /* SPEC D42: calls that pass an algorithm to a crypto function of Windows or (SPEC D80) OpenSSL */
     for (uint32_t i = 0; code && rc == QS_RC_OK && !budget_hit && i < code->n_df; i++) {
         const qs_df_call *h = &code->df[i];
@@ -949,12 +976,16 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (rc != QS_RC_OK) break;
             if (fam && no_math && (used || h.reach == QS_REACH_NO_REFERENCE_FOUND) && only_ids(m, g)) continue; /* the evidence stays */
             if (fam && code && !code->bn.n && !block_head && only_padding(m, g)) continue; /* SPEC D85: 01 FF FF.. is also how flags are set up; the evidence stays */
+            if (fam && alg == QS_ALG_RSA && rsa_code) {
+                h.outcome = QS_OUT_SUPPORTED;
+                if (h.strength < QS_STR_MODERATE) h.strength = QS_STR_MODERATE;
+            }
             if (!fam) used = 1;
             /* SPEC D82: a name is clear evidence only with a function to use it, and in native code with a reference to it */
             if (names && (!usable || (code && clr->info.status == QS_TBL_ABSENT && h.reach == QS_REACH_NO_REFERENCE_FOUND))) h.outcome = QS_OUT_UNRESOLVED;
             h.runtime = QS_RT_NOT_TESTED;
             h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
-            h.rule_version = 4; /* 2: SPEC D34; 3: D82; 4: D83; 5: D85 */
+            h.rule_version = 6; /* 2: SPEC D34; 3: D82; 4: D83; 5: D85; 6: D86 */
             rc = qs_model_add_hypothesis(m, &h, g->ev, g->n, NULL);
             if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
         }

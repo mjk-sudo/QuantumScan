@@ -33,12 +33,15 @@ the program, and 3 by signature padding.
 | Programs | First time | Now |
 |---|---|---|
 | Curves, Curve25519, RSA, DH, DSA from 7 libraries | 47 of 60 | 57 of 60 |
-| RSA from 5 more libraries | **6 of 16** | 8 of 16 |
+| RSA from 5 more libraries | **6 of 16** | 16 of 16 |
+| RSA from wolfSSL, Mongoose, Nettle, SymCrypt | **36 of 46** (34 before the rule for RSA blocks) | 45 of 46 |
+| RSA from libecc and Dropbear | **19 of 24** (13 before that rule) | 20 of 24 |
 
 With names, imports or keys present, which is the usual case, it does far better; on 16,530 installed files it found 56 of 56 algorithms known beforehand.
 
 ## Where it is weak
-- RSA, DSA and DH code without names and with its own parameters: often missed.
+- RSA code without names: about 1 in 5 programs missed in the last two unseen sets, more where it only decrypts or signs with PSS. RSA without padding is not seen at all.
+- DSA and DH code without names and with its own parameters: often missed.
 - About 3 in 10 calls to Windows key functions get their algorithm from somewhere it cannot follow. The report says "not determined".
 - Themida, VMProtect and some other protectors are not opened. .NET code encrypted by a protector is reported as such and not read.
 - The programs came from one Windows computer. macOS and ARM64 were tested on far fewer files.
@@ -50,7 +53,7 @@ Each script compares the scanner with something we did not write. Nothing scanne
 |---|---|
 | `tools/check_calls_real.py`, `tools/check_openssl_reports.py` | dumpbin (Visual Studio) |
 | `tools/check_clr.py`, `tools/il_oracle.ps1` | Microsoft's .NET readers |
-| `corpus/scripts/verify.py`, `corpus/nameless/measure.py`, `measure2.py` | linker maps |
+| `corpus/scripts/verify.py`, `corpus/nameless/measure.py`, `measure2.py`, `measure3.py`, `measure4.py` | linker maps |
 | `corpus/dotnet/gen.py` | C# programs with their own arithmetic, compiled on the spot |
 
 Found a wrong or missing finding? The report gives the file offset of every piece of evidence: send that and the name and version of the program.

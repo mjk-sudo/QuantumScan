@@ -1103,6 +1103,45 @@ static void padding_alone(void) {
     }
 }
 
+/* SPEC D86: RSA block code counts only in a file with big-number code; two different shapes with it are clear evidence */
+static void block_code(void) {
+    static const uint8_t wr[] = {0xC6, 0, 0, 0xC6, 0x40, 1, 2, 0x48, 0x8D, 0x48, 2, 0x48, 0x83, 0xEF, 3}, pss[] = {0xC6, 0x44, 1, 0xFF, 0xBC, 0xB8, 0xFF, 0, 0, 0, 0xD3, 0xE8},
+        oid[] = {0x3D, 0x8D, 0xBB, 1, 0, 0x83, 0x79, 4, 1, 0x83, 0x79, 8, 1}, loop[] = {0x48, 0xF7, 0xE3, 0x48, 0x83, 0xD3, 0, 0x48, 0x83, 0xD1, 0, 0x75, 0xF3},
+        words[] = {0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xC1, 0xE8, 0x20, 0x75, 0xF6}; /* math 2: a loop, too little for a region */
+    static const struct { uint8_t wr, pss, oid, math, ev, out; } T[] = {{1, 0, 0, 0, 0, 0}, {1, 1, 1, 0, 0, 0}, {0, 0, 0, 1, 0, 0}, {1, 0, 0, 1, 1, 1}, {0, 1, 0, 1, 1, 1}, {0, 0, 1, 1, 1, 1}, {1, 0, 1, 1, 2, 1}, {1, 1, 0, 1, 2, 2}, {0, 0, 1, 2, 0, 0}, {1, 1, 0, 2, 2, 1}};
+    QS_REQUIRE(setup());
+    for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus("pk_plain.bin", &n);
+        QS_REQUIRE(p != NULL && n == 0x600);
+        uint8_t *c = p + 0x400;
+        if (T[k].wr) memcpy(c, wr, sizeof wr), c += sizeof wr;
+        if (T[k].pss) memcpy(c, pss, sizeof pss), c += sizeof pss;
+        if (T[k].oid) memcpy(c, oid, sizeof oid), c += sizeof oid;
+        if (T[k].math == 1) memcpy(c, loop, sizeof loop), c += sizeof loop;
+        if (T[k].math == 2) memcpy(c, words, sizeof words), c += sizeof words;
+        *c = 0xC3;
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+        uint32_t ev = 0;
+        for (uint32_t i = 0; i < a.m.n_ev; i++) {
+            const qs_evidence *e = &a.m.ev[i];
+            if (e->rule_id != 1012 || e->rule_version != 2) continue;
+            ev++;
+            QS_CHECK((e->flags & QS_EVF_DECODED_FROM_ENTRY) && e->length >= 4 && e->length <= 5); /* the instruction itself */
+        }
+        const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION);
+        uint32_t out = !h ? 0 : h->outcome == QS_OUT_SUPPORTED ? 2 : 1;
+        if (ev != T[k].ev || out != T[k].out) printf("  case %u: evidence %u, outcome %u\n", (unsigned)k, ev, out);
+        QS_CHECK_EQ_U64(ev, T[k].ev);
+        QS_CHECK_EQ_U64(out, T[k].out);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+}
+
 /* SPEC D36: key_rsa.bin holds two RSA-2048 certificates, an RSA-2048 CNG public blob, an RSA-2048 private key, an
  * RSA-1024 .NET strong-name key (code signing: evidence only) and an RSA-4096 public key as PEM text */
 static void keys(void) {
@@ -1299,7 +1338,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(padding_alone), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(padding_alone), QS_T(block_code), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

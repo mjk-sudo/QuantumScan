@@ -15,6 +15,7 @@ For every CODE_REFERENCE evidence item in a report, from the raw bytes of the sc
   - CODE_IMMEDIATE (SPEC D23): the instruction is `length` bytes at the evidence's file offset;
     the immediate its text names ("immediate V (S-byte operand at instruction +O)") must lie
     inside it and its S bytes, little-endian, must equal V.
+  - CODE_PATTERN: the bytes of the RSA padding shapes, by regular expressions (SPEC D63, D86).
   - CALL_ARGUMENT (SPEC D42): the evidence's bytes are a CALL or JMP, direct or through memory.
   - a hypothesis is POTENTIALLY_REACHABLE only if some reference to its evidence says
     "an entry root" or one of its CODE_IMMEDIATE or CALL_ARGUMENT items is DECODED_FROM_ENTRY_ROOT, and
@@ -31,6 +32,14 @@ import struct
 import subprocess
 import sys
 
+
+# SPEC D86, evidence of rule 1012 version 2: part of the text -> the instruction itself, and what must be near it
+BLOCK = {
+    "writes an RSA PKCS #1": (rb"[\x40-\x4F]?(\xC6.{1,6}[\x01\x02]|\x88.{1,2}\x01|\x88.{2,3}\x01\0\0\0)|\x66\x41?\xC7.{1,6}\0[\x01\x02]", rb"[\x83\x8D].{1,2}[\xFD\xF5\x03\x0B]"),
+    "checks an RSA PKCS #1": (rb"[\x40-\x4F]?(\x80.{1,2}\x01[\x01\x02]|(\x38|\x3A|\x8A|\x0F\xB6).{1,2}\x01)|\x66\x41?\x81.{1,2}\0\x01", rb"[\x83\x8D].{1,2}[\x08-\x0B\xF5]"),
+    "uses the RSA identifier": (rb".*\x8D\xBB\x01\x00.*", rb"\x01"),
+    "an RSA-PSS block": (rb".*\xBC", rb"[\xB0-\xBF]\xFF|[\x83\x8D].{1,2}[\xEB\xDF\xCF\xBF\x15\x21\x31\x41]"),
+}
 
 def is_pe32(data):
     pe = struct.unpack_from("<I", data, 0x3C)[0]
@@ -117,6 +126,13 @@ def main():
             if e["kind"] != "CODE_PATTERN": continue
             checked += 1
             off, n = e["location"]["file_offset"], e["length"]
+            if e["rule"]["version"] == 2:  # SPEC D86: the instruction, and the numbers that RFC 8017 asks for within 176 bytes of it
+                insn, near = data[off:off + n], data[max(0, off - 192):off + 200]
+                want = next((v for k, v in BLOCK.items() if k in e["text"]), None)
+                if not want or not re.fullmatch(want[0], insn, re.S): fail(f"evidence {e['id']}: {insn.hex()} is not: {e['text']}")
+                elif not re.search(want[1], near, re.S): fail(f"evidence {e['id']}: no length or mask near it")
+                referenced.setdefault(e["id"], set()).add("entry" if "DECODED_FROM_ENTRY_ROOT" in e["flags"] else "other")
+                continue
             if data[off:off + n] not in (b"\xBA\xFF\0\0\0", b"\x68\xFF\0\0\0", b"\xB2\xFF"): fail(f"evidence {e['id']}: no fill value")
             if not re.search(rb"\xC6[\x00-\x03\x06\x07]\x01|\xC6[\x40-\x43\x45-\x47]\x01\x01|\x66(\x41)?\xC7([\x00-\x03\x06\x07]|[\x40-\x43\x45-\x47]\x00|\x04\x24|\x44\x24\x00)\x00\x01|\x41\xC6(\x04\x24|\x44\x24\x01)\x01", data[max(0, off - 48):off + 60], re.S): fail(f"evidence {e['id']}: no 01 near it")
             referenced.setdefault(e["id"], set()).add("entry" if "DECODED_FROM_ENTRY_ROOT" in e["flags"] else "other")

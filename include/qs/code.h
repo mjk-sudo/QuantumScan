@@ -32,6 +32,7 @@
 #include <stdint.h>
 
 #include "qs/bignum.h"
+#include "qs/rsapad.h"
 #include "qs/bytes.h"
 #include "qs/dataflow.h"
 #include "qs/pe.h"
@@ -112,6 +113,7 @@ typedef struct qs_code_result {
     uint32_t n_code_ptrs, cap_code_ptrs;
     int is32;
     qs_bn bn;                  /* find_bignum: big-number multiplication code (SPEC D37) */
+    qs_rp rp;                  /* find_bignum: RSA block padding and identifiers in code (SPEC D86) */
     qs_df_call *df;            /* df_imports: calls to watched imports, sorted by rva (SPEC D42) */
     uint32_t n_df;
     int df_truncated;          /* more than QS_DF_MAX_CALLS */

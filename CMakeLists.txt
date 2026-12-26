@@ -86,6 +86,7 @@ add_library(qs_core STATIC
   src/core/protocol.c        # TLS, SSH, ... that a program uses or contains (SPEC D76)
   src/core/pqscan.c          # evidence of ML-KEM, ML-DSA, SLH-DSA (SPEC D44)
   src/core/bignum.c          # RSA keys and certificates in the file (SPEC D36)
+  src/core/rsapad.c          # RSA block padding in code (SPEC D86)
   src/core/der_header.asm    # MASM x64: DER TLV header decoder (DER walker)
   src/core/model.c
   src/core/json.c
@@ -198,6 +199,7 @@ qs_add_unit_test(test_arm64 tests/unit/test_arm64.c)
 qs_add_unit_test(test_cab tests/unit/test_cab.c)
 qs_add_unit_test(test_java tests/unit/test_java.c)
 qs_add_unit_test(test_bignum tests/unit/test_bignum.c)
+qs_add_unit_test(test_rsapad tests/unit/test_rsapad.c)
 qs_add_unit_test(test_dataflow tests/unit/test_dataflow.c)
 qs_add_unit_test(test_pqscan tests/unit/test_pqscan.c)
 qs_add_unit_test(test_numscan tests/unit/test_numscan.c)

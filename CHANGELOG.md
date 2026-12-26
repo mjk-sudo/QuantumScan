@@ -21,7 +21,7 @@ or the program itself. In the inventory of several computers too.
 
 **Finds** RSA, DH, DSA, ECDH, ECDSA, X25519 and Ed25519 by Windows API names, function names, object
 identifiers, curve constants (also in programs without any names: the numbers of the NIST, secp256k1 and Brainpool
-curves and of the standard DH groups in every layout libraries use; for RSA only some programs, by hash prefixes and signature padding), .NET and BouncyCastle calls; the algorithm, key size or curve passed to key functions
+curves and of the standard DH groups in every layout libraries use; for RSA by hash prefixes and by the code that builds or checks its padding), .NET and BouncyCastle calls; the algorithm, key size or curve passed to key functions
 of Windows and of OpenSSL DLLs; stored keys and certificates with their size (PEM, DER, Windows blobs, OpenSSH); encrypted keys and
 PKCS#12 stores as notes; the crypto functions of Go programs, also stripped ones; names of SSH methods and TLS
 cipher suites (as weak evidence); ML-KEM, ML-DSA and SLH-DSA where they are present, with their keys and
