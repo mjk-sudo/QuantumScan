@@ -279,6 +279,7 @@ static int only_padding(const qs_model *m, const group *g) {
 typedef struct curve_use {
     uint16_t calc[CURVES], words[CURVES], code[CURVES]; /* code: an instruction refers to it */
     int a24, dom4, order448;             /* X25519's ladder constant; the prefix and the group order of Ed448, both used by code */
+    int ffdhe, digest_info, rsa_oid;     /* SPEC D89: used by code: an RFC 7919 prime as words, a DigestInfo prefix, an OID of RSA */
 } curve_use;
 
 /* An instruction refers to the bytes, or (deep) to a table of at most 256 bytes that holds a pointer to them. */
@@ -293,6 +294,42 @@ static int code_refers(const qs_code_result *code, uint32_t rva, uint32_t len, i
 }
 static int used_by_code(const qs_code_result *code, const qs_evidence *ev) {
     return code && (ev->loc.validity & QS_LOC_HAS_RVA) && code_refers(code, ev->loc.rva, (uint32_t)ev->length, 1);
+}
+
+/* SPEC D89: ev is the highest 24 bytes of an RFC 7919 prime, stored lowest byte first. Code uses the number when something refers to its
+ * very first byte, for one of the five sizes: an instruction, a table that code refers to, or a table of pointers to such records. */
+static int ffdhe_used(const qs_code_result *code, const qs_evidence *ev) {
+    static const uint32_t SIZE[5] = {256, 384, 512, 768, 1024};
+    if (!code || !(ev->loc.validity & QS_LOC_HAS_RVA)) return 0;
+    const uint64_t end = (uint64_t)ev->loc.rva + ev->length;
+    for (int i = 0; i < 5; i++) {
+        if (end < SIZE[i] || end - SIZE[i] > UINT32_MAX) continue;
+        const uint32_t start = (uint32_t)(end - SIZE[i]);
+        if (code_refers(code, start, 1, 1)) return 1;
+        uint32_t first = 0, n = qs_code_refs_in(code, start, 1, &first);
+        for (uint32_t k = 0; k < n; k++) {
+            uint32_t f2 = 0, record = code->refs[first + k].from_rva, n2 = qs_code_refs_in(code, record, 1, &f2);
+            for (uint32_t j = 0; j < n2; j++) {
+                const uint32_t slot = code->refs[f2 + j].from_rva;
+                if (code->refs[f2 + j].kind == QS_CREF_DATA_PTR && code_refers(code, slot > 1023 ? slot - 1023 : 0, 1024, 0)) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* SPEC D89: an instruction that refers to the bytes stands within 1024 bytes of code that fills with FF next to a 01 */
+static int near_fill(const qs_code_result *code, const qs_evidence *ev) {
+    if (!code || !(ev->loc.validity & QS_LOC_HAS_RVA)) return 0;
+    uint32_t first = 0, n = qs_code_refs_in(code, ev->loc.rva, ev->length, &first);
+    for (uint32_t i = 0; i < n; i++) {
+        const qs_code_ref *r = &code->refs[first + i];
+        for (uint32_t k = 0; r->kind == QS_CREF_CODE_RIP && k < code->bn.n_marks; k++) {
+            const uint32_t m = code->bn.marks[k].rva;
+            if ((m > r->from_rva ? m - r->from_rva : r->from_rva - m) <= 1024) return 1;
+        }
+    }
+    return 0;
 }
 
 static void curve_note(curve_use *u, const qs_db_entry *e, const qs_num_hit *h, int by_code) {
@@ -967,7 +1004,13 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (!str && in_key(&spans, out[i].offset)) continue; /* SPEC D82: part of a key or certificate, which has its own finding */
             group *g = str ? &api[e->algorithm] : &impl_g[e->algorithm];
             if (group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
-            if (!str) curve_note(&curves, e, nh ? &nh[i] : NULL, used_by_code(code, &ev));
+            if (!str) {
+                const int by_code = used_by_code(code, &ev);
+                curve_note(&curves, e, nh ? &nh[i] : NULL, by_code);
+                if (e->id == 2101 && nh && !nh[i].word && nh[i].bits == QS_NUM_LE && ffdhe_used(code, &ev)) curves.ffdhe = 1;
+                if (e->id >= 2110 && e->id <= 2115 && by_code) curves.digest_info |= near_fill(code, &ev) ? 3 : 1;
+                if (e->algorithm == QS_ALG_RSA && (e->kind == QS_PK_OID_DER || e->kind == QS_PK_OID_VALUE) && by_code) curves.rsa_oid = 1;
+            }
         }
     }
     free(out), free(num);
@@ -1044,7 +1087,10 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (rc != QS_RC_OK) break;
             if (fam && no_math && (used || h.reach == QS_REACH_NO_REFERENCE_FOUND) && only_ids(m, g)) continue; /* the evidence stays */
             if (fam && code && !code->bn.n && !block_head && only_padding(m, g)) continue; /* SPEC D85: 01 FF FF.. is also how flags are set up; the evidence stays */
-            if (fam && alg == QS_ALG_RSA && rsa_code) {
+            /* SPEC D89: one shape of block code with a DigestInfo or (PKCS #1 v1.5) an OID of RSA that code uses; or the FF next to a DigestInfo */
+            if (fam && code && code->bn.n && ((curves.digest_info & 1 && kinds) || curves.digest_info & 2 ||
+                                             (curves.rsa_oid && kinds & (1u << QS_RP_WRITE | 1u << QS_RP_CHECK)))) rsa_code = 1;
+            if (fam && ((alg == QS_ALG_RSA && rsa_code) || (alg == QS_ALG_FFDH && curves.ffdhe && code->bn.n))) {
                 h.outcome = QS_OUT_SUPPORTED;
                 if (h.strength < QS_STR_MODERATE) h.strength = QS_STR_MODERATE;
             }
@@ -1057,7 +1103,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (names && (!usable || (code && clr->info.status == QS_TBL_ABSENT && h.reach == QS_REACH_NO_REFERENCE_FOUND))) h.outcome = QS_OUT_UNRESOLVED;
             h.runtime = QS_RT_NOT_TESTED;
             h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
-            h.rule_version = 7; /* 2: SPEC D34; 3: D82; 4: D83; 5: D85; 6: D86; 7: D88 */
+            h.rule_version = 8; /* 2: SPEC D34; 3: D82; 4: D83; 5: D85; 6: D86; 7: D88; 8: D89 */
             rc = qs_model_add_hypothesis(m, &h, g->ev, g->n, NULL);
             if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
         }

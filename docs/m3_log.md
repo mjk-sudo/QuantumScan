@@ -915,3 +915,18 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - 30-minute fuzz run of D87: not done, the computer was shut down before it started.
 - Debug 66, Release 59: all pass. ASan 64 of 65 in the full run: one check of test_cli (a name with direction marks) ended with exit 3 while other builds and measurements ran on the computer; alone it passed three times out of three. The cause is not proven; the check now prints what the scanner said.
 - One-minute fuzz runs of fuzz_pe and fuzz_worker_proto: 0 crashes.
+
+## 2026-12-27: DH and RSA code, from possible to clear (D89)
+
+- **Why this:** in 494 reports of the current version RSA (71) and DH (42) were large groups of possible findings with more than one kind of evidence.
+- **106 files with such findings:** 14 files (13 names) go from possible to clear, no other change: DH in osquery, SenseNas, cryptography, Arrow, Parquet, code-tunnel, nvtelemetry, cryptoss; RSA in ci.dll, skci.dll, peauth.sys, cl32.dll, libgcrypt, code-tunnel, cryptoss.
+- **Then the rule was frozen** and run on 137 files it had not seen (99 from a search of 15,373 programs, 38 from older samples): DH clear 14 to 28, RSA clear 49 to 54, nothing lost.
+- **Judged another way:** a separate script looked for the libraries' own source names and texts (dh_key.c, rsa_pk1, ...) in every file that changed. All DH ones have them. ci.dll, skci.dll and cl32.dll have only the word RSA, peauth.sys nothing, so the code of all four was read with dumpbin: three write 00 01, FF.., 00 and the DigestInfo header, as RFC 8017 9.2 says, cl32.dll the 00 02 block with random padding of 7.2.1.
+- **239 programs of ours without names, before and after:** 6 change, all Mongoose with gcc, and the linker's map has mg_rsa_* in each, also in mg_neg, which links that code without calling it.
+- **Stays possible on purpose:** WPS programs (the DigestInfo is used far from the fill), DH with RFC 3526 primes only, numbers highest byte first, files without a reference.
+- Planted bugs, in copies: 33, of which 30 caught; a case for one more was added afterwards. Two cannot be told apart by these tests: a code operand counted as a record pointer, and a data pointer counted near the fill.
+- 380-file regression: the same 10 differ.
+- The app closed in the middle of this work; two debug files (PDB) of the Release build were corrupt afterwards; all of them were made again.
+- 30-minute fuzz run of D87 and D88: did not happen, no charger within 3 hours.
+- Without names 57 of 60, 16 of 16, 45 of 46, 20 of 24, the same as before; corpus 48 of 48; .NET 22 of 22.
+- Debug 66, Release 59, ASan 65: all pass.

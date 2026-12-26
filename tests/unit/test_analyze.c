@@ -40,6 +40,7 @@
 static uint8_t g_priv[QS_P384_PRIV_BLOB], g_pub[QS_P384_PUB_BLOB];
 static qs_trusted_key g_key;
 static qs_sigdb g_db_dh; /* only L"DH" (SPEC D35) */
+static qs_sigdb g_db_use; /* a DH prime, a DigestInfo prefix and an OID of RSA, by their real ids (SPEC D89) */
 static qs_sigdb g_db_curve; /* numbers of curves, by their real ids (SPEC D88) */
 static qs_sigdb g_db_def, g_db_sym; /* function names of the tbl_* fixtures (SPEC D34) */
 static qs_sigdb g_db, g_db_hdr; /* g_db_hdr: one BYTES pattern = sec_basic.bin's first cert header */
@@ -68,6 +69,7 @@ static void cv_number(uint32_t id, uint8_t v[32]) {
     v[0] = 0x5A;
 }
 
+static const uint8_t P_DI[] = {0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20};
 static int setup(void) {
     if (g_ready) return 1;
     if (qs_p384_generate(g_priv, g_pub) != QS_RC_OK) return 0;
@@ -114,6 +116,17 @@ static int setup(void) {
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
     ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_curve) == QS_DB_OK;
+    qs_dbb_free(&b);
+    uint8_t prime[32];
+    cv_number(2101, prime);
+    qs_dbb_init(&b, 1, 1000, 5000);
+    qs_dbb_pattern(&b, 303, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_RSA, 0, P_OID + 2, sizeof P_OID - 2, "src-e", 5);
+    qs_dbb_pattern(&b, 2101, QS_PK_NUMBER, QS_STR_MODERATE, QS_ALG_FFDH, 0, prime, sizeof prime, "src-n", 5);
+    qs_dbb_pattern(&b, 2112, QS_PK_BYTES, QS_STR_WEAK, QS_ALG_RSA, 0, P_DI, sizeof P_DI, "src-n", 5);
+    ok = ok && qs_dbb_seal(&b) == QS_RC_OK;
+    qs_dbb_sig_count(&b, 1);
+    ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
+    ok = ok && qs_sigdb_load(b.buf, b.len, &g_key, 1, T_NOW, 0, &g_db_use) == QS_DB_OK;
     qs_dbb_free(&b);
     static const struct { const char *name; uint16_t alg; } SYM[] = {
         {"Alpha", QS_ALG_ECDSA}, {"Beta", QS_ALG_DSA}, {"Gamma", QS_ALG_FFDH}, {"CreateFileW", QS_ALG_ED25519},
@@ -1249,6 +1262,105 @@ static void curve_numbers(void) {
     g_run_db = &g_db;
 }
 
+static uint8_t *lea(uint8_t *c, const uint8_t *p, uint32_t to) { /* LEA RAX, [RIP + d] to the file offset */
+    const int32_t d = (int32_t)(to - (uint32_t)(c - p) - 7);
+    c[0] = 0x48, c[1] = 0x8D, c[2] = 0x05;
+    memcpy(c + 3, &d, 4);
+    return c + 7;
+}
+
+/* SPEC D89: a prime that only DH uses. size: from its first byte to the last byte of the pattern; via: 1 code refers to it, 2 to a
+ * table with a pointer to it, 3 to a table of pointers to such a table; back: how far before that place; be: highest byte first */
+static void dh_prime_numbers(void) {
+    static const uint8_t loop[] = {0x48, 0xF7, 0xE3, 0x48, 0x83, 0xD3, 0, 0x48, 0x83, 0xD1, 0, 0x75, 0xF3}, words[] = {0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xC1, 0xE8, 0x20, 0x75, 0xF6};
+    static const struct { uint16_t size, back; uint8_t via, math, be, out; } T[] = {
+        {256, 0, 1, 1, 0, 2}, {384, 0, 1, 1, 0, 2}, {256, 0, 0, 1, 0, 1}, {256, 0, 1, 0, 0, 1}, {256, 0, 1, 2, 0, 1}, {256, 0, 1, 1, 1, 1}, /* used, with big-number code, lowest first */
+        {256, 1, 1, 1, 0, 1}, {255, 0, 1, 1, 0, 1}, {248, 0, 1, 1, 0, 1}, {264, 0, 1, 1, 0, 1}, {32, 0, 1, 1, 0, 1}, /* its very first byte */
+        {256, 0, 2, 1, 0, 2}, {256, 255, 2, 1, 0, 2}, {256, 256, 2, 1, 0, 1}, {256, 0, 3, 1, 0, 2}, {256, 300, 3, 1, 0, 2}, {256, 0, 3, 0, 0, 1}, {256, 0, 4, 1, 0, 1}};
+    QS_REQUIRE(setup());
+    g_run_db = &g_db_use;
+    for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus("pk_plain.bin", &n), v[32], out[QS_NUM_MAX_PATTERN];
+        QS_REQUIRE(p != NULL && n == 0x600);
+        uint8_t *c = p + 0x400;
+        const uint32_t end = 0x5C0, first = end - T[k].size, A = 0x5C8, B = 0x5D0;
+        cv_number(2101, v);
+        memcpy(out, v, 32);
+        if (!T[k].be) QS_REQUIRE(qs_num_layout(v, 32, 1, 0, QS_NUM_LE, out) == 32);
+        memcpy(p + end - 32, out, 32);
+        if (T[k].via > 1) {
+            const uint64_t to_number = 0x140001000 + first - 0x400, to_record = 0x140001000 + A - 0x400;
+            const uint32_t dir[2] = {0x11E0, 12}, block[3] = {0x1000, 12, (0xA000u | (A - 0x400)) | (T[k].via > 2 ? (0xA000u | (B - 0x400)) << 16 : 0)};
+            memcpy(p + A, &to_number, 8);
+            if (T[k].via > 2) memcpy(p + B, &to_record, 8);
+            memcpy(p + 0x130, dir, 8), memcpy(p + 0x5E0, block, 12);
+        }
+        if (T[k].via == 1) c = lea(c, p, first - T[k].back);
+        if (T[k].via == 2) c = lea(c, p, A - T[k].back);
+        if (T[k].via == 3) c = lea(c, p, B - T[k].back);
+        if (T[k].math == 1) memcpy(c, loop, sizeof loop), c += sizeof loop;
+        if (T[k].math == 2) memcpy(c, words, sizeof words), c += sizeof words;
+        *c = 0xC3;
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+        const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_FFDH, QS_AC_IMPLEMENTATION);
+        const uint32_t o = !h ? 0 : h->outcome == QS_OUT_SUPPORTED ? 2 : 1;
+        if (o != T[k].out) printf("  case %u: outcome %u\n", (unsigned)k, o);
+        QS_CHECK_EQ_U64(o, T[k].out);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+    g_run_db = &g_db;
+}
+
+/* SPEC D89: one shape of RSA block code is clear evidence with a DigestInfo prefix or an OID of RSA that code uses. di, id: 0 not in the
+ * file, 1 there, 2 used by code */
+static void block_code_and_numbers(void) {
+    static const uint8_t wr[] = {0xC6, 0, 0, 0xC6, 0x40, 1, 2, 0x48, 0x8D, 0x48, 2, 0x48, 0x83, 0xEF, 3}, pss[] = {0xC6, 0x44, 1, 0xFF, 0xBC, 0xB8, 0xFF, 0, 0, 0, 0xD3, 0xE8},
+        fill[] = {0xC6, 0x43, 1, 1, 0xBA, 0xFF, 0, 0, 0, 0xE8, 0x10, 0, 0, 0}, loop[] = {0x48, 0xF7, 0xE3, 0x48, 0x83, 0xD3, 0, 0x48, 0x83, 0xD1, 0, 0x75, 0xF3}, words[] = {0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xC1, 0xE8, 0x20, 0x75, 0xF6};
+    static const struct { char shape; uint8_t di, id, math, out; } T[] = {
+        {'w', 2, 0, 1, 2}, {'w', 1, 0, 1, 1}, {'w', 0, 2, 1, 2}, {'w', 0, 1, 1, 1}, {'w', 0, 0, 1, 1}, {'w', 2, 0, 2, 1}, {'w', 2, 2, 0, 1}, {'w', 0, 2, 2, 1},
+        {'p', 2, 0, 1, 2}, {'p', 0, 2, 1, 1}, {'p', 1, 1, 1, 1}, {'f', 2, 0, 1, 2}, {'f', 1, 0, 1, 1}, {'f', 0, 2, 1, 1}, {'f', 2, 0, 2, 1}, {'-', 2, 2, 1, 1}, {'-', 2, 0, 1, 1}};
+    QS_REQUIRE(setup());
+    g_run_db = &g_db_use;
+    for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus("pk_plain.bin", &n);
+        QS_REQUIRE(p != NULL && n == 0x600);
+        uint8_t *c = p + 0x400;
+        uint8_t v[32], prime[QS_NUM_MAX_PATTERN];
+        cv_number(2101, v);
+        QS_REQUIRE(qs_num_layout(v, 32, 1, 0, QS_NUM_LE, prime) == 32);
+        memcpy(p + 0x580, prime, 32); /* not used by code: stays possible, whatever RSA is */
+        if (T[k].di) memcpy(p + 0x500, P_DI, sizeof P_DI);
+        if (T[k].id) memcpy(p + 0x540, P_OID + 2, sizeof P_OID - 2);
+        if (T[k].di == 2) c = lea(c, p, 0x500);
+        if (T[k].id == 2) c = lea(c, p, 0x540);
+        if (T[k].shape == 'w') memcpy(c, wr, sizeof wr), c += sizeof wr;
+        if (T[k].shape == 'p') memcpy(c, pss, sizeof pss), c += sizeof pss;
+        if (T[k].shape == 'f') memcpy(c, fill, sizeof fill), c += sizeof fill;
+        if (T[k].math == 1) memcpy(c, loop, sizeof loop), c += sizeof loop;
+        if (T[k].math == 2) memcpy(c, words, sizeof words), c += sizeof words;
+        *c = 0xC3;
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+        const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION);
+        const qs_hypothesis *dh = find_hyp(&a.m, QS_ALG_FFDH, QS_AC_IMPLEMENTATION);
+        QS_CHECK(dh && dh->outcome == QS_OUT_UNRESOLVED);
+        const uint32_t o = !h ? 0 : h->outcome == QS_OUT_SUPPORTED ? 2 : 1;
+        if (o != T[k].out) printf("  case %u: outcome %u\n", (unsigned)k, o);
+        QS_CHECK_EQ_U64(o, T[k].out);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+    g_run_db = &g_db;
+}
+
 /* SPEC D36: key_rsa.bin holds two RSA-2048 certificates, an RSA-2048 CNG public blob, an RSA-2048 private key, an
  * RSA-1024 .NET strong-name key (code signing: evidence only) and an RSA-4096 public key as PEM text */
 static void keys(void) {
@@ -1445,7 +1557,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(padding_alone), QS_T(block_code), QS_T(curve_numbers), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(padding_alone), QS_T(block_code), QS_T(curve_numbers), QS_T(dh_prime_numbers), QS_T(block_code_and_numbers), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))
