@@ -87,7 +87,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
 
     # OpenPGP
     home = P("gh"); os.mkdir(home); unix = "/" + home[0].lower() + home[2:].replace("\\", "/")  # the gpg of Git for Windows
-    G = ["gpg", "--batch", "--quiet", "--homedir", unix, "--pinentry-mode", "loopback", "--trust-model", "always"]
+    G = ["gpg", "--batch", "--quiet", "--homedir", unix, "--pinentry-mode", "loopback", "--trust-model", "always",
+         "--compliance", "gnupg"]  # newer versions refuse Ed448 and Curve448 keys without it
     prim = {"rsa2048": ("RSA", 2048), "rsa3072": ("RSA", 3072), "dsa2048": ("DSA", 2048), "nistp256": ("ECDSA", 256), "nistp384": ("ECDSA", 384), "nistp521": ("ECDSA", 521), "ed25519": ("ED25519", 255),
             "brainpoolP256r1": ("ECDSA", 256), "secp256k1": ("ECDSA", 256), "ed448": ("ED448", 448)}
     sub = {"rsa2048": ("RSA", 2048), "nistp256": ("ECDH", 256), "nistp521": ("ECDH", 521), "cv25519": ("X25519", 255), "brainpoolP384r1": ("ECDH", 384), "elg2048": ("FFDH", 2048), "cv448": ("X448", 448)}
