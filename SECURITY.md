@@ -2,7 +2,8 @@
 
 QuantumScan reads hostile files, so a crash or a way out of its worker process is a security problem.
 
-**Report a problem:** (contact to be added by the project owner before the first release). Please send the
+**Report a problem:** on GitHub, open the **Security** tab of this repository and choose
+**Report a vulnerability** (only the maintainer sees it). Please send the
 QuantumScan version (`quantumscan.exe --version`), the command, and the SHA-256 of the file. Do not send
 private keys or confidential programs.
 

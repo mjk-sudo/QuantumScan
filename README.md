@@ -5,7 +5,10 @@ ECDH, ECDSA, X25519, Ed25519) in Windows programs and DLLs (64-bit, 32-bit and .
 scans: each file is read by a sandboxed worker process and every report is checked again by
 the main program.
 
-The project is for the COAL (Computer Organization and Assembly Language) course. Its core
+![A QuantumScan report of the Windows file ci.dll](docs/images/report.png)
+
+It is a development preview: read [docs/ACCURACY.md](docs/ACCURACY.md) for what it finds and what it misses.
+It started as a project for a COAL (Computer Organization and Assembly Language) course. Its core
 routines are written in **MASM x64** (1,118 lines in 5 files), each with a C twin that the
 tests compare it against:
 
@@ -105,7 +108,7 @@ command-line and schema tests in each, and runs every fuzzer for 30 seconds.
 - `docs/USER_GUIDE.md`: how to use the scanner and read a report; `CHANGELOG.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES.txt`
 - `docs/ACCURACY.md`: how accurate it is, how that was measured, and where it fails
 - `docs/VIVA_NOTES.md`: the assembly routines explained, and likely questions
-- `docs/SPEC.md`: the specification and decision log (D1 to D51)
+- `docs/SPEC.md`: the specification and decision log
 - `docs/M1_REPORT.md`: milestone 1 report; `docs/m2_log.md`, `docs/m3_log.md`: later work, with measured results
 
 ## Accuracy
@@ -142,3 +145,8 @@ only need the usual loader functions. Tried on 267 files of 24 packers: most ASP
 PECompact, PEtite, RLPack, WinUpack and similar files open; Alienyze, Molebox, TELock, Themida, VMProtect,
 Yoda-Protector and other stubs that detect an emulator or carry a whole virtual file system do not
 (numbers in `docs/m3_log.md`).
+
+## Licence
+
+Apache License 2.0, see [LICENSE.txt](LICENSE.txt). Parts by others are listed in
+[THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
