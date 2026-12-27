@@ -16,6 +16,14 @@ option(QS_ASAN "Build with AddressSanitizer" OFF)
 option(QS_FUZZ "Build libFuzzer harnesses (T10)" OFF)
 option(QS_SELFTEST_FAIL "Add a deliberately failing test (harness check only)" OFF)
 
+# ASan builds are several times slower, above all on the small machines of CI.
+if(QS_ASAN)
+  set(QS_T600 1800)
+  set(QS_T900 2700)
+else()
+  set(QS_T600 600)
+  set(QS_T900 900)
+endif()
 if(QS_ASAN OR QS_FUZZ)
   # ASan is incompatible with /RTC runtime checks.
   set(CMAKE_MSVC_RUNTIME_CHECKS "")
@@ -363,13 +371,13 @@ if(QS_EMBED_DEV_KEY AND EXISTS "${QS_DEV_PUB}")
       COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/test_cli.py" "${CMAKE_BINARY_DIR}"
               "${QS_PE_TESTDATA_DIR}" "${CMAKE_SOURCE_DIR}/schemas/report.schema.json"
               "${CMAKE_SOURCE_DIR}/tools/validate_reports.py")
-    set_tests_properties(test_cli PROPERTIES TIMEOUT 600 FIXTURES_REQUIRED qs_installer)
+    set_tests_properties(test_cli PROPERTIES TIMEOUT ${QS_T600} FIXTURES_REQUIRED qs_installer)
     # SPEC D43: keys of every kind and form, made by OpenSSL while the test runs (skipped without openssl).
     find_program(QS_OPENSSL openssl)
     if(QS_OPENSSL)
       add_test(NAME test_key_forms COMMAND Python3::Interpreter -I "${CMAKE_SOURCE_DIR}/tools/check_key_forms.py"
                "$<TARGET_FILE:quantumscan>" "${CMAKE_BINARY_DIR}/m1.qsdb")
-      set_tests_properties(test_key_forms PROPERTIES TIMEOUT 900)
+      set_tests_properties(test_key_forms PROPERTIES TIMEOUT ${QS_T900})
       # SPEC D71: whole key files as openssl, ssh-keygen and gpg write them
       find_program(QS_SSH_KEYGEN ssh-keygen)
       find_program(QS_GPG gpg)
