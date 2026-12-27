@@ -16,9 +16,9 @@ typedef struct insn {
     uint64_t ea;
 } insn;
 
-static uint64_t mask_of(int n) { return n == 8 ? ~UINT64_C(0) : (UINT64_C(1) << (8 * n)) - 1; }
-static uint64_t top_of(int n) { return UINT64_C(1) << (8 * n - 1); }
-static uint64_t sx(uint64_t v, int n) { return n == 8 ? v : ((v & mask_of(n)) ^ top_of(n)) - top_of(n); }
+static __forceinline uint64_t mask_of(int n) { return n == 8 ? ~UINT64_C(0) : (UINT64_C(1) << (8 * n)) - 1; }
+static __forceinline uint64_t top_of(int n) { return UINT64_C(1) << (8 * n - 1); }
+static __forceinline uint64_t sx(uint64_t v, int n) { return n == 8 ? v : ((v & mask_of(n)) ^ top_of(n)) - top_of(n); }
 
 /* ---- memory ---- */
 
@@ -43,7 +43,7 @@ int qs_cpu_is_dirty(qs_cpu *c, uint64_t a) {
     return g->dirty[a >> 3] >> (a & 7) & 1;
 }
 
-static void mark(qs_cpu_region *g, uint64_t o, int n) {
+static __forceinline void mark(qs_cpu_region *g, uint64_t o, int n) {
     if (g->dirty == NULL) return;
     if (o < g->lo) g->lo = o;
     if (o + (uint64_t)n > g->hi) g->hi = o + (uint64_t)n;
@@ -90,23 +90,23 @@ int qs_cpu_write(qs_cpu *c, uint64_t a, int n, uint64_t v) {
     return QS_CPU_OK;
 }
 
-static uint64_t rd(qs_cpu *c, uint64_t a, int n) {
+static __forceinline uint64_t rd(qs_cpu *c, uint64_t a, int n) {
     uint64_t v;
     qs_cpu_read(c, a, n, &v);
     return v;
 }
-static void wr(qs_cpu *c, uint64_t a, int n, uint64_t v) { qs_cpu_write(c, a, n, v); }
+static __forceinline void wr(qs_cpu *c, uint64_t a, int n, uint64_t v) { qs_cpu_write(c, a, n, v); }
 
 /* ---- decoding ---- */
 
-static uint32_t u8(insn *d) {
+static __forceinline uint32_t u8(insn *d) {
     if (d->n >= d->avail) {
         d->bad = 1;
         return 0;
     }
     return d->p[d->n++];
 }
-static uint64_t imm(insn *d, int n) { /* zero-extended */
+static __forceinline uint64_t imm(insn *d, int n) { /* zero-extended */
     uint64_t v = 0;
     for (int i = 0; i < n; i++) v |= (uint64_t)u8(d) << (8 * i);
     return v;
@@ -157,17 +157,17 @@ static void modrm(qs_cpu *c, insn *d, int imm_len) {
 
 /* ---- operands ---- */
 
-static uint64_t getr(const qs_cpu *c, const insn *d, int i, int n) {
+static __forceinline uint64_t getr(const qs_cpu *c, const insn *d, int i, int n) {
     if (n == 1 && !d->rex && i >= 4 && i < 8) return c->r[i - 4] >> 8 & 0xFF;
     return c->r[i] & mask_of(n);
 }
-static void setr(qs_cpu *c, const insn *d, int i, int n, uint64_t v) {
+static __forceinline void setr(qs_cpu *c, const insn *d, int i, int n, uint64_t v) {
     if (n == 1 && !d->rex && i >= 4 && i < 8) c->r[i - 4] = (c->r[i - 4] & ~UINT64_C(0xFF00)) | (v & 0xFF) << 8;
     else if (n >= 4) c->r[i] = v & mask_of(n);
     else c->r[i] = (c->r[i] & ~mask_of(n)) | (v & mask_of(n));
 }
-static uint64_t getm(qs_cpu *c, const insn *d, int n) { return d->mod == 3 ? getr(c, d, d->rm, n) : rd(c, d->ea, n); }
-static void setm(qs_cpu *c, const insn *d, int n, uint64_t v) {
+static __forceinline uint64_t getm(qs_cpu *c, const insn *d, int n) { return d->mod == 3 ? getr(c, d, d->rm, n) : rd(c, d->ea, n); }
+static __forceinline void setm(qs_cpu *c, const insn *d, int n, uint64_t v) {
     if (d->mod == 3) setr(c, d, d->rm, n, v);
     else wr(c, d->ea, n, v);
 }
@@ -189,9 +189,9 @@ static uint64_t pop(qs_cpu *c, int n) {
 
 /* ---- flags ---- */
 
-static void put(qs_cpu *c, uint32_t bit, int on) { c->fl = on ? c->fl | bit : c->fl & ~bit; }
+static __forceinline void put(qs_cpu *c, uint32_t bit, int on) { c->fl = on ? c->fl | bit : c->fl & ~bit; }
 
-static void flags_szp(qs_cpu *c, uint64_t v, int n) {
+static __forceinline void flags_szp(qs_cpu *c, uint64_t v, int n) {
     uint32_t b = (uint32_t)(v & 0xFF);
     b ^= b >> 4, b ^= b >> 2, b ^= b >> 1;
     put(c, QS_FL_PF, !(b & 1));

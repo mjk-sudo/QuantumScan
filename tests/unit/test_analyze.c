@@ -120,9 +120,16 @@ static int setup(void) {
     uint8_t prime[32];
     cv_number(2101, prime);
     qs_dbb_init(&b, 1, 1000, 5000);
+    static const uint8_t wide_rsa[] = {'R', 0, 'S', 0, 'A', 0};
+    qs_dbb_pattern(&b, 20, QS_PK_UTF16LE, QS_STR_MODERATE, QS_ALG_RSA, QS_PATF_WHOLE_STRING, wide_rsa, 6, "src-a", 5);
     qs_dbb_pattern(&b, 303, QS_PK_OID_VALUE, QS_STR_WEAK, QS_ALG_RSA, 0, P_OID + 2, sizeof P_OID - 2, "src-e", 5);
     qs_dbb_pattern(&b, 2101, QS_PK_NUMBER, QS_STR_MODERATE, QS_ALG_FFDH, 0, prime, sizeof prime, "src-n", 5);
-    qs_dbb_pattern(&b, 2112, QS_PK_BYTES, QS_STR_WEAK, QS_ALG_RSA, 0, P_DI, sizeof P_DI, "src-n", 5);
+    for (uint32_t id = 2112; id <= 2114; id++) {
+        uint8_t di[sizeof P_DI];
+        memcpy(di, P_DI, sizeof di);
+        di[14] = (uint8_t)(id - 2111); /* 2.16.840.1.101.3.4.2.1, .2, .3: SHA-256, SHA-384, SHA-512 */
+        qs_dbb_pattern(&b, id, QS_PK_BYTES, QS_STR_WEAK, QS_ALG_RSA, 0, di, sizeof di, "src-n", 5);
+    }
     ok = ok && qs_dbb_seal(&b) == QS_RC_OK;
     qs_dbb_sig_count(&b, 1);
     ok = ok && qs_dbb_sign_p384(&b, g_priv, "test-analyze") == QS_RC_OK;
@@ -1146,7 +1153,7 @@ static void block_code(void) {
     static const uint8_t wr[] = {0xC6, 0, 0, 0xC6, 0x40, 1, 2, 0x48, 0x8D, 0x48, 2, 0x48, 0x83, 0xEF, 3}, pss[] = {0xC6, 0x44, 1, 0xFF, 0xBC, 0xB8, 0xFF, 0, 0, 0, 0xD3, 0xE8},
         oid[] = {0x3D, 0x8D, 0xBB, 1, 0, 0x83, 0x79, 4, 1, 0x83, 0x79, 8, 1}, loop[] = {0x48, 0xF7, 0xE3, 0x48, 0x83, 0xD3, 0, 0x48, 0x83, 0xD1, 0, 0x75, 0xF3},
         words[] = {0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xC1, 0xE8, 0x20, 0x75, 0xF6}; /* math 2: a loop, too little for a region */
-    static const struct { uint8_t wr, pss, oid, math, ev, out; } T[] = {{1, 0, 0, 0, 0, 0}, {1, 1, 1, 0, 0, 0}, {0, 0, 0, 1, 0, 0}, {1, 0, 0, 1, 1, 1}, {0, 1, 0, 1, 1, 1}, {0, 0, 1, 1, 1, 1}, {1, 0, 1, 1, 2, 1}, {1, 1, 0, 1, 2, 2}, {0, 0, 1, 2, 0, 0}, {1, 1, 0, 2, 2, 1}};
+    static const struct { uint8_t wr, pss, oid, math, ev, out; } T[] = {{1, 0, 0, 0, 0, 0}, {1, 1, 1, 0, 0, 0}, {0, 0, 0, 1, 0, 0}, {1, 0, 0, 1, 1, 1}, {0, 1, 0, 1, 1, 1}, {0, 0, 1, 1, 1, 1}, {1, 0, 1, 1, 2, 1}, {1, 1, 0, 1, 2, 2}, {0, 0, 1, 2, 0, 0}, {1, 1, 0, 2, 2, 2}};
     QS_REQUIRE(setup());
     for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
         size_t n = 0, jl = 0;
@@ -1180,6 +1187,13 @@ static void block_code(void) {
     }
 }
 
+static uint8_t *lea(uint8_t *c, const uint8_t *p, uint32_t to) { /* LEA RAX, [RIP + d] to the file offset */
+    const int32_t d = (int32_t)(to - (uint32_t)(c - p) - 7);
+    c[0] = 0x48, c[1] = 0x8D, c[2] = 0x05;
+    memcpy(c + 3, &d, 4);
+    return c + 7;
+}
+
 /* SPEC D88: numbers of one curve in a form that only calculating needs. Item: form (l words lowest first, b bytes highest first,
  * h text, m 51-bit limbs, p as is), capital when code refers to it, then the id. math as in block_code. table: a relocated pointer
  * to the first number; code refers to the byte table - 1 before it, 999 to nothing. */
@@ -1193,13 +1207,14 @@ static void curve_numbers(void) {
         {"L2015", 1, 0, EC, 1}, {"L2015 L2015", 1, 0, EC, 1}, {"L2015 L2026", 1, 0, EC, 1}, {"L2015 L2011", 1, 0, EC, 2}, {"L2015 B2011", 1, 0, EC, 1}, /* two numbers of one curve */
         {"B2015 B2016", 1, 0, EC, 1}, {"H2015 H2016", 1, 0, EC, 1}, {"M2011 m2012", 1, 0, EC, 2}, {"L2011 L2012", 1, 0, EC, 1}, {"L2015 L2092", 1, 0, EC, 1},
         {"L2013 l2014 l2012", 1, 0, EC, 2}, {"L2013 l2014 l2011", 1, 0, EC, 2}, {"L2013 l2014", 1, 0, EC, 1}, {"L2013 l2012 l2011", 1, 0, EC, 1}, {"L2023 l2014 l2012", 1, 0, EC, 1},
-        {"l2013 l2014 l2012", 1, 0, EC, 1}, {"L2013 l2014 l2012", 2, 0, EC, 1}, {"B2013 B2014 B2012", 1, 0, EC, 1}, {"H2013 H2014 H2012", 1, 0, EC, 1},
+        {"l2013 l2014 l2012", 1, 0, EC, 1}, {"L2013 l2014 l2012", 2, 0, EC, 1}, {"B2013 B2014 B2012", 1, 0, EC, 2}, {"B2013 B2014 b2012", 1, 0, EC, 1}, {"B2013 b2014 B2012", 1, 0, EC, 1}, {"B2013 B2014", 1, 0, EC, 1}, {"B2013 B2014 B2022", 1, 0, EC, 1}, {"B2013 B2014 B2012", 2, 0, EC, 1}, {"B2013 B2014 B2012", 0, 0, EC, 1},
         {"L2092 l2095", 1, 0, ED, 2}, {"P403 l2095", 1, 0, ED, 2}, {"P403 L2092", 1, 0, ED, 1}, {"P403 l2091", 2, 0, ED, 2}, {"L2091", 1, 0, ED, 1}, {"M2091", 1, 0, ED, 1},
         {"L2095 l2091", 1, 0, ED, 2}, {"B2092 B2095", 1, 0, ED, 1}, {"P403", 1, 1, ED, 2}, {"P403", 1, 0, ED, 1}, {"L2091", 1, 1, ED, 1}, {"P403", 0, 1, ED, 1},
-        {"P403", 1, 1, QS_ALG_X25519, 2}, {"p403", 1, 1, QS_ALG_X25519, 1}, {"L2091", 1, 1, QS_ALG_X25519, 1}, {"L2015 l2016", 1, 1, QS_ALG_X25519, 1}, {"P403 l2095", 1, 0, QS_ALG_X25519, 0},
+        {"P403", 1, 1, QS_ALG_X25519, 2}, {"p403", 1, 1, QS_ALG_X25519, 2}, {"p403", 2, 1, QS_ALG_X25519, 1}, {"p403", 0, 1, QS_ALG_X25519, 1}, {"L2091", 1, 1, QS_ALG_X25519, 2}, {"L2015 l2016", 1, 1, QS_ALG_X25519, 2}, /* SPEC D90 */
+        {"P403 l2095", 1, 0, QS_ALG_X25519, 0},
         {"L2151 P421", 1, 0, QS_ALG_ED448, 2}, {"L2151 p421", 1, 0, QS_ALG_ED448, 1}, {"l2151 P421", 1, 0, QS_ALG_ED448, 1}, {"L2151 P421", 2, 0, QS_ALG_ED448, 1}, {"L2151", 1, 0, QS_ALG_ED448, 1},
         {"L2092 l2094", 1, 0, ED, 2}, {"P403 P404", 1, 0, ED, 2}, {"M2091", 1, 1, ED, 1}, {"L2015", 1, 1, EC, 1}, {"L2015 L2092 l2095", 1, 0, EC, 1},
-        {"l2015 l2016", 1, 0, EC, 2, 1}, {"l2015 l2016", 1, 0, EC, 2, 256}, {"l2015 l2016", 1, 0, EC, 1, 257}, {"l2015 l2016", 1, 0, EC, 1, 999},
+        {"l2015 l2016", 1, 0, EC, 2, 1}, {"l2015 l2016", 1, 0, EC, 2, 256}, {"l2015 l2016", 1, 0, EC, 1, 257}, {"l2015 l2016", 1, 0, EC, 1, 999}, {"l2015 l2016", 1, 0, EC, 2, 508}, {"l2015 l2016", 1, 0, EC, 2, 501}, {"l2015 l2016", 1, 0, EC, 1, 509}, /* code uses the start of a record, 8, 1, 9 bytes before (SPEC D90) */
         {"L2101", 1, 0, QS_ALG_FFDH, 1}};
 #undef EC
 #undef ED
@@ -1232,7 +1247,8 @@ static void curve_numbers(void) {
             }
             at += (len + 15) & ~15u;
         }
-        if (T[k].table) {
+        if (T[k].table > 500 && T[k].table < 510) c = lea(c, p, 0x460 - (T[k].table - 500u));
+        else if (T[k].table) {
             const uint64_t va = 0x140001060;
             const uint32_t slot = 0x5D0, dir[2] = {0x11E0, 12}, block[3] = {0x1000, 12, 0xA1D0}; /* DIR64 at 11D0 */
             QS_REQUIRE(at <= slot - 256);
@@ -1262,12 +1278,6 @@ static void curve_numbers(void) {
     g_run_db = &g_db;
 }
 
-static uint8_t *lea(uint8_t *c, const uint8_t *p, uint32_t to) { /* LEA RAX, [RIP + d] to the file offset */
-    const int32_t d = (int32_t)(to - (uint32_t)(c - p) - 7);
-    c[0] = 0x48, c[1] = 0x8D, c[2] = 0x05;
-    memcpy(c + 3, &d, 4);
-    return c + 7;
-}
 
 /* SPEC D89: a prime that only DH uses. size: from its first byte to the last byte of the pattern; via: 1 code refers to it, 2 to a
  * table with a pointer to it, 3 to a table of pointers to such a table; back: how far before that place; be: highest byte first */
@@ -1322,7 +1332,7 @@ static void block_code_and_numbers(void) {
     static const uint8_t wr[] = {0xC6, 0, 0, 0xC6, 0x40, 1, 2, 0x48, 0x8D, 0x48, 2, 0x48, 0x83, 0xEF, 3}, pss[] = {0xC6, 0x44, 1, 0xFF, 0xBC, 0xB8, 0xFF, 0, 0, 0, 0xD3, 0xE8},
         fill[] = {0xC6, 0x43, 1, 1, 0xBA, 0xFF, 0, 0, 0, 0xE8, 0x10, 0, 0, 0}, loop[] = {0x48, 0xF7, 0xE3, 0x48, 0x83, 0xD3, 0, 0x48, 0x83, 0xD1, 0, 0x75, 0xF3}, words[] = {0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xC1, 0xE8, 0x20, 0x75, 0xF6};
     static const struct { char shape; uint8_t di, id, math, out; } T[] = {
-        {'w', 2, 0, 1, 2}, {'w', 1, 0, 1, 1}, {'w', 0, 2, 1, 2}, {'w', 0, 1, 1, 1}, {'w', 0, 0, 1, 1}, {'w', 2, 0, 2, 1}, {'w', 2, 2, 0, 1}, {'w', 0, 2, 2, 1},
+        {'w', 2, 0, 1, 2}, {'w', 1, 0, 1, 1}, {'w', 0, 2, 1, 2}, {'w', 0, 1, 1, 1}, {'w', 0, 0, 1, 1}, {'w', 2, 0, 2, 2}, {'w', 2, 2, 0, 1}, {'w', 0, 2, 2, 2}, {'W', 0, 0, 1, 2}, {'W', 0, 0, 2, 2}, {'W', 0, 0, 0, 0}, {'D', 0, 0, 1, 1}, {'P', 0, 0, 1, 1}, {'f', 0, 0, 1, 1},
         {'p', 2, 0, 1, 2}, {'p', 0, 2, 1, 1}, {'p', 1, 1, 1, 1}, {'f', 2, 0, 1, 2}, {'f', 1, 0, 1, 1}, {'f', 0, 2, 1, 1}, {'f', 2, 0, 2, 1}, {'-', 2, 2, 1, 1}, {'-', 2, 0, 1, 1}};
     QS_REQUIRE(setup());
     g_run_db = &g_db_use;
@@ -1339,9 +1349,10 @@ static void block_code_and_numbers(void) {
         if (T[k].id) memcpy(p + 0x540, P_OID + 2, sizeof P_OID - 2);
         if (T[k].di == 2) c = lea(c, p, 0x500);
         if (T[k].id == 2) c = lea(c, p, 0x540);
-        if (T[k].shape == 'w') memcpy(c, wr, sizeof wr), c += sizeof wr;
-        if (T[k].shape == 'p') memcpy(c, pss, sizeof pss), c += sizeof pss;
-        if (T[k].shape == 'f') memcpy(c, fill, sizeof fill), c += sizeof fill;
+        if (T[k].shape == 'w' || T[k].shape == 'W' || T[k].shape == 'D') memcpy(c, wr, sizeof wr), c += sizeof wr;
+        if (T[k].shape == 'D') memset(c, 0x90, 80), c += 80; /* too far apart */
+        if (T[k].shape == 'p' || T[k].shape == 'P') memcpy(c, pss, sizeof pss), c += sizeof pss;
+        if (T[k].shape == 'f' || strchr("WDP", T[k].shape)) memcpy(c, fill, sizeof fill), c += sizeof fill;
         if (T[k].math == 1) memcpy(c, loop, sizeof loop), c += sizeof loop;
         if (T[k].math == 2) memcpy(c, words, sizeof words), c += sizeof words;
         *c = 0xC3;
@@ -1351,6 +1362,42 @@ static void block_code_and_numbers(void) {
         const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION);
         const qs_hypothesis *dh = find_hyp(&a.m, QS_ALG_FFDH, QS_AC_IMPLEMENTATION);
         QS_CHECK(dh && dh->outcome == QS_OUT_UNRESOLVED);
+        const uint32_t o = !h ? 0 : h->outcome == QS_OUT_SUPPORTED ? 2 : 1;
+        if (o != T[k].out) printf("  case %u: outcome %u\n", (unsigned)k, o);
+        QS_CHECK_EQ_U64(o, T[k].out);
+        free(js);
+        qs_analysis_free(&a);
+        free(p);
+    }
+    g_run_db = &g_db;
+}
+
+/* SPEC D90: DigestInfo prefixes of three hashes, all used by code, unless the file has RSA from another library */
+static void header_numbers(void) {
+    static const uint8_t loop[] = {0x48, 0xF7, 0xE3, 0x48, 0x83, 0xD3, 0, 0x48, 0x83, 0xD1, 0, 0x75, 0xF3}, words[] = {0x48, 0x0F, 0xAF, 0xC1, 0x48, 0xC1, 0xE8, 0x20, 0x75, 0xF6},
+        name[] = {0, 0, 'R', 0, 'S', 0, 'A', 0, 0, 0};
+    static const struct { uint8_t there, used, math, api, out; } T[] = {{3, 3, 1, 0, 2}, {3, 2, 1, 0, 1}, {2, 2, 1, 0, 1}, {1, 1, 1, 0, 1}, {3, 0, 1, 0, 1}, {3, 3, 2, 0, 1}, {3, 3, 1, 1, 1}};
+    QS_REQUIRE(setup());
+    g_run_db = &g_db_use;
+    for (size_t k = 0; k < sizeof T / sizeof T[0]; k++) {
+        size_t n = 0, jl = 0;
+        uint8_t *p = read_corpus("pk_plain.bin", &n);
+        QS_REQUIRE(p != NULL && n == 0x600);
+        uint8_t *c = p + 0x400;
+        for (uint32_t i = 0; i < T[k].there; i++) {
+            const uint32_t at = 0x500 + 0x20 * i;
+            memcpy(p + at, P_DI, sizeof P_DI), p[at + 14] = (uint8_t)(1 + i);
+            if (i < T[k].used) c = lea(c, p, at);
+        }
+        if (T[k].api) memcpy(p + 0x57E, name, sizeof name), c = lea(c, p, 0x580);
+        if (T[k].math == 1) memcpy(c, loop, sizeof loop), c += sizeof loop;
+        if (T[k].math == 2) memcpy(c, words, sizeof words), c += sizeof words;
+        *c = 0xC3;
+        qs_analysis a;
+        char *js = NULL;
+        QS_REQUIRE(run(p, n, QS_IMPL_AUTO, &a, &js, &jl));
+        const qs_hypothesis *h = find_hyp(&a.m, QS_ALG_RSA, QS_AC_IMPLEMENTATION);
+        QS_CHECK_EQ_U64(find_hyp(&a.m, QS_ALG_RSA, QS_AC_API_DEPENDENCY) != NULL, T[k].api);
         const uint32_t o = !h ? 0 : h->outcome == QS_OUT_SUPPORTED ? 2 : 1;
         if (o != T[k].out) printf("  case %u: outcome %u\n", (unsigned)k, o);
         QS_CHECK_EQ_U64(o, T[k].out);
@@ -1557,7 +1604,7 @@ static void clr_defs(void) {
     free(p);
 }
 
-QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(padding_alone), QS_T(block_code), QS_T(curve_numbers), QS_T(dh_prime_numbers), QS_T(block_code_and_numbers), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
+QS_TEST_MAIN(QS_T(clr_defs), QS_T(keys), QS_T(padding_alone), QS_T(block_code), QS_T(curve_numbers), QS_T(dh_prime_numbers), QS_T(block_code_and_numbers), QS_T(header_numbers), QS_T(locked_keys), QS_T(key_in_cert_table), QS_T(key_budget), QS_T(clr_types), QS_T(symbol_names), QS_T(go_functions), QS_T(two_letter_name), QS_T(names_need_functions), QS_T(ids_in_objects), QS_T(ids_need_math), QS_T(ids_need_il_math), QS_T(synthetic), QS_T(cert_context), QS_T(max_u64_fields), QS_T(corpus), QS_T(check_rejects),
              QS_T(coverage_from_expectations), QS_T(security_budget), QS_T(whole_string_edges), QS_T(signing_edges), QS_T(packed_region),
              QS_T(match_budget), QS_T(failed_input), QS_T(oid_value), QS_T(curve25519_constant),
              QS_T(immediate_operand))

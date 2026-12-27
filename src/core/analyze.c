@@ -279,7 +279,9 @@ static int only_padding(const qs_model *m, const group *g) {
 typedef struct curve_use {
     uint16_t calc[CURVES], words[CURVES], code[CURVES]; /* code: an instruction refers to it */
     int a24, dom4, order448;             /* X25519's ladder constant; the prefix and the group order of Ed448, both used by code */
-    int ffdhe, digest_info, rsa_oid;     /* SPEC D89: used by code: an RFC 7919 prime as words, a DigestInfo prefix, an OID of RSA */
+    int ffdhe, rsa_oid;                  /* SPEC D89: used by code: an RFC 7919 prime as words, an OID of RSA */
+    uint32_t headers;                    /* SPEC D89, D90: which hashes' DigestInfo prefixes code uses */
+    uint32_t first[CURVES];              /* SPEC D90: rva + 1 of the lowest number of the curve */
 } curve_use;
 
 /* An instruction refers to the bytes, or (deep) to a table of at most 256 bytes that holds a pointer to them. */
@@ -318,21 +320,12 @@ static int ffdhe_used(const qs_code_result *code, const qs_evidence *ev) {
     return 0;
 }
 
-/* SPEC D89: an instruction that refers to the bytes stands within 1024 bytes of code that fills with FF next to a 01 */
-static int near_fill(const qs_code_result *code, const qs_evidence *ev) {
-    if (!code || !(ev->loc.validity & QS_LOC_HAS_RVA)) return 0;
-    uint32_t first = 0, n = qs_code_refs_in(code, ev->loc.rva, ev->length, &first);
-    for (uint32_t i = 0; i < n; i++) {
-        const qs_code_ref *r = &code->refs[first + i];
-        for (uint32_t k = 0; r->kind == QS_CREF_CODE_RIP && k < code->bn.n_marks; k++) {
-            const uint32_t m = code->bn.marks[k].rva;
-            if ((m > r->from_rva ? m - r->from_rva : r->from_rva - m) <= 1024) return 1;
-        }
-    }
-    return 0;
+static int three_bits(uint32_t v) {
+    v &= v - 1;
+    return (v & (v - 1)) != 0;
 }
 
-static void curve_note(curve_use *u, const qs_db_entry *e, const qs_num_hit *h, int by_code) {
+static void curve_note(curve_use *u, const qs_db_entry *e, const qs_num_hit *h, int by_code, const qs_location *loc) {
     uint32_t curve, digit;
     if (e->id == 421 && by_code) u->dom4 = 1; /* "SigEd448" */
     if (e->id == 2151 && by_code) u->order448 = 1;
@@ -343,6 +336,7 @@ static void curve_note(curve_use *u, const qs_db_entry *e, const qs_num_hit *h, 
         if (!h || e->id < 2000 || e->id >= 2000 + 10 * CURVES || (e->algorithm != QS_ALG_EC_UNSPECIFIED && e->algorithm != QS_ALG_CURVE25519_UNSPECIFIED)) return;
         curve = (e->id - 2000) / 10, digit = e->id % 10;
         if (by_code) u->code[curve] |= (uint16_t)(1u << digit);
+        if (loc->validity & QS_LOC_HAS_RVA && (!u->first[curve] || loc->rva + 1 < u->first[curve])) u->first[curve] = loc->rva + 1;
         if (!h->word && h->bits != QS_NUM_LE && h->bits != QS_NUM_WORDS32 && h->bits != QS_NUM_WORDS64) return; /* text, or as standards print it */
         u->words[curve] |= (uint16_t)(1u << digit);
         if (!h->word && (digit < 5 || digit > 7) && !(curve == CURVE_25519 && digit >= 2)) return;
@@ -360,6 +354,7 @@ static int curve_code(const curve_use *u, uint32_t from, uint32_t to) {
         if (!u->code[c]) continue;
         if (calc && ((all & (all - 1)) || (c == CURVE_25519 && u->a24))) return 2;
         if (c != CURVE_25519 && (all & 0x18) == 0x18 && (all & 6)) best = 1; /* Gx, Gy and n or b */
+        if (c != CURVE_25519 && (u->code[c] & 0x18) == 0x18 && (u->code[c] & 6)) best = 1; /* SPEC D90: the same in any form, if code uses each of them */
     }
     return best;
 }
@@ -367,7 +362,7 @@ static int curve_proved(const curve_use *u, uint32_t alg, const qs_code_result *
     const int math = code->bn.n ? 1 : code->bn.word_loops ? 2 : 3, ed = curve_code(u, CURVE_25519, CURVE_25519 + 1);
     if (alg == QS_ALG_EC_UNSPECIFIED) return curve_code(u, 0, CURVE_25519) >= math || curve_code(u, CURVE_25519 + 1, CURVES) >= math;
     if (alg == QS_ALG_CURVE25519_UNSPECIFIED) return ed >= math;
-    if (alg == QS_ALG_X25519) return ed >= math && u->a24;
+    if (alg == QS_ALG_X25519) return u->a24 && (math == 1 || ed >= math); /* SPEC D90: the constant of its ladder in code, with big-number code */
     return alg == QS_ALG_ED448 && math == 1 && u->dom4 && u->order448;
 }
 
@@ -725,7 +720,14 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
         block_head = 1;
         if (h->kind != QS_RP_OID) kinds |= 1u << h->kind;
     }
-    int rsa_code = code && code->bn.n && (kinds & (kinds - 1)) != 0; /* two different shapes and big-number code */
+    const int products = code && (code->bn.n || code->bn.word_loops); /* the shapes below say what the products are for */
+    int rsa_code = products && (kinds & (kinds - 1)) != 0;            /* two different shapes */
+    /* SPEC D90: the block 00 BT with padding of the right length, and the FF of that padding within 64 bytes of it */
+    for (uint32_t i = 0; products && !rsa_code && i < code->rp.n_hits; i++)
+        for (uint32_t k = 0; code->rp.hits[i].kind == QS_RP_WRITE && k < code->bn.n_marks && !rsa_code; k++) {
+            const uint32_t x = code->rp.hits[i].rva, y = code->bn.marks[k].rva;
+            rsa_code = (x > y ? x - y : y - x) <= 64;
+        }
 
     /* SPEC D42: calls that pass an algorithm to a crypto function of Windows or (SPEC D80) OpenSSL */
     for (uint32_t i = 0; code && rc == QS_RC_OK && !budget_hit && i < code->n_df; i++) {
@@ -1006,9 +1008,9 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (group_add(g, idx, e->strength) != 0) rc = QS_RC_NO_MEMORY;
             if (!str) {
                 const int by_code = used_by_code(code, &ev);
-                curve_note(&curves, e, nh ? &nh[i] : NULL, by_code);
+                curve_note(&curves, e, nh ? &nh[i] : NULL, by_code, &ev.loc);
                 if (e->id == 2101 && nh && !nh[i].word && nh[i].bits == QS_NUM_LE && ffdhe_used(code, &ev)) curves.ffdhe = 1;
-                if (e->id >= 2110 && e->id <= 2115 && by_code) curves.digest_info |= near_fill(code, &ev) ? 3 : 1;
+                if (e->id >= 2110 && e->id <= 2115 && by_code) curves.headers |= 1u << (e->id - 2110);
                 if (e->algorithm == QS_ALG_RSA && (e->kind == QS_PK_OID_DER || e->kind == QS_PK_OID_VALUE) && by_code) curves.rsa_oid = 1;
             }
         }
@@ -1058,6 +1060,9 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
                                    budget_hit ? QS_CR_BUDGET_EXHAUSTED : QS_CR_NONE, 0, 0, built[0] ? built : NULL);
     for (uint32_t i = 0; i < impl_g[QS_ALG_X25519].n; i++)
         if (m->ev[impl_g[QS_ALG_X25519].ev[i]].kind == QS_EV_CODE_IMMEDIATE) curves.a24 = 1;
+    /* SPEC D90: numbers kept in one record: code refers to its start, at most 8 bytes before the first number */
+    for (uint32_t c = 0; code && c < CURVES; c++)
+        if (curves.first[c] > 8 && !curves.code[c] && code_refers(code, curves.first[c] - 9, 9, 1)) curves.code[c] = 1;
     int use = -1; /* key_functions, when it is needed */
     /* SPEC D83: the native code was decoded, most of it, and none of it multiplies big numbers, which every algorithm looked for needs */
     int no_math = code && !code->budget_hit && !code->bn.budget_hit && !code->bn.n && !code->bn.word_loops && clr->info.status == QS_TBL_ABSENT &&
@@ -1087,9 +1092,11 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (rc != QS_RC_OK) break;
             if (fam && no_math && (used || h.reach == QS_REACH_NO_REFERENCE_FOUND) && only_ids(m, g)) continue; /* the evidence stays */
             if (fam && code && !code->bn.n && !block_head && only_padding(m, g)) continue; /* SPEC D85: 01 FF FF.. is also how flags are set up; the evidence stays */
-            /* SPEC D89: one shape of block code with a DigestInfo or (PKCS #1 v1.5) an OID of RSA that code uses; or the FF next to a DigestInfo */
-            if (fam && code && code->bn.n && ((curves.digest_info & 1 && kinds) || curves.digest_info & 2 ||
-                                             (curves.rsa_oid && kinds & (1u << QS_RP_WRITE | 1u << QS_RP_CHECK)))) rsa_code = 1;
+            /* SPEC D89: one shape of block code with a DigestInfo or (PKCS #1 v1.5) an OID of RSA that code uses; below: or the FF padding */
+            if (fam && products &&
+                ((curves.headers && kinds) || (curves.rsa_oid && kinds & (1u << QS_RP_WRITE | 1u << QS_RP_CHECK)))) rsa_code = 1;
+            /* SPEC D90: or a DigestInfo that code uses, with code for the FF padding anywhere, or those of three hashes; OpenSSH has these too, but calls another library for RSA */
+            if (fam && code && code->bn.n && curves.headers && (code->bn.n_marks || (!used && three_bits(curves.headers)))) rsa_code = 1;
             if (fam && ((alg == QS_ALG_RSA && rsa_code) || (alg == QS_ALG_FFDH && curves.ffdhe && code->bn.n))) {
                 h.outcome = QS_OUT_SUPPORTED;
                 if (h.strength < QS_STR_MODERATE) h.strength = QS_STR_MODERATE;
@@ -1103,7 +1110,7 @@ static qs_rc scan_and_classify(qs_analysis *a, qs_buf f, const qs_sigdb *db, con
             if (names && (!usable || (code && clr->info.status == QS_TBL_ABSENT && h.reach == QS_REACH_NO_REFERENCE_FOUND))) h.outcome = QS_OUT_UNRESOLVED;
             h.runtime = QS_RT_NOT_TESTED;
             h.rule_id = fam ? QS_RULE_IMPLEMENTATION : QS_RULE_API_DEPENDENCY;
-            h.rule_version = 8; /* 2: SPEC D34; 3: D82; 4: D83; 5: D85; 6: D86; 7: D88; 8: D89 */
+            h.rule_version = 9; /* 2: SPEC D34; 3: D82; 4: D83; 5: D85; 6: D86; 7: D88; 8: D89; 9: D90 */
             rc = qs_model_add_hypothesis(m, &h, g->ev, g->n, NULL);
             if (rc == QS_RC_TOO_LARGE) rc = QS_RC_OK, m->truncated = 1;
         }

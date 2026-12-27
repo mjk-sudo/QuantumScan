@@ -15,7 +15,7 @@ _Static_assert(offsetof(qs_pattern, bytes) == 0 && offsetof(qs_pattern, len) == 
 _Static_assert(sizeof(qs_match) == 16, "qs_match layout");
 _Static_assert(offsetof(qs_match, offset) == 0 && offsetof(qs_match, id) == 8 &&
                    offsetof(qs_match, len) == 12, "qs_match offsets");
-_Static_assert(sizeof(qs_seg_job) == 64, "qs_seg_job layout");
+_Static_assert(sizeof(qs_seg_job) == 72 && offsetof(qs_seg_job, pairs) == 64, "qs_seg_job layout");
 _Static_assert(offsetof(qs_seg_job, input) == 0 && offsetof(qs_seg_job, len) == 8 &&
                    offsetof(qs_seg_job, seg_lo) == 16 && offsetof(qs_seg_job, seg_hi) == 24 &&
                    offsetof(qs_seg_job, pats) == 32 && offsetof(qs_seg_job, out) == 40 &&
@@ -50,6 +50,19 @@ uint32_t qs_scan_seg_c(qs_seg_job *job) {
     }
     job->total = total;
     return total;
+}
+
+/* SPEC D90: which pairs of bytes start a pattern; a pattern of one byte starts with any second byte */
+static void pair_bits(const qs_db *db, uint64_t bits[1024]) {
+    memset(bits, 0, 1024 * sizeof bits[0]);
+    for (uint32_t k = 0; k < db->n; k++) {
+        const qs_pattern *p = &db->pats[k];
+        for (uint32_t s = p->len > 1 ? p->bytes[1] : 0; s < 256; s++) {
+            const uint32_t b = p->bytes[0] | s << 8;
+            bits[b >> 6] |= UINT64_C(1) << (b & 63);
+            if (p->len > 1) break;
+        }
+    }
 }
 
 qs_status qs_db_init(qs_db *db, const qs_pattern *pats, uint32_t n, const uint8_t identity[32]) {
@@ -121,13 +134,15 @@ qs_status qs_scan(const qs_scan_impl *impl, const uint8_t *input, uint64_t len, 
     if (cur->pos > len || (cur->pos != len && cur->pos % QS_SCAN_SEGMENT != 0))
         return QS_ERR_STATE_MISMATCH; /* corrupted cursor */
 
+    uint64_t pairs[1024];
+    if (impl->kind == QS_IMPL_SCALAR_ASM) pair_bits(db, pairs);
     uint64_t pos = cur->pos, used = 0;
     uint32_t count = 0;
     qs_status stop = QS_DONE;
     while (pos < len) {
         uint64_t hi = len - pos > QS_SCAN_SEGMENT ? pos + QS_SCAN_SEGMENT : len;
         qs_seg_job job = {input, len, pos, hi, db->pats, out ? out + count : NULL,
-                          db->n, out_cap - count, 0, 0};
+                          db->n, out_cap - count, 0, 0, impl->kind == QS_IMPL_SCALAR_ASM ? pairs : NULL};
         uint32_t total = impl->kind == QS_IMPL_SCALAR_ASM ? qs_scan_seg_asm(&job) : qs_scan_seg_c(&job);
         if (total > out_cap - count) {
             if (count == 0) { /* not even one segment fits: no progress */

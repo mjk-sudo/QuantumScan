@@ -28,6 +28,10 @@
 ; fail it and skip the whole pattern loop.  The result is unchanged: a pattern
 ; can only match where its first byte is, and the bitmap holds every first byte.
 ; (Release build, 39-pattern DB, 21 MB of System32 DLLs: see docs/m2_log.md.)
+; With hundreds of patterns most byte values start one, so the driver also passes
+; a table of the first TWO bytes (job.pairs, 65536 bits, SPEC D90).  Where a second
+; byte exists the kernel tests that table; at the last byte of the input, or
+; without a table, it uses the first-byte bitmap.
 ;
 ; This is the product path (QS_IMPL_SCALAR_ASM).  qs_scan_seg_c in scan.c is
 ; its C twin; the tests require both to give identical results on random and
@@ -49,7 +53,7 @@ QS_MATCH STRUCT                ; 16 bytes
     m_len     DWORD ?          ; +12 uint32_t len
 QS_MATCH ENDS
 
-QS_SEG_JOB STRUCT              ; 64 bytes
+QS_SEG_JOB STRUCT              ; 72 bytes
     j_input   QWORD ?          ; +0  const uint8_t *input
     j_len     QWORD ?          ; +8  uint64_t len      (whole input)
     j_lo      QWORD ?          ; +16 uint64_t seg_lo
@@ -60,6 +64,7 @@ QS_SEG_JOB STRUCT              ; 64 bytes
     j_cap     DWORD ?          ; +52 uint32_t cap      (slots available in out)
     j_total   DWORD ?          ; +56 uint32_t total    (result)
     j_pad     DWORD ?          ; +60
+    j_pairs   QWORD ?          ; +64 const uint64_t *pairs (1024 QWORDs) or 0
 QS_SEG_JOB ENDS
 
 ; ---- register plan (all inside the procedure) --------------------------------
@@ -69,9 +74,10 @@ QS_SEG_JOB ENDS
 ;   rbx  current pattern       r12d patterns left in the inner loop
 ;   r13  pattern bytes         r14  pattern length
 ;   r15d total matches         esi  cap        rdi  out base
+;   rbp  two-byte table (0 = none)
 ;   rax, rdx  scratch
 ;   [rsp .. rsp+31]  first-byte bitmap: bit b set <=> some pattern starts with b
-; rbx, rsi, rdi, r12-r15 are non-volatile in the Windows x64 ABI, so they are
+; rbx, rbp, rsi, rdi, r12-r15 are non-volatile in the Windows x64 ABI, so they are
 ; saved in the prologue; the FRAME / .pushreg directives emit the unwind data
 ; Windows needs to walk this frame during exception handling.
 
@@ -92,6 +98,8 @@ qs_scan_seg_asm PROC FRAME
     .pushreg r14
     push    r15
     .pushreg r15
+    push    rbp
+    .pushreg rbp
     sub     rsp, 32                         ; 32 bytes = 256 bits for the bitmap
     .allocstack 32
     .endprolog
@@ -103,6 +111,7 @@ qs_scan_seg_asm PROC FRAME
     mov     r11, [rcx].QS_SEG_JOB.j_hi
     mov     rdi, [rcx].QS_SEG_JOB.j_out
     mov     esi, [rcx].QS_SEG_JOB.j_cap
+    mov     rbp, [rcx].QS_SEG_JOB.j_pairs
     xor     r15d, r15d                      ; total = 0
 
 ; ---- build the first-byte bitmap (4 QWORDs at [rsp]) ---------------------------
@@ -133,6 +142,21 @@ pos_loop:
     cmp     r10, r11
     jae     finished                        ; pos >= seg_hi: segment done
 
+    ; filter on two bytes, when there is a table and input[pos + 1] exists
+    test    rbp, rbp
+    jz      one_byte
+    lea     rax, [r10 + 1]
+    cmp     rax, r9
+    jae     one_byte                        ; pos is the last byte of the input
+    movzx   eax, word ptr [r8 + r10]        ; w = input[pos] | input[pos+1] << 8
+    mov     edx, eax
+    shr     edx, 6                          ; which QWORD: w / 64  (< 1024)
+    mov     rdx, [rbp + rdx*8]
+    bt      rdx, rax                        ; CF = bit (w mod 64)
+    jnc     next_pos                        ; no pattern starts with these two bytes
+    jmp     try_all
+one_byte:
+
     ; filter: can any pattern start with input[pos]?  One bit test.
     movzx   eax, byte ptr [r8 + r10]        ; b = input[pos]  (pos < seg_hi <= len)
     mov     edx, eax
@@ -141,6 +165,7 @@ pos_loop:
     bt      rdx, rax                        ; CF = bit (b mod 64)
     jnc     next_pos                        ; no pattern starts with b: skip all patterns
 
+try_all:
     mov     rbx, [rcx].QS_SEG_JOB.j_pats    ; restart at the first pattern
     mov     r12d, [rcx].QS_SEG_JOB.j_npats
 
@@ -202,6 +227,7 @@ finished:
 
     ; epilogue: free the bitmap, restore non-volatile registers in reverse order
     add     rsp, 32
+    pop     rbp
     pop     r15
     pop     r14
     pop     r13

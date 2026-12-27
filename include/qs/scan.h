@@ -81,6 +81,7 @@ typedef struct qs_seg_job {
     uint32_t cap;         /* +52 slots available in out */
     uint32_t total;       /* +56 result: matches found in the segment (may exceed cap) */
     uint32_t pad;         /* +60 */
+    const uint64_t *pairs; /* +64 65536 bits, or NULL: bit (first | second << 8) set <=> a pattern can start with these two bytes */
 } qs_seg_job;
 
 typedef struct qs_scan_impl qs_scan_impl;

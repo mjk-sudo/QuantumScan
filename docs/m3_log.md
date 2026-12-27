@@ -932,3 +932,18 @@ Recovery = at least 90 % of the original's code bytes at the right address, emul
 - Debug 66, Release 59, ASan 65: all pass.
 - One-minute fuzz runs of fuzz_pe and fuzz_worker_proto: 0 crashes. The new zip was tried from another folder on ci.dll and yara64.exe, and its HTML page looked at in the browser.
 - First run on a second PC (2026-12-27, by the user, from this zip): its own, different build of ci.dll (950,512 bytes) was read completely in 250 ms, exit class 1, 5 clear and 2 possible findings; the HTML report was written. The signature DB had the same SHA-256 as in the zip. Same algorithms as on the development PC, except that this build has no RSA-1024 key. Whether Visual Studio is installed there is not known yet.
+- 30-minute fuzz run of D89, which also holds the code of D87 and D88: fuzz_pe 71,329 inputs (39 a second), fuzz_worker_proto 19,931,013: 0 crashes. fuzz_zip had no long run this time.
+
+## 2026-12-27: more clear findings, and speed (D90)
+
+- **Where it stood:** of our 178 programs without names that hold public-key code, 167 had a finding or a note, but only 32 a clear finding.
+- **Now 79 of 178 are clear.** Linker maps confirm all 89 clear findings for RSA, curves, Curve25519 and X25519; 0 wrong. The rules were made while looking at these programs, so 79 is not an independent figure. Seen at all: 167, unchanged.
+- **169 installed files with undecided code evidence:** 18 findings go to clear (16 RSA, 2 X25519), nothing lost. The code of winresume.exe, mfsvr.dll and quartz.dll was read: 00 01, FF for k - 3 - |M| bytes, and the check of |M| + 11, as RFC 8017 9.2 and 7.2.1 say.
+- **A wrong claim found on the way:** the first form of the three-hash rule called OpenSSH's programs RSA code; they call libcrypto for it. The rule now excludes files that get RSA from elsewhere.
+- **Then the rules were frozen.** 3,000 random programs no sample had before: no finding changed. That says the rules do not fire on ordinary programs, not that they are right. So 36,440 more unseen programs were searched for the numbers: 900 of those that hold some outside their signature: 8 findings go to clear, nothing lost. Five have the library's own names inside; the code of the other three (Microsoft) was read. All 8 are right.
+- **Not done on purpose:** a detector for products of 32-bit words. The C runtime converts decimal numbers with the same loop.
+- **Speed, worker time, nothing else running:** 169 large files (701 MB) 108.7 to 85.6 s (21% less); 700 random files 83.3 to 77.7 s (7% less). The pattern kernel was 20% of the time on large files, now 3.5%; helpers of the emulator are inlined. Emulator against the CPU: 854,650 instructions, 0 differences. Kernel against its C twin and a naive search: 0 differences.
+- **Public YARA crypto rules on the same 239 programs** (Yara-Rules crypto_signatures and findcrypt3, only their rules about public-key code): 37 of 178; this tool 167. The programs are ours, and those rules are general ones, so this is no comparison with a commercial product.
+- Planted bugs, in copies: 29, of which 17 caught at first; new cases for the three hashes, the record and the distance: 26. Two of the other three cannot change a result.
+- 380-file regression: the same 10 differ. Corpus 48 of 48, .NET 22 of 22, without names 57 of 60, 16 of 16, 45 of 46, 20 of 24.
+- Debug 66, Release 59, ASan 65: all pass.

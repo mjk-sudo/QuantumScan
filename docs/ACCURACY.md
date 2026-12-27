@@ -44,7 +44,8 @@ With names, imports or keys present, which is the usual case, it does far better
 
 ## Where it is weak
 - RSA code without names: about 1 in 5 programs missed in the last two unseen sets, more where it only decrypts or signs with PSS. RSA without padding is not seen at all.
-- Curve code counts as clear only when the program refers to the numbers directly or through one table; otherwise it stays "possible". "Contains code" does not say that the program runs it: a linked library counts.
+- Of 178 own programs that hold public-key code without any names, 79 get a clear finding, 88 only a possible one or a note about big-number code, and 11 nothing (D90; the rules were made while looking at these programs). All 89 clear findings are confirmed by the linker's maps.
+- Curve code counts as clear only when the program refers to the numbers directly, through one table or at the start of their record; otherwise it stays "possible". "Contains code" does not say that the program runs it: a linked library counts.
 - DSA and DH code without names and with its own parameters: often missed. DH counts as clear evidence only with a prime of RFC 7919 that code uses; with the older RFC 3526 primes it stays "possible", because the SRP login protocol uses some of them too.
 - About 1 in 4 calls to Windows key functions (544 of 2,014, 27%) get their algorithm from somewhere it cannot follow: a field of an object, a caller in another program, a called function that fills a variable. The report says "not determined".
 - What it does name was tested on 1,250 random functions with known answers, 6 builds each (`corpus/calls/build_random.cmd`, `tools/check_calls_random.py`): 7,500 calls, 0 wrong values. All allowed values were named in 1,710, some of them in 704, none in 5,086; the functions are made to be hard, so these shares say nothing about ordinary programs.

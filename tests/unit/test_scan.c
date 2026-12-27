@@ -409,7 +409,7 @@ static void kernel_direct(void) {
         for (int k = 0; k < 2; k++) {
             /* out[cap] would be the first byte of the guard page: writing it faults */
             qs_match *out = (qs_match *)qs_gp_trailing(&r, (size_t)cap * sizeof(qs_match));
-            qs_seg_job job = {in, sizeof in, 100, 500, p, out, 2, cap, 0xDEADu, 0};
+            qs_seg_job job = {in, sizeof in, 100, 500, p, out, 2, cap, 0xDEADu, 0, NULL}; /* no table: the first-byte bitmap alone */
             uint32_t ret = k ? qs_scan_seg_asm(&job) : qs_scan_seg_c(&job);
             QS_CHECK_EQ_U64(ret, 800); /* 400 offsets x 2 patterns, all fit before len */
             QS_CHECK_EQ_U64(job.total, 800);
